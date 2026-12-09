@@ -7,6 +7,7 @@ import {
   FolderKanban,
   LayoutDashboard,
   Megaphone,
+  ReceiptIndianRupee,
   ShieldCheck,
   Users,
   type LucideIcon,
@@ -87,6 +88,12 @@ export const NAV_SECTIONS: readonly NavSection[] = [
         href: '/meetings',
         label: 'Meetings',
         icon: CalendarClock,
+        roles: EVERYONE,
+      },
+      {
+        href: '/claims',
+        label: 'Bills',
+        icon: ReceiptIndianRupee,
         roles: EVERYONE,
       },
       {

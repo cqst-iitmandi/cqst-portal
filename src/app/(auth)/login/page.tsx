@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import { LoginForm } from '@/components/auth/login-form'
+import { signInAction } from '@/server/actions/auth'
 
 export const metadata: Metadata = {
   title: 'Sign in',
@@ -18,7 +19,7 @@ export default function LoginPage() {
       </p>
 
       <div className="text-left">
-        <LoginForm />
+        <LoginForm action={signInAction} />
       </div>
     </div>
   )

@@ -1,0 +1,260 @@
+'use client'
+
+import { useState, type FormEvent } from 'react'
+import { useRouter } from 'next/navigation'
+import { Plus, Trash2 } from 'lucide-react'
+
+import { Button } from '@/components/ui/button'
+import { Field } from '@/components/ui/field'
+import { Input, Textarea } from '@/components/ui/input'
+import { Select } from '@/components/ui/select'
+import { createClaimAction } from '@/server/actions/claims'
+
+const CATEGORIES = [
+  { value: 'travel', label: 'Travel' },
+  { value: 'accommodation', label: 'Accommodation' },
+  { value: 'registration', label: 'Registration fee' },
+  { value: 'food', label: 'Food' },
+  { value: 'local_transport', label: 'Local transport' },
+  { value: 'materials', label: 'Materials' },
+  { value: 'other', label: 'Other' },
+] as const
+
+interface ItemDraft {
+  key: string
+  description: string
+  category: string
+  amount: string
+  file: File | null
+}
+
+function newItem(): ItemDraft {
+  return {
+    key: crypto.randomUUID(),
+    description: '',
+    category: 'travel',
+    amount: '',
+    file: null,
+  }
+}
+
+export function ClaimForm() {
+  const router = useRouter()
+  const [title, setTitle] = useState('')
+  const [purpose, setPurpose] = useState('')
+  const [incurredOn, setIncurredOn] = useState('')
+  const [items, setItems] = useState<ItemDraft[]>([newItem()])
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const total = items.reduce((sum, item) => sum + (Number(item.amount) || 0), 0)
+
+  function update(key: string, patch: Partial<ItemDraft>) {
+    setItems((current) =>
+      current.map((item) => (item.key === key ? { ...item, ...patch } : item)),
+    )
+  }
+
+  async function onSubmit(event: FormEvent) {
+    event.preventDefault()
+    setError(null)
+
+    if (items.some((item) => !item.file)) {
+      setError('Every bill needs a receipt (JPEG, PNG or PDF, up to 10 MB).')
+      return
+    }
+
+    setBusy(true)
+    try {
+      const formData = new FormData()
+      formData.set('title', title)
+      formData.set('purpose', purpose)
+      formData.set('incurredOn', incurredOn)
+      formData.set(
+        'items',
+        JSON.stringify(
+          items.map((item) => ({
+            description: item.description,
+            category: item.category,
+            amount: Number(item.amount),
+          })),
+        ),
+      )
+
+      items.forEach((item, index) => {
+        if (item.file) formData.set(`receipt_${index}`, item.file)
+      })
+
+      const result = await createClaimAction(formData)
+      if (!result.ok) {
+        setError(result.message)
+        return
+      }
+
+      router.push(`/claims/${result.id}`)
+      router.refresh()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form onSubmit={onSubmit} className="space-y-6">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field id="title" label="What is this claim for?" required>
+          <Input
+            id="title"
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            placeholder="Winter school travel, December"
+            required
+          />
+        </Field>
+        <Field id="incurredOn" label="Date incurred" required>
+          <Input
+            id="incurredOn"
+            type="date"
+            value={incurredOn}
+            onChange={(event) => setIncurredOn(event.target.value)}
+            required
+          />
+        </Field>
+      </div>
+
+      <Field id="purpose" label="Purpose" hint="Optional context for the approver.">
+        <Textarea
+          id="purpose"
+          rows={2}
+          value={purpose}
+          onChange={(event) => setPurpose(event.target.value)}
+        />
+      </Field>
+
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <p className="text-stamp text-ink-400">Bills</p>
+          <p className="tnum font-mono text-[12px] text-ink">
+            ₹{total.toLocaleString('en-IN')}
+          </p>
+        </div>
+
+        {items.map((item, index) => (
+          <div key={item.key} className="rounded-sm border border-line bg-surface p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <p className="font-mono text-[11px] text-ink-400">
+                Bill {index + 1}
+              </p>
+              {items.length > 1 ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setItems((current) => current.filter((row) => row.key !== item.key))
+                  }
+                  className="inline-flex items-center gap-1 rounded-xs text-[11px] text-ink-400 hover:text-danger"
+                >
+                  <Trash2 aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
+                  Remove
+                </button>
+              ) : null}
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-12">
+              <div className="sm:col-span-6">
+                <Field id={`desc-${item.key}`} label="Description" required>
+                  <Input
+                    id={`desc-${item.key}`}
+                    value={item.description}
+                    onChange={(event) =>
+                      update(item.key, { description: event.target.value })
+                    }
+                    required
+                  />
+                </Field>
+              </div>
+              <div className="sm:col-span-3">
+                <Field id={`cat-${item.key}`} label="Category">
+                  <Select
+                    id={`cat-${item.key}`}
+                    value={item.category}
+                    onChange={(event) =>
+                      update(item.key, { category: event.target.value })
+                    }
+                  >
+                    {CATEGORIES.map((category) => (
+                      <option key={category.value} value={category.value}>
+                        {category.label}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              </div>
+              <div className="sm:col-span-3">
+                <Field id={`amt-${item.key}`} label="Amount" required>
+                  <Input
+                    id={`amt-${item.key}`}
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    value={item.amount}
+                    onChange={(event) =>
+                      update(item.key, { amount: event.target.value })
+                    }
+                    required
+                  />
+                </Field>
+              </div>
+              <div className="sm:col-span-12">
+                <Field
+                  id={`file-${item.key}`}
+                  label="Receipt"
+                  hint="JPEG, PNG or PDF · up to 10 MB"
+                  required
+                >
+                  <input
+                    id={`file-${item.key}`}
+                    type="file"
+                    accept="image/jpeg,image/png,application/pdf"
+                    onChange={(event) =>
+                      update(item.key, { file: event.target.files?.[0] ?? null })
+                    }
+                    className="block w-full rounded-xs border border-line bg-surface px-3 py-2 text-[12px] text-ink-600 file:mr-3 file:rounded-xs file:border-0 file:bg-ink file:px-2.5 file:py-1 file:text-[11px] file:text-paper"
+                    required
+                  />
+                </Field>
+              </div>
+            </div>
+          </div>
+        ))}
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setItems((current) => [...current, newItem()])}
+        >
+          <Plus aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
+          Add another bill
+        </Button>
+      </div>
+
+      {error ? (
+        <p
+          role="alert"
+          className="border-l-2 border-danger bg-danger-soft/40 px-3 py-2 text-[12px] text-danger"
+        >
+          {error}
+        </p>
+      ) : null}
+
+      <div className="flex items-center gap-3 border-t border-line pt-5">
+        <Button type="submit" variant="primary" size="lg" loading={busy}>
+          Submit bills
+        </Button>
+        <p className="text-[12px] text-ink-400">
+          {items.length} {items.length === 1 ? 'bill' : 'bills'} · ₹
+          {total.toLocaleString('en-IN')}
+        </p>
+      </div>
+    </form>
+  )
+}

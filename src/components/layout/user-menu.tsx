@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { ChevronDown, LogOut, Settings, User, type LucideIcon } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
+import { signOutAction } from '@/server/actions/auth'
 import { cn } from '@/lib/utils'
 
 export interface UserMenuUser {
@@ -121,19 +122,20 @@ export function UserMenu({ user }: { user: UserMenuUser }) {
           </div>
 
           <div className="border-t border-line py-1">
-            <Link
-              href="/login"
-              role="menuitem"
-              onClick={() => setOpen(false)}
-              className="flex h-9 items-center gap-2.5 rounded-xs px-3 text-[13px] text-ink-600 transition-colors duration-150 hover:bg-ink-50 hover:text-ink"
-            >
-              <LogOut
-                aria-hidden="true"
-                strokeWidth={1.75}
-                className="size-4 text-ink-400"
-              />
-              Sign out
-            </Link>
+            <form action={signOutAction}>
+              <button
+                type="submit"
+                role="menuitem"
+                className="flex h-9 w-full items-center gap-2.5 rounded-xs px-3 text-left text-[13px] text-ink-600 transition-colors duration-150 hover:bg-ink-50 hover:text-ink"
+              >
+                <LogOut
+                  aria-hidden="true"
+                  strokeWidth={1.75}
+                  className="size-4 text-ink-400"
+                />
+                Sign out
+              </button>
+            </form>
           </div>
         </div>
       ) : null}

@@ -32,7 +32,12 @@ export type RoleKey =
   | 'phd'
   | 'project_staff'
 
-export type ProfileStatus = 'active' | 'suspended' | 'alumni'
+export type ProfileStatus =
+  | 'active'
+  | 'on_hold'
+  | 'blocked'
+  | 'suspended'
+  | 'alumni'
 
 /** Mirrors `public.leave_status`. */
 export type LeaveStatus =
@@ -695,7 +700,7 @@ export type RateLimitRow = {
   expires_at: string
 }
 
-/** `public.push_subscriptions` — one row per browser/device. */
+/** `public.push_subscriptions` - one row per browser/device. */
 export type PushSubscriptionRecord = {
   id: string
   user_id: string
@@ -705,6 +710,47 @@ export type PushSubscriptionRecord = {
   user_agent: string | null
   created_at: string
   last_seen_at: string
+}
+
+/** `public.claims` — a bill submission header. */
+export type ClaimStatus =
+  | 'draft'
+  | 'submitted'
+  | 'under_review'
+  | 'approved'
+  | 'rejected'
+  | 'cancelled'
+
+export type ClaimRow = {
+  id: string
+  ref: string | null
+  claimant_id: string
+  title: string
+  purpose: string | null
+  incurred_on: string
+  total_amount: number
+  currency: string
+  status: ClaimStatus
+  submitted_at: string | null
+  decided_at: string | null
+  decided_by: string | null
+  decision_note: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** `public.claim_items` — one bill line with its receipt. */
+export type ClaimItemRow = {
+  id: string
+  claim_id: string
+  description: string
+  category: string
+  amount: number
+  receipt_path: string | null
+  receipt_mime: string | null
+  receipt_size: number | null
+  receipt_sha256: string | null
+  created_at: string
 }
 
 /** `public.directory` — directory-safe profile fields. */
@@ -1043,6 +1089,18 @@ export type Database = {
         Update: Partial<PushSubscriptionRecord>
         Relationships: []
       }
+      claims: {
+        Row: ClaimRow
+        Insert: InsertShape<ClaimRow, 'claimant_id' | 'title' | 'incurred_on'>
+        Update: Partial<ClaimRow>
+        Relationships: []
+      }
+      claim_items: {
+        Row: ClaimItemRow
+        Insert: InsertShape<ClaimItemRow, 'claim_id' | 'description' | 'amount'>
+        Update: Partial<ClaimItemRow>
+        Relationships: []
+      }
     }
     Views: {
       directory: {
@@ -1067,6 +1125,7 @@ export type Database = {
     Enums: {
       profile_status: ProfileStatus
       leave_status: LeaveStatus
+      claim_status: ClaimStatus
       leave_decision: LeaveDecision
       email_direction: EmailDirection
       email_triage_status: EmailTriageStatus

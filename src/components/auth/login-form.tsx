@@ -18,9 +18,13 @@ const signInSchema = z.object({
 
 export type SignInValues = z.infer<typeof signInSchema>
 
+export type SignInHandler = (
+  values: SignInValues,
+) => Promise<{ ok: true } | { ok: false; message: string }>
+
 export interface LoginFormProps {
-  /** Wire to the real sign-in action when auth lands. */
-  action?: (values: SignInValues) => Promise<void> | void
+  /** The server action. Returns a neutral message on failure. */
+  action?: SignInHandler
 }
 
 type Notice = { tone: 'neutral' | 'error'; text: string }
@@ -47,22 +51,15 @@ export function LoginForm({ action }: LoginFormProps) {
     setNotice(null)
 
     if (action) {
-      try {
-        await action(values)
-      } catch (error) {
-        setNotice({
-          tone: 'error',
-          text:
-            error instanceof Error
-              ? error.message
-              : 'Unable to sign in. Please try again.',
-        })
+      const result = await action(values)
+      if (!result.ok) {
+        setNotice({ tone: 'error', text: result.message })
       }
       return
     }
 
     await new Promise((resolve) => setTimeout(resolve, 900))
-    setNotice({ tone: 'neutral', text: 'Authentication is not wired yet.' })
+    setNotice({ tone: 'neutral', text: 'Authentication is not configured.' })
   }
 
   return (
