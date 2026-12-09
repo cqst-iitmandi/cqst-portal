@@ -2,24 +2,36 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { ArrowRight, Plus } from 'lucide-react'
 
+import { BalanceMeter } from '@/components/dashboard/balance-meter'
 import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
-import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
-import { BalanceMeter } from '@/components/dashboard/balance-meter'
+import { StatusStamp } from '@/components/ui/stamp'
 import {
+  academicYearLabel,
+  daysLabel,
   formatRange,
-  LEAVE_BALANCE,
-  MY_REQUESTS,
+  formatMoment,
+  LEAVE_COPY,
+  leaveTypeLabel,
   STATUS_LABELS,
-  type LeaveRow,
-} from '@/lib/leave-sample'
+  statusVariant,
+} from '@/components/leave/copy'
 import {
-  availableDays,
-  LEAVE_TYPE_CONFIG,
-  type LeaveStatus,
-} from '@/server/services/leave-policy'
-import { cn, pluralise } from '@/lib/utils'
+  academicYearFor,
+  isProxyRequest,
+  listLeaveRequests,
+  namesFor,
+  readBalance,
+  type LeaveRecord,
+  type PersonRef,
+} from '@/components/leave/data'
+import { canAccessPath } from '@/lib/access'
+import { hasAnyRole } from '@/lib/rbac'
+import { createClient } from '@/lib/supabase/server'
+import { cn } from '@/lib/utils'
+import { requirePageAccess } from '@/server/auth/guard'
+import { availableDays, type LeaveStatus } from '@/server/services/leave-policy'
 
 export const metadata: Metadata = {
   title: 'Leave',
@@ -38,8 +50,7 @@ const FILTERS: readonly Filter[] = [
   {
     key: 'pending',
     label: 'In review',
-    match: (s) =>
-      s === 'submitted' || s === 'advisor_review' || s === 'chair_review',
+    match: (s) => s === 'submitted' || s === 'advisor_review' || s === 'chair_review',
   },
   {
     key: 'approved',
@@ -53,80 +64,100 @@ const FILTERS: readonly Filter[] = [
   },
 ]
 
-function stampVariant(status: LeaveStatus): StampVariant {
-  if (status === 'approved' || status === 'active' || status === 'completed') {
-    return 'approved'
-  }
-  if (status === 'rejected') return 'rejected'
-  if (status === 'returned') return 'info'
-  if (status === 'draft' || status === 'withdrawn' || status === 'cancelled') {
-    return 'neutral'
-  }
-  return 'pending'
+function hrefFor(statusKey: string, scope: 'mine' | 'all'): string {
+  const query = new URLSearchParams()
+  if (statusKey !== 'all') query.set('status', statusKey)
+  if (scope === 'all') query.set('scope', 'all')
+  const qs = query.toString()
+  return qs ? `/leave?${qs}` : '/leave'
 }
 
 export default async function LeavePage({
   searchParams,
 }: {
-  searchParams: Promise<{ status?: string }>
+  searchParams: Promise<{ status?: string; scope?: string }>
 }) {
-  const { status: activeFilter } = await searchParams
-  const filter = FILTERS.find((f) => f.key === activeFilter) ?? ALL_FILTER
+  const session = await requirePageAccess('/leave')
+  const params = await searchParams
+  const supabase = await createClient()
 
-  const requests = MY_REQUESTS.filter((request) => filter.match(request.status))
-  const available = availableDays(LEAVE_BALANCE)
-  const used = LEAVE_BALANCE.used
-  const pending = LEAVE_BALANCE.pending
+  const year = academicYearFor()
+  const canSeeAll = hasAnyRole(session.roles, ['office', 'chair', 'super_admin'])
+  const canRaise = canAccessPath(session.roles, '/leave/new')
+  const scope: 'mine' | 'all' = canSeeAll && params.scope === 'all' ? 'all' : 'mine'
+  const filter = FILTERS.find((item) => item.key === params.status) ?? ALL_FILTER
+
+  const [balance, records] = await Promise.all([
+    readBalance(supabase, session.id, year),
+    listLeaveRequests(
+      supabase,
+      scope === 'all' ? { limit: 200 } : { applicantId: session.id, limit: 100 },
+    ),
+  ])
+
+  const names =
+    scope === 'all'
+      ? await namesFor(
+          supabase,
+          records.map((record) => record.applicantId),
+        )
+      : new Map<string, PersonRef>()
+
+  const visible = records.filter((record) => filter.match(record.status))
+  const available = availableDays(balance)
 
   return (
     <div className="space-y-8">
       <header className="flex flex-col gap-4 border-b border-line pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="text-stamp text-gold-700">Academic year 2026–27</p>
+          <p className="text-stamp text-gold-700">
+            {LEAVE_COPY.academicYear} {academicYearLabel(year)}
+          </p>
           <h1 className="mt-2 font-display text-3xl leading-tight text-ink">Leave</h1>
           <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-ink-500">
-            One balance for all leave types. Every request is recommended by your
-            advisor and decided by the Chairperson.
+            One balance for all leave types. A scholar&rsquo;s request is recommended by
+            their advisor; a professor&rsquo;s is verified by the office. Every request is
+            decided by the Chairperson.
           </p>
         </div>
 
-        <Link
-          href="/leave/new"
-          className={buttonVariants({ variant: 'primary', size: 'md' })}
-        >
-          <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
-          New request
-        </Link>
+        {canRaise ? (
+          <Link
+            href="/leave/new"
+            className={buttonVariants({ variant: 'primary', size: 'md' })}
+          >
+            <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
+            {LEAVE_COPY.newRequest}
+          </Link>
+        ) : null}
       </header>
 
       <Card>
         <CardHeader className="flex-row items-start justify-between gap-4">
           <div>
-            <CardTitle>Balance</CardTitle>
-            <p className="mt-1 text-[12px] text-ink-400">
-              Master entitlement · unused days do not carry forward
-            </p>
+            <CardTitle>{LEAVE_COPY.balance}</CardTitle>
+            <p className="mt-1 text-[12px] text-ink-400">{LEAVE_COPY.balanceHint}</p>
           </div>
           <div className="text-right">
             <p className="tnum font-mono text-[22px] leading-none text-ink">
               {available}
             </p>
-            <p className="mt-1 text-[11px] text-ink-400">days available</p>
+            <p className="mt-1 text-[11px] text-ink-400">{LEAVE_COPY.daysAvailable}</p>
           </div>
         </CardHeader>
 
         <CardContent>
           <BalanceMeter
-            used={used}
-            pending={pending}
+            used={balance.used}
+            pending={balance.pending}
             available={available}
-            total={LEAVE_BALANCE.entitled}
+            total={Math.max(1, Math.round(balance.entitled + balance.carryForward))}
           />
 
           <dl className="mt-5 grid grid-cols-3 gap-3 border-t border-line pt-4">
             {[
-              { label: 'Used', value: used },
-              { label: 'Pending', value: pending },
+              { label: 'Used', value: balance.used },
+              { label: 'Pending', value: balance.pending },
               { label: 'Available', value: available },
             ].map((item) => (
               <div key={item.label}>
@@ -143,102 +174,168 @@ export default async function LeavePage({
 
       <section aria-labelledby="requests-heading">
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <h2
-            id="requests-heading"
-            className="font-display text-xl leading-tight text-ink"
-          >
-            Your requests
-          </h2>
+          <div>
+            <h2
+              id="requests-heading"
+              className="font-display text-xl leading-tight text-ink"
+            >
+              {scope === 'all' ? LEAVE_COPY.scopeAll : LEAVE_COPY.scopeMine}
+            </h2>
+            {scope === 'all' ? (
+              <p className="mt-1 text-[12px] text-ink-500">
+                Everything you can see across the centre, newest first.
+              </p>
+            ) : null}
+          </div>
 
-          <nav aria-label="Filter requests" className="flex flex-wrap gap-1">
-            {FILTERS.map((item) => {
-              const active = item.key === filter.key
-              const count = MY_REQUESTS.filter((r) => item.match(r.status)).length
-              return (
-                <Link
-                  key={item.key}
-                  href={item.key === 'all' ? '/leave' : `/leave?status=${item.key}`}
-                  aria-current={active ? 'page' : undefined}
-                  className={cn(
-                    'rounded-xs border px-2.5 py-1.5 text-[12px] font-medium transition-colors duration-150',
-                    active
-                      ? 'border-ink bg-ink text-paper'
-                      : 'border-line bg-surface text-ink-500 hover:border-line-strong hover:text-ink',
-                  )}
-                >
-                  {item.label}
-                  <span
+          <div className="flex flex-wrap items-center gap-2">
+            {canSeeAll ? (
+              <nav
+                aria-label="Choose whose requests"
+                className="flex gap-1 rounded-xs border border-line bg-paper p-0.5"
+              >
+                {(
+                  [
+                    { key: 'mine', label: 'Mine' },
+                    { key: 'all', label: 'Everyone' },
+                  ] as const
+                ).map((item) => (
+                  <Link
+                    key={item.key}
+                    href={hrefFor(filter.key, item.key)}
+                    aria-current={scope === item.key ? 'true' : undefined}
                     className={cn(
-                      'ml-1.5 font-mono text-[10px]',
-                      active ? 'text-ink-200' : 'text-ink-400',
+                      'rounded-xs px-2.5 py-1 text-[11px] font-medium transition-colors duration-150',
+                      scope === item.key
+                        ? 'bg-surface text-ink shadow-[0_0_0_1px_var(--color-line)]'
+                        : 'text-ink-500 hover:text-ink',
                     )}
                   >
-                    {count}
-                  </span>
-                </Link>
-              )
-            })}
-          </nav>
+                    {item.label}
+                  </Link>
+                ))}
+              </nav>
+            ) : null}
+
+            <nav aria-label="Filter requests" className="flex flex-wrap gap-1">
+              {FILTERS.map((item) => {
+                const active = item.key === filter.key
+                const count = records.filter((record) => item.match(record.status)).length
+                return (
+                  <Link
+                    key={item.key}
+                    href={hrefFor(item.key, scope)}
+                    aria-current={active ? 'page' : undefined}
+                    className={cn(
+                      'rounded-xs border px-2.5 py-1.5 text-[12px] font-medium transition-colors duration-150',
+                      active
+                        ? 'border-ink bg-ink text-paper'
+                        : 'border-line bg-surface text-ink-500 hover:border-line-strong hover:text-ink',
+                    )}
+                  >
+                    {item.label}
+                    <span
+                      className={cn(
+                        'ml-1.5 font-mono text-[10px]',
+                        active ? 'text-ink-200' : 'text-ink-400',
+                      )}
+                    >
+                      {count}
+                    </span>
+                  </Link>
+                )
+              })}
+            </nav>
+          </div>
         </div>
 
         <div className="mt-4">
-          {requests.length === 0 ? (
+          {visible.length === 0 ? (
             <EmptyState
-              title="Nothing here"
-              description="No requests match this filter."
+              title={LEAVE_COPY.emptyTitle}
+              description={
+                records.length === 0 && filter.key === 'all'
+                  ? 'No leave has been raised yet. A request starts with a type, a date range and a reason.'
+                  : LEAVE_COPY.emptyDescription
+              }
+              action={
+                records.length === 0 && canRaise ? (
+                  <Link
+                    href="/leave/new"
+                    className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                  >
+                    {LEAVE_COPY.emptyAction}
+                  </Link>
+                ) : undefined
+              }
             />
           ) : (
             <>
-              {/* Table on wide screens */}
               <div className="hidden overflow-hidden rounded-sm border border-line bg-surface md:block">
                 <table className="w-full border-collapse text-left">
                   <thead>
                     <tr className="border-b border-line bg-paper">
-                      {['Reference', 'Type', 'Dates', 'Days', 'Status', ''].map(
-                        (heading) => (
-                          <th
-                            key={heading}
-                            scope="col"
-                            className="px-4 py-2.5 text-stamp font-normal text-ink-400"
-                          >
-                            {heading}
-                          </th>
-                        ),
-                      )}
+                      {[
+                        LEAVE_COPY.reference,
+                        ...(scope === 'all' ? [LEAVE_COPY.applicant] : []),
+                        LEAVE_COPY.type,
+                        LEAVE_COPY.dates,
+                        LEAVE_COPY.days,
+                        LEAVE_COPY.status,
+                        '',
+                      ].map((heading) => (
+                        <th
+                          key={heading || 'open'}
+                          scope="col"
+                          className="text-stamp px-4 py-2.5 font-normal text-ink-400"
+                        >
+                          {heading}
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody>
-                    {requests.map((request) => (
-                      <RequestRow key={request.id} request={request} />
+                    {visible.map((record) => (
+                      <RequestRow
+                        key={record.id}
+                        record={record}
+                        showApplicant={scope === 'all'}
+                        applicantName={names.get(record.applicantId)?.fullName ?? null}
+                      />
                     ))}
                   </tbody>
                 </table>
               </div>
 
-              {/* Cards on narrow screens */}
               <ul className="space-y-3 md:hidden">
-                {requests.map((request) => (
-                  <li key={request.id}>
+                {visible.map((record) => (
+                  <li key={record.id}>
                     <Link
-                      href={`/leave/${request.reference.split('/').pop() ?? request.id}`}
+                      href={`/leave/${record.ref?.split('/').pop() ?? record.id}`}
                       className="block rounded-sm border border-line bg-surface p-4 transition-colors duration-150 hover:border-line-strong"
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
                           <p className="font-mono text-[10px] tracking-wide text-ink-400">
-                            {request.reference}
+                            {record.ref ?? record.id.slice(0, 8)}
                           </p>
                           <p className="mt-1 text-[13px] font-medium text-ink">
-                            {LEAVE_TYPE_CONFIG[request.leaveType].label}
+                            {leaveTypeLabel(record.leaveType)}
                           </p>
+                          {scope === 'all' ? (
+                            <p className="mt-0.5 truncate text-[11px] text-ink-400">
+                              {names.get(record.applicantId)?.fullName ??
+                                'Unknown applicant'}
+                            </p>
+                          ) : null}
                         </div>
-                        <StatusStamp variant={stampVariant(request.status)}>
-                          {STATUS_LABELS[request.status]}
+                        <StatusStamp variant={statusVariant(record.status)}>
+                          {STATUS_LABELS[record.status]}
                         </StatusStamp>
                       </div>
                       <p className="tnum mt-2 text-[12px] text-ink-500">
-                        {formatRange(request.startsOn, request.endsOn)} ·{' '}
-                        {pluralise(request.days, 'day')}
+                        {formatRange(record.startsOn, record.endsOn)} ·{' '}
+                        {daysLabel(record.totalDays)}
                       </p>
                     </Link>
                   </li>
@@ -252,8 +349,16 @@ export default async function LeavePage({
   )
 }
 
-function RequestRow({ request }: { request: LeaveRow }) {
-  const href = `/leave/${request.reference.split('/').pop() ?? request.id}`
+function RequestRow({
+  record,
+  showApplicant,
+  applicantName,
+}: {
+  record: LeaveRecord
+  showApplicant: boolean
+  applicantName: string | null
+}) {
+  const href = `/leave/${record.ref?.split('/').pop() ?? record.id}`
 
   return (
     <tr className="border-b border-line last:border-0 hover:bg-paper/70">
@@ -262,27 +367,36 @@ function RequestRow({ request }: { request: LeaveRow }) {
           href={href}
           className="rounded-xs font-mono text-[11px] tracking-wide text-ink-600 hover:text-ink hover:underline hover:underline-offset-4"
         >
-          {request.reference}
+          {record.ref ?? record.id.slice(0, 8)}
         </Link>
+        {isProxyRequest(record) ? (
+          <span className="ml-2 align-middle text-[10px] text-gold-700">on behalf</span>
+        ) : null}
       </td>
+      {showApplicant ? (
+        <td className="max-w-[12rem] truncate px-4 py-3 text-[13px] text-ink">
+          {applicantName ?? 'Unknown applicant'}
+        </td>
+      ) : null}
       <td className="px-4 py-3 text-[13px] text-ink">
-        {LEAVE_TYPE_CONFIG[request.leaveType].label}
+        {leaveTypeLabel(record.leaveType)}
       </td>
       <td className="tnum px-4 py-3 text-[12px] text-ink-500">
-        {formatRange(request.startsOn, request.endsOn)}
+        {formatRange(record.startsOn, record.endsOn)}
       </td>
       <td className="tnum px-4 py-3 font-mono text-[12px] text-ink">
-        {request.days}
+        {record.totalDays}
       </td>
       <td className="px-4 py-3">
-        <StatusStamp variant={stampVariant(request.status)}>
-          {STATUS_LABELS[request.status]}
+        <StatusStamp variant={statusVariant(record.status)}>
+          {STATUS_LABELS[record.status]}
         </StatusStamp>
       </td>
       <td className="px-4 py-3 text-right">
+        <span className="sr-only">Submitted {formatMoment(record.submittedAt)}</span>
         <Link
           href={href}
-          aria-label={`Open ${request.reference}`}
+          aria-label={`Open ${record.ref ?? 'request'}`}
           className="inline-flex size-7 items-center justify-center rounded-xs text-ink-400 transition-colors duration-150 hover:bg-ink-50 hover:text-ink"
         >
           <ArrowRight aria-hidden="true" strokeWidth={1.75} className="size-3.5" />

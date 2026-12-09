@@ -54,6 +54,7 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
   { prefix: '/announcements/new', roles: ACADEMIC_STAFF },
   { prefix: '/announcements', roles: EVERYONE },
 
+  { prefix: '/calendar/new', roles: ACADEMIC_STAFF },
   { prefix: '/calendar', roles: EVERYONE },
   { prefix: '/directory', roles: EVERYONE },
   { prefix: '/guide', roles: EVERYONE },

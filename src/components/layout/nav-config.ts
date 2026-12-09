@@ -1,9 +1,16 @@
 import {
   BookOpen,
+  Building2,
+  CalendarDays,
   ClipboardCheck,
+  DoorOpen,
   FileText,
+  FolderKanban,
   LayoutDashboard,
+  Megaphone,
   ReceiptIndianRupee,
+  ShieldCheck,
+  Users,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -37,52 +44,43 @@ const EVERYONE: readonly Role[] = [
   'project_staff',
 ]
 
-/**
- * Only routes that exist are listed. A navigation item that 404s is worse than
- * one that is absent, and the guide explains what is coming.
- */
+const STAFF: readonly Role[] = ['super_admin', 'chair', 'office']
+const ACADEMIC_STAFF: readonly Role[] = ['super_admin', 'chair', 'prof', 'office']
+
 export const NAV_SECTIONS: readonly NavSection[] = [
   {
     id: 'workspace',
     label: 'Workspace',
     items: [
-      {
-        href: '/dashboard',
-        label: 'Dashboard',
-        icon: LayoutDashboard,
-        roles: EVERYONE,
-      },
-      {
-        href: '/leave',
-        label: 'Leave',
-        icon: FileText,
-        roles: EVERYONE,
-      },
-      {
-        href: '/approvals',
-        label: 'Approvals',
-        icon: ClipboardCheck,
-        roles: ['super_admin', 'chair', 'prof', 'office'],
-      },
-      {
-        href: '/claims',
-        label: 'Bills',
-        icon: ReceiptIndianRupee,
-        roles: EVERYONE,
-      },
+      { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: EVERYONE },
+      { href: '/leave', label: 'Leave', icon: FileText, roles: EVERYONE },
+      { href: '/approvals', label: 'Approvals', icon: ClipboardCheck, roles: STAFF.concat('prof') },
+      { href: '/claims', label: 'Bills', icon: ReceiptIndianRupee, roles: EVERYONE },
+    ],
+  },
+  {
+    id: 'centre',
+    label: 'Centre',
+    items: [
+      { href: '/calendar', label: 'Calendar', icon: CalendarDays, roles: EVERYONE },
+      { href: '/bookings', label: 'Hall booking', icon: DoorOpen, roles: EVERYONE },
+      { href: '/meetings', label: 'Meetings', icon: Users, roles: EVERYONE },
+      { href: '/announcements', label: 'Announcements', icon: Megaphone, roles: EVERYONE },
+      { href: '/directory', label: 'Directory', icon: Building2, roles: EVERYONE },
+    ],
+  },
+  {
+    id: 'administration',
+    label: 'Administration',
+    items: [
+      { href: '/projects', label: 'Projects', icon: FolderKanban, roles: ACADEMIC_STAFF },
+      { href: '/admin', label: 'Administration', icon: ShieldCheck, roles: STAFF },
     ],
   },
   {
     id: 'reference',
     label: 'Reference',
-    items: [
-      {
-        href: '/guide',
-        label: 'Roles & guide',
-        icon: BookOpen,
-        roles: EVERYONE,
-      },
-    ],
+    items: [{ href: '/guide', label: 'Roles & guide', icon: BookOpen, roles: EVERYONE }],
   },
 ]
 

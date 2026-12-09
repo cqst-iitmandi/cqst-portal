@@ -1,0 +1,312 @@
+import type { Metadata } from 'next'
+import Link from 'next/link'
+import { notFound } from 'next/navigation'
+import { ArrowLeft, ExternalLink, MapPin, Users, Video } from 'lucide-react'
+
+import { CancelMeetingButton } from '@/components/meetings/cancel-button'
+import { meetingDay, meetingStamp, meetingTimeRange } from '@/components/meetings/format'
+import { RsvpButtons } from '@/components/meetings/rsvp-buttons'
+import {
+  MEETING_RESPONSE_LABELS,
+  MEETING_STATUS_LABELS,
+  meetingStampVariant,
+  responseStampVariant,
+} from '@/components/meetings/status'
+import { Avatar } from '@/components/ui/avatar'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { StatusStamp } from '@/components/ui/stamp'
+import { createClient } from '@/lib/supabase/server'
+import { hasAnyRole } from '@/lib/rbac'
+import { requirePageAccess } from '@/server/auth/guard'
+
+export const metadata: Metadata = { title: 'Meeting' }
+
+const STAFF = ['office', 'chair', 'super_admin'] as const
+
+function httpHref(value: string | null): string | null {
+  if (!value) return null
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    return url.href
+  } catch {
+    return null
+  }
+}
+
+export default async function MeetingDetailPage({
+  params,
+}: {
+  params: Promise<{ id: string }>
+}) {
+  const session = await requirePageAccess('/meetings')
+  const { id } = await params
+
+  const supabase = await createClient()
+
+  const { data: meeting } = await supabase
+    .from('meetings')
+    .select(
+      'id, ref, title, agenda, room_id, join_url, starts_at, ends_at, status, called_by, created_at',
+    )
+    .eq('id', id)
+    .maybeSingle()
+
+  if (!meeting) notFound()
+
+  let room: { name: string; capacity: number | null } | null = null
+  if (meeting.room_id) {
+    const { data } = await supabase
+      .from('rooms')
+      .select('name, capacity')
+      .eq('id', meeting.room_id)
+      .maybeSingle()
+    room = data
+  }
+
+  const { data: inviteeRows } = await supabase
+    .from('meeting_invitees')
+    .select('id, user_id, response, responded_at')
+    .eq('meeting_id', id)
+    .order('created_at', { ascending: true })
+
+  const invitees = inviteeRows ?? []
+  const peopleIds = [
+    ...new Set([meeting.called_by, ...invitees.map((invitee) => invitee.user_id)]),
+  ]
+
+  const { data: people } = await supabase
+    .from('directory')
+    .select('id, full_name, email')
+    .in('id', peopleIds)
+
+  const personById = new Map((people ?? []).map((person) => [person.id, person]))
+  const organiser = personById.get(meeting.called_by)
+  const myInvite = invitees.find((invitee) => invitee.user_id === session.id) ?? null
+
+  const joinHref = httpHref(meeting.join_url)
+  const canRsvp = meeting.status === 'scheduled' && myInvite !== null
+  const canCancel =
+    meeting.status === 'scheduled' &&
+    (meeting.called_by === session.id || hasAnyRole(session.roles, STAFF))
+
+  return (
+    <div className="space-y-7">
+      <div>
+        <Link
+          href="/meetings"
+          className="inline-flex items-center gap-1.5 rounded-xs text-[12px] font-medium text-ink-500 transition-colors duration-150 hover:text-ink"
+        >
+          <ArrowLeft aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
+          All meetings
+        </Link>
+
+        <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <p className="font-mono text-[11px] text-ink-400">
+              {meeting.ref ?? meeting.id.slice(0, 8)}
+            </p>
+            <h1 className="mt-1.5 font-display text-3xl leading-tight text-ink">
+              {meeting.title}
+            </h1>
+            <p className="tnum mt-1 text-[13px] text-ink-500">
+              {meetingDay(meeting.starts_at)} ·{' '}
+              {meetingTimeRange(meeting.starts_at, meeting.ends_at)}
+            </p>
+          </div>
+          <StatusStamp variant={meetingStampVariant(meeting.status)}>
+            {MEETING_STATUS_LABELS[meeting.status]}
+          </StatusStamp>
+        </div>
+      </div>
+
+      <Card>
+        <CardContent>
+          <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+            <div>
+              <dt className="text-stamp text-ink-400">When</dt>
+              <dd className="tnum mt-1 text-[13px] text-ink">
+                {meetingDay(meeting.starts_at)} ·{' '}
+                {meetingTimeRange(meeting.starts_at, meeting.ends_at)}
+              </dd>
+            </div>
+
+            <div>
+              <dt className="text-stamp text-ink-400">Place</dt>
+              <dd className="mt-1 flex items-center gap-1.5 text-[13px] text-ink">
+                {room ? (
+                  <>
+                    <MapPin
+                      aria-hidden="true"
+                      className="size-3.5 text-ink-400"
+                      strokeWidth={1.75}
+                    />
+                    {room.name}
+                    {room.capacity ? (
+                      <span className="text-[11px] text-ink-400">
+                        · {room.capacity} seats
+                      </span>
+                    ) : null}
+                  </>
+                ) : joinHref ? (
+                  <>
+                    <Video
+                      aria-hidden="true"
+                      className="size-3.5 text-ink-400"
+                      strokeWidth={1.75}
+                    />
+                    Online
+                  </>
+                ) : (
+                  <span className="text-ink-500">Venue to be confirmed</span>
+                )}
+              </dd>
+            </div>
+
+            <div>
+              <dt className="text-stamp text-ink-400">Organiser</dt>
+              <dd className="mt-1 text-[13px] text-ink">
+                {organiser?.full_name ?? 'A colleague'}
+                {organiser?.email ? (
+                  <span className="ml-1.5 text-[11px] text-ink-400">
+                    {organiser.email}
+                  </span>
+                ) : null}
+              </dd>
+            </div>
+
+            <div>
+              <dt className="text-stamp text-ink-400">Called</dt>
+              <dd className="tnum mt-1 text-[13px] text-ink">
+                {meetingStamp(meeting.created_at)}
+              </dd>
+            </div>
+          </dl>
+
+          {joinHref ? (
+            <a
+              href={joinHref}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="mt-4 inline-flex items-center gap-1.5 rounded-xs text-[12px] font-medium text-ink underline underline-offset-4 hover:text-ink-600"
+            >
+              Join the call
+              <ExternalLink aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
+            </a>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      {meeting.agenda ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Agenda</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-[13px] leading-relaxed whitespace-pre-line text-ink-600">
+              {meeting.agenda}
+            </p>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {canRsvp && myInvite ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Your reply</CardTitle>
+            <p className="text-[12px] text-ink-400">
+              The organiser sees your answer against your name.
+            </p>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex items-center gap-2">
+              <span className="text-stamp text-ink-400">Current</span>
+              <StatusStamp variant={responseStampVariant(myInvite.response)}>
+                {MEETING_RESPONSE_LABELS[myInvite.response]}
+              </StatusStamp>
+            </div>
+            <RsvpButtons meetingId={meeting.id} current={myInvite.response} />
+          </CardContent>
+        </Card>
+      ) : null}
+
+      <section aria-labelledby="invitees-heading">
+        <div className="flex items-end justify-between gap-3">
+          <h2
+            id="invitees-heading"
+            className="font-display text-xl leading-tight text-ink"
+          >
+            Invitees
+          </h2>
+          <p className="text-[11px] text-ink-400">
+            {invitees.length} {invitees.length === 1 ? 'person' : 'people'}
+          </p>
+        </div>
+
+        <div className="mt-3 overflow-hidden rounded-sm border border-line bg-surface">
+          {invitees.length === 0 ? (
+            <p className="flex items-center gap-2 px-4 py-6 text-[12px] text-ink-400">
+              <Users aria-hidden="true" className="size-4" strokeWidth={1.75} />
+              No invitees on this meeting.
+            </p>
+          ) : (
+            <ul className="divide-y divide-line">
+              {invitees.map((invitee) => {
+                const person = personById.get(invitee.user_id)
+                const name = person?.full_name ?? 'A colleague'
+                const isMe = invitee.user_id === session.id
+
+                return (
+                  <li key={invitee.id} className="flex items-center gap-3 px-4 py-3">
+                    <Avatar name={name} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13px] text-ink">
+                        {name}
+                        {isMe ? (
+                          <span className="ml-1.5 text-[10px] tracking-wide text-gold-700 uppercase">
+                            you
+                          </span>
+                        ) : null}
+                      </p>
+                      {person?.email ? (
+                        <p className="truncate text-[11px] text-ink-400">
+                          {person.email}
+                        </p>
+                      ) : null}
+                    </div>
+
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      <StatusStamp variant={responseStampVariant(invitee.response)}>
+                        {MEETING_RESPONSE_LABELS[invitee.response]}
+                      </StatusStamp>
+                      {invitee.responded_at ? (
+                        <span className="text-[10px] text-ink-400">
+                          {meetingStamp(invitee.responded_at)}
+                        </span>
+                      ) : null}
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </div>
+      </section>
+
+      {meeting.status === 'cancelled' ? (
+        <p className="border-l-2 border-line bg-paper px-4 py-3 text-[12px] leading-relaxed text-ink-500">
+          This meeting was cancelled. The record is kept for reference.
+        </p>
+      ) : null}
+
+      {canCancel ? (
+        <div className="border-t border-line pt-5">
+          <CancelMeetingButton id={meeting.id} />
+          <p className="mt-2 text-[11px] text-ink-400">
+            Cancelling closes the meeting for everyone on the invitee list.
+          </p>
+        </div>
+      ) : null}
+    </div>
+  )
+}

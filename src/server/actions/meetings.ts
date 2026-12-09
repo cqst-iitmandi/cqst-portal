@@ -1,0 +1,320 @@
+'use server'
+
+import { revalidatePath } from 'next/cache'
+import { z } from 'zod'
+
+import { createClient } from '@/lib/supabase/server'
+import { hasAnyRole } from '@/lib/rbac'
+import { getSession } from '@/server/auth/session'
+
+/**
+ * Meetings: called by academic staff, answered by invitees.
+ *
+ * RLS already restricts `meetings_insert` to prof/chair/office/super_admin and
+ * `meeting_invitees_respond` to the invitee's own row. The checks below repeat
+ * that so a blocked action fails with a sentence instead of a silent zero-row
+ * update.
+ */
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const CALLERS = ['prof', 'chair', 'office', 'super_admin'] as const
+/** Mirrors `meetings_update`: manages any meeting, not just their own. */
+const MANAGERS = ['office', 'chair', 'super_admin'] as const
+const MAX_DURATION_MS = 12 * 60 * 60 * 1000
+const START_GRACE_MS = 5 * 60 * 1000
+const MAX_INVITEES = 200
+
+export type MeetingActionResult =
+  { ok: true; id: string } | { ok: false; message: string }
+
+export type ActionResult = { ok: true } | { ok: false; message: string }
+
+export type MeetingResponseChoice = 'accepted' | 'declined' | 'tentative'
+
+const instant = z
+  .string()
+  .refine((value) => !Number.isNaN(Date.parse(value)), 'Enter a valid date and time.')
+
+const createSchema = z.object({
+  title: z
+    .string()
+    .trim()
+    .min(3, 'Give the meeting a title of at least 3 characters.')
+    .max(200, 'Keep the title under 200 characters.'),
+  agenda: z
+    .string()
+    .trim()
+    .max(4000, 'Keep the agenda under 4000 characters.')
+    .optional(),
+  startsAt: instant,
+  endsAt: instant,
+  roomId: z.string().regex(UUID, 'Choose a room from the list.').optional(),
+  joinUrl: z.string().trim().max(500).optional(),
+})
+
+function isCaller(roles: readonly string[]): boolean {
+  return hasAnyRole(roles, CALLERS)
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:' || url.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+export async function createMeeting(formData: FormData): Promise<MeetingActionResult> {
+  const session = await getSession()
+  if (!session) {
+    return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (!isCaller(session.roles)) {
+    return {
+      ok: false,
+      message: 'Only faculty and staff can call a meeting.',
+    }
+  }
+
+  const roomRaw = String(formData.get('roomId') ?? '').trim()
+  const joinRaw = String(formData.get('joinUrl') ?? '').trim()
+
+  const parsed = createSchema.safeParse({
+    title: String(formData.get('title') ?? ''),
+    agenda: String(formData.get('agenda') ?? '').trim() || undefined,
+    startsAt: String(formData.get('startsAt') ?? ''),
+    endsAt: String(formData.get('endsAt') ?? ''),
+    roomId: roomRaw || undefined,
+    joinUrl: joinRaw || undefined,
+  })
+
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? 'Check the form.',
+    }
+  }
+
+  const start = Date.parse(parsed.data.startsAt)
+  const end = Date.parse(parsed.data.endsAt)
+
+  if (end <= start) {
+    return { ok: false, message: 'The end time must be after the start time.' }
+  }
+  if (start < Date.now() - START_GRACE_MS) {
+    return { ok: false, message: 'Choose a start time in the future.' }
+  }
+  if (end - start > MAX_DURATION_MS) {
+    return {
+      ok: false,
+      message: 'A single meeting may run for at most 12 hours.',
+    }
+  }
+
+  if (parsed.data.joinUrl && !isHttpUrl(parsed.data.joinUrl)) {
+    return {
+      ok: false,
+      message: 'The join link must start with http:// or https://.',
+    }
+  }
+
+  const rawInvitees = formData
+    .getAll('invitee')
+    .map((value) => String(value).trim())
+    .filter((value) => value.length > 0)
+
+  const inviteeIds = [...new Set(rawInvitees)]
+
+  if (inviteeIds.length > MAX_INVITEES) {
+    return {
+      ok: false,
+      message: `Invite at most ${MAX_INVITEES} people.`,
+    }
+  }
+
+  if (inviteeIds.some((id) => !UUID.test(id))) {
+    return { ok: false, message: 'One of the invitees could not be recognised.' }
+  }
+
+  // The caller organises; the caller is not also an invitee.
+  const guestIds = inviteeIds.filter((id) => id !== session.id)
+
+  const supabase = await createClient()
+
+  if (parsed.data.roomId) {
+    const { data: room } = await supabase
+      .from('rooms')
+      .select('id, active')
+      .eq('id', parsed.data.roomId)
+      .maybeSingle()
+
+    if (!room || !room.active) {
+      return { ok: false, message: 'That room is not available.' }
+    }
+  }
+
+  if (guestIds.length > 0) {
+    const { data: people, error } = await supabase
+      .from('directory')
+      .select('id')
+      .in('id', guestIds)
+
+    if (error) {
+      console.error('createMeeting invitee lookup failed', error.message)
+      return { ok: false, message: 'The invitee list could not be checked.' }
+    }
+
+    if ((people ?? []).length !== guestIds.length) {
+      return {
+        ok: false,
+        message: 'One or more invitees are no longer active members.',
+      }
+    }
+  }
+
+  const { data: meeting, error } = await supabase
+    .from('meetings')
+    .insert({
+      title: parsed.data.title,
+      agenda: parsed.data.agenda ?? null,
+      room_id: parsed.data.roomId ?? null,
+      join_url: parsed.data.joinUrl ?? null,
+      starts_at: new Date(start).toISOString(),
+      ends_at: new Date(end).toISOString(),
+      status: 'scheduled',
+      called_by: session.id,
+    })
+    .select('id')
+    .single()
+
+  if (error || !meeting) {
+    if (error?.code === '42501') {
+      return { ok: false, message: 'You are not permitted to call a meeting.' }
+    }
+    console.error('createMeeting failed', error?.message)
+    return { ok: false, message: 'The meeting could not be saved. Try again.' }
+  }
+
+  if (guestIds.length > 0) {
+    const { error: inviteError } = await supabase
+      .from('meeting_invitees')
+      .insert(guestIds.map((userId) => ({ meeting_id: meeting.id, user_id: userId })))
+
+    if (inviteError) {
+      // Do not leave a meeting with a half-written guest list. RLS has no delete
+      // policy on meetings, but the caller may cancel their own row.
+      console.error('createMeeting invitees failed', inviteError.message)
+      await supabase.from('meetings').update({ status: 'cancelled' }).eq('id', meeting.id)
+      return {
+        ok: false,
+        message: 'The invitees could not be saved. The meeting was withdrawn.',
+      }
+    }
+  }
+
+  revalidatePath('/meetings')
+  return { ok: true, id: meeting.id }
+}
+
+export async function respondToMeeting(
+  meetingId: string,
+  response: MeetingResponseChoice,
+): Promise<ActionResult> {
+  const session = await getSession()
+  if (!session) {
+    return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (!UUID.test(meetingId)) {
+    return { ok: false, message: 'That meeting could not be found.' }
+  }
+  if (response !== 'accepted' && response !== 'tentative' && response !== 'declined') {
+    return { ok: false, message: 'Choose accept, tentative or decline.' }
+  }
+
+  const supabase = await createClient()
+
+  const { data: meeting } = await supabase
+    .from('meetings')
+    .select('id, status')
+    .eq('id', meetingId)
+    .maybeSingle()
+
+  if (!meeting) {
+    return { ok: false, message: 'That meeting could not be found.' }
+  }
+  if (meeting.status === 'cancelled') {
+    return { ok: false, message: 'This meeting has been cancelled.' }
+  }
+  if (meeting.status === 'completed') {
+    return { ok: false, message: 'This meeting has already taken place.' }
+  }
+
+  const { data, error } = await supabase
+    .from('meeting_invitees')
+    .update({ response, responded_at: new Date().toISOString() })
+    .eq('meeting_id', meetingId)
+    .eq('user_id', session.id)
+    .select('id')
+
+  if (error) {
+    console.error('respondToMeeting failed', error.message)
+    return { ok: false, message: 'Your reply could not be saved. Try again.' }
+  }
+
+  if (!data || data.length === 0) {
+    return { ok: false, message: 'You are not on the invitee list.' }
+  }
+
+  revalidatePath('/meetings')
+  revalidatePath(`/meetings/${meetingId}`)
+  return { ok: true }
+}
+
+export async function cancelMeeting(id: string): Promise<ActionResult> {
+  const session = await getSession()
+  if (!session) {
+    return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (!UUID.test(id)) {
+    return { ok: false, message: 'That meeting could not be found.' }
+  }
+
+  const supabase = await createClient()
+
+  const { data: meeting } = await supabase
+    .from('meetings')
+    .select('id, called_by, status')
+    .eq('id', id)
+    .maybeSingle()
+
+  if (!meeting) {
+    return { ok: false, message: 'That meeting could not be found.' }
+  }
+  if (meeting.called_by !== session.id && !hasAnyRole(session.roles, MANAGERS)) {
+    return { ok: false, message: 'You cannot cancel this meeting.' }
+  }
+  if (meeting.status !== 'scheduled') {
+    return { ok: false, message: 'Only a scheduled meeting can be cancelled.' }
+  }
+
+  const { data, error } = await supabase
+    .from('meetings')
+    .update({ status: 'cancelled' })
+    .eq('id', id)
+    .eq('status', 'scheduled')
+    .select('id')
+
+  if (error) {
+    console.error('cancelMeeting failed', error.message)
+    return { ok: false, message: 'The meeting could not be cancelled. Try again.' }
+  }
+
+  if (!data || data.length === 0) {
+    return { ok: false, message: 'This meeting was already closed.' }
+  }
+
+  revalidatePath('/meetings')
+  revalidatePath(`/meetings/${id}`)
+  return { ok: true }
+}

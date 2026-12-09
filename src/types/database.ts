@@ -211,6 +211,9 @@ export type LeaveRequestRow = {
   cancellation_reason: string | null
   integrity_hash: string | null
   attempt: number
+  raised_by: string
+  on_behalf_of: string
+  raised_by_note: string | null
   created_at: string
   updated_at: string
 }
@@ -231,6 +234,7 @@ export type LeaveApprovalRow = {
   prev_chain_hash: string | null
   superseded_by: string | null
   source: string
+  seq: number
 }
 
 export type LeaveCommentRow = {
@@ -756,6 +760,82 @@ export type ClaimItemRow = {
   created_at: string
 }
 
+/** `public.rooms` — bookable spaces. */
+export type RoomRow = {
+  id: string
+  name: string
+  capacity: number | null
+  buffer_minutes: number
+  active: boolean
+  created_at: string
+  updated_at: string
+}
+
+/** `public.room_blocks` — maintenance / institute holds. */
+export type RoomBlockRow = {
+  id: string
+  room_id: string
+  starts_at: string
+  ends_at: string
+  reason: string
+  created_by: string
+  created_at: string
+}
+
+export type HallBookingStatus =
+  | 'requested'
+  | 'confirmed'
+  | 'rejected'
+  | 'cancelled'
+  | 'completed'
+
+/** `public.hall_bookings` */
+export type HallBookingRow = {
+  id: string
+  ref: string | null
+  room_id: string
+  requested_by: string
+  title: string
+  purpose: string | null
+  starts_at: string
+  ends_at: string
+  status: HallBookingStatus
+  decided_by: string | null
+  decided_at: string | null
+  decision_note: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type MeetingStatus = 'scheduled' | 'cancelled' | 'completed'
+export type MeetingResponse = 'pending' | 'accepted' | 'declined' | 'tentative'
+
+/** `public.meetings` */
+export type MeetingRow = {
+  id: string
+  ref: string | null
+  title: string
+  agenda: string | null
+  room_id: string | null
+  join_url: string | null
+  starts_at: string
+  ends_at: string
+  status: MeetingStatus
+  called_by: string
+  created_at: string
+  updated_at: string
+}
+
+/** `public.meeting_invitees` */
+export type MeetingInviteeRow = {
+  id: string
+  meeting_id: string
+  user_id: string
+  response: MeetingResponse
+  responded_at: string | null
+  created_at: string
+}
+
 /** `public.directory` — directory-safe profile fields. */
 export type DirectoryRow = {
   id: string
@@ -1105,6 +1185,39 @@ export type Database = {
         Row: ClaimItemRow
         Insert: InsertShape<ClaimItemRow, 'claim_id' | 'description' | 'amount'>
         Update: Partial<ClaimItemRow>
+        Relationships: []
+      }
+      rooms: {
+        Row: RoomRow
+        Insert: InsertShape<RoomRow, 'name'>
+        Update: Partial<RoomRow>
+        Relationships: []
+      }
+      room_blocks: {
+        Row: RoomBlockRow
+        Insert: InsertShape<RoomBlockRow, 'room_id' | 'starts_at' | 'ends_at' | 'reason' | 'created_by'>
+        Update: Partial<RoomBlockRow>
+        Relationships: []
+      }
+      hall_bookings: {
+        Row: HallBookingRow
+        Insert: InsertShape<
+          HallBookingRow,
+          'room_id' | 'requested_by' | 'title' | 'starts_at' | 'ends_at'
+        >
+        Update: Partial<HallBookingRow>
+        Relationships: []
+      }
+      meetings: {
+        Row: MeetingRow
+        Insert: InsertShape<MeetingRow, 'title' | 'starts_at' | 'ends_at' | 'called_by'>
+        Update: Partial<MeetingRow>
+        Relationships: []
+      }
+      meeting_invitees: {
+        Row: MeetingInviteeRow
+        Insert: InsertShape<MeetingInviteeRow, 'meeting_id' | 'user_id'>
+        Update: Partial<MeetingInviteeRow>
         Relationships: []
       }
     }

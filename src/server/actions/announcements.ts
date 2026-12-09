@@ -1,0 +1,348 @@
+'use server'
+
+import { randomUUID } from 'node:crypto'
+
+import { revalidatePath } from 'next/cache'
+import { redirect } from 'next/navigation'
+import { z } from 'zod'
+
+import {
+  ANNOUNCEMENT_KIND_VALUES,
+  AUDIENCE_VALUES,
+  audienceColumn,
+  type AudiencePreset,
+} from '@/components/announcements/copy'
+import type { RoleKey } from '@/lib/rbac'
+import { createClient } from '@/lib/supabase/server'
+import { getSession } from '@/server/auth/session'
+
+/**
+ * Announcement mutations.
+ *
+ * RLS decides what is stored (`announcements_insert` / `announcements_update` in
+ * 0002_rls.sql); these actions decide what is *offered* and fail fast with a
+ * readable message. Pinning is narrower than publishing: only the chair and the
+ * super admin may pin, so a professor's pin flag is dropped rather than trusted.
+ */
+
+const PUBLISHERS: readonly RoleKey[] = ['prof', 'chair', 'office', 'super_admin']
+const PINNERS: readonly RoleKey[] = ['chair', 'super_admin']
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export type AnnouncementActionResult =
+  | { ok: true; id: string }
+  | { ok: false; message: string; fields?: Record<string, string> }
+
+const announcementSchema = z.object({
+  title: z
+    .string()
+    .trim()
+    .min(3, 'Give the announcement a title of at least three characters.')
+    .max(160, 'Titles stop at 160 characters.'),
+  body: z
+    .string()
+    .trim()
+    .min(5, 'Write the announcement body.')
+    .max(20_000, 'The body is too long.'),
+  kind: z.enum(ANNOUNCEMENT_KIND_VALUES),
+  audience: z.enum(AUDIENCE_VALUES),
+  pinned: z.boolean(),
+  state: z.enum(['draft', 'published']),
+})
+
+type AnnouncementInput = z.infer<typeof announcementSchema>
+
+function text(formData: FormData, key: string): string {
+  const value = formData.get(key)
+  return typeof value === 'string' ? value : ''
+}
+
+function fieldIssues(error: z.ZodError): Record<string, string> {
+  const issues: Record<string, string> = {}
+  for (const issue of error.issues) {
+    const key = issue.path[0]
+    if (typeof key === 'string' && issues[key] === undefined) {
+      issues[key] = issue.message
+    }
+  }
+  return issues
+}
+
+function parseAnnouncement(
+  formData: FormData,
+):
+  | { ok: true; value: AnnouncementInput }
+  | { ok: false; message: string; fields?: Record<string, string> } {
+  const parsed = announcementSchema.safeParse({
+    title: text(formData, 'title'),
+    body: text(formData, 'body'),
+    kind: text(formData, 'kind'),
+    audience: text(formData, 'audience'),
+    pinned: ['on', 'true'].includes(text(formData, 'pinned')),
+    state: text(formData, 'state'),
+  })
+
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? 'Check the form and try again.',
+      fields: fieldIssues(parsed.error),
+    }
+  }
+
+  return { ok: true, value: parsed.data }
+}
+
+function slugBase(title: string): string {
+  const base = title
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+    .replace(/-+$/g, '')
+
+  return base.length > 0 ? base : 'announcement'
+}
+
+/** The role named in `announcement_targets` for a single-role preset. */
+function roleTarget(preset: AudiencePreset): string | null {
+  return preset === 'phd' || preset === 'prof' || preset === 'office' ? preset : null
+}
+
+function canPublish(roles: readonly RoleKey[]): boolean {
+  return roles.some((role) => PUBLISHERS.includes(role))
+}
+
+function canPin(roles: readonly RoleKey[]): boolean {
+  return roles.some((role) => PINNERS.includes(role))
+}
+
+function canOversee(roles: readonly RoleKey[]): boolean {
+  return canPin(roles)
+}
+
+async function replaceTargets(
+  announcementId: string,
+  preset: AudiencePreset,
+): Promise<string | null> {
+  const supabase = await createClient()
+
+  const { error: clearError } = await supabase
+    .from('announcement_targets')
+    .delete()
+    .eq('announcement_id', announcementId)
+
+  if (clearError) return clearError.message
+
+  const role = roleTarget(preset)
+  if (!role) return null
+
+  const { error } = await supabase.from('announcement_targets').insert({
+    announcement_id: announcementId,
+    target_type: 'role',
+    target_value: role,
+  })
+
+  return error?.message ?? null
+}
+
+export async function createAnnouncement(
+  formData: FormData,
+): Promise<AnnouncementActionResult> {
+  const session = await getSession()
+  if (!session) {
+    return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (!canPublish(session.roles)) {
+    return {
+      ok: false,
+      message: 'Only faculty and the office can publish announcements.',
+    }
+  }
+
+  const parsed = parseAnnouncement(formData)
+  if (!parsed.ok) return parsed
+
+  const data = parsed.value
+  const published = data.state === 'published'
+  const pinned = canPin(session.roles) ? data.pinned : false
+  const base = slugBase(data.title)
+  const supabase = await createClient()
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const slug = `${base}-${randomUUID().slice(0, 6)}`
+
+    const { data: created, error } = await supabase
+      .from('announcements')
+      .insert({
+        slug,
+        title: data.title,
+        body_md: data.body,
+        kind: data.kind,
+        audience: audienceColumn(data.audience),
+        pinned,
+        status: published ? 'published' : 'draft',
+        published_at: published ? new Date().toISOString() : null,
+        created_by: session.id,
+      })
+      .select('id')
+      .single()
+
+    if (!error && created) {
+      const targetError = await replaceTargets(created.id, data.audience)
+
+      if (targetError) {
+        // A row without its targeting row is worse than no row: undo it.
+        await supabase.from('announcements').delete().eq('id', created.id)
+        return { ok: false, message: targetError }
+      }
+
+      revalidatePath('/announcements')
+      return { ok: true, id: created.id }
+    }
+
+    if (error && error.code !== '23505') {
+      return { ok: false, message: error.message }
+    }
+  }
+
+  return {
+    ok: false,
+    message:
+      'Could not reserve a unique address for this announcement. Try another title.',
+  }
+}
+
+export async function updateAnnouncement(
+  id: string,
+  formData: FormData,
+): Promise<AnnouncementActionResult> {
+  const session = await getSession()
+  if (!session) {
+    return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (!UUID.test(id)) {
+    return { ok: false, message: 'That announcement could not be found.' }
+  }
+
+  const parsed = parseAnnouncement(formData)
+  if (!parsed.ok) return parsed
+
+  const supabase = await createClient()
+  const { data: existing } = await supabase
+    .from('announcements')
+    .select('id, status, created_by')
+    .eq('id', id)
+    .maybeSingle()
+
+  if (!existing) {
+    return { ok: false, message: 'That announcement could not be found.' }
+  }
+
+  if (existing.created_by !== session.id && !canOversee(session.roles)) {
+    return { ok: false, message: 'You cannot edit this announcement.' }
+  }
+
+  const data = parsed.value
+  const publishNow = existing.status === 'draft' && data.state === 'published'
+
+  const { error } = await supabase
+    .from('announcements')
+    .update({
+      title: data.title,
+      body_md: data.body,
+      kind: data.kind,
+      audience: audienceColumn(data.audience),
+      ...(canPin(session.roles) ? { pinned: data.pinned } : {}),
+      ...(publishNow
+        ? { status: 'published', published_at: new Date().toISOString() }
+        : {}),
+    })
+    .eq('id', existing.id)
+
+  if (error) return { ok: false, message: error.message }
+
+  const targetError = await replaceTargets(existing.id, data.audience)
+  if (targetError) return { ok: false, message: targetError }
+
+  revalidatePath('/announcements')
+  revalidatePath(`/announcements/${existing.id}`)
+  return { ok: true, id: existing.id }
+}
+
+/** Publish a draft from the list or the detail page. */
+export async function publishAnnouncement(formData: FormData): Promise<void> {
+  const session = await getSession()
+  if (!session) redirect('/login')
+
+  const id = text(formData, 'id')
+  if (!UUID.test(id)) redirect('/announcements?error=not-found')
+
+  const supabase = await createClient()
+  const { data: announcement } = await supabase
+    .from('announcements')
+    .select('id, status, created_by')
+    .eq('id', id)
+    .maybeSingle()
+
+  if (!announcement) redirect('/announcements?error=not-found')
+
+  if (announcement.created_by !== session.id && !canOversee(session.roles)) {
+    redirect(`/announcements/${announcement.id}?error=not-allowed`)
+  }
+
+  if (announcement.status === 'archived') {
+    redirect(`/announcements/${announcement.id}?error=archived`)
+  }
+
+  if (announcement.status !== 'published') {
+    const { error } = await supabase
+      .from('announcements')
+      .update({ status: 'published', published_at: new Date().toISOString() })
+      .eq('id', announcement.id)
+
+    if (error) redirect(`/announcements/${announcement.id}?error=failed`)
+  }
+
+  revalidatePath('/announcements')
+  revalidatePath(`/announcements/${announcement.id}`)
+  redirect(`/announcements/${announcement.id}`)
+}
+
+/** Archive an announcement: it stays readable to its author and the office. */
+export async function archiveAnnouncement(formData: FormData): Promise<void> {
+  const session = await getSession()
+  if (!session) redirect('/login')
+
+  const id = text(formData, 'id')
+  if (!UUID.test(id)) redirect('/announcements?error=not-found')
+
+  const supabase = await createClient()
+  const { data: announcement } = await supabase
+    .from('announcements')
+    .select('id, status, created_by')
+    .eq('id', id)
+    .maybeSingle()
+
+  if (!announcement) redirect('/announcements?error=not-found')
+
+  if (announcement.created_by !== session.id && !canOversee(session.roles)) {
+    redirect(`/announcements/${announcement.id}?error=not-allowed`)
+  }
+
+  if (announcement.status !== 'archived') {
+    const { error } = await supabase
+      .from('announcements')
+      .update({ status: 'archived' })
+      .eq('id', announcement.id)
+
+    if (error) redirect(`/announcements/${announcement.id}?error=failed`)
+  }
+
+  revalidatePath('/announcements')
+  revalidatePath(`/announcements/${announcement.id}`)
+  redirect(`/announcements/${announcement.id}`)
+}

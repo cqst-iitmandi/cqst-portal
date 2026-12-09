@@ -1,51 +1,187 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { ArrowLeft, FileText } from 'lucide-react'
+import { ArrowLeft, FileText, Paperclip } from 'lucide-react'
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
-import { TimelineRail } from '@/components/leave/timeline-rail'
+import { EmptyState } from '@/components/ui/empty-state'
+import { StatusStamp } from '@/components/ui/stamp'
+import { CancelLeaveForm } from '@/components/leave/cancel-leave-form'
+import { DecisionForm } from '@/components/leave/decision-form'
 import {
-  CORRESPONDENCE,
+  academicYearFor,
+  canDecideNow,
+  chainFor,
+  getLeaveByRef,
+  isFacultyApplicant,
+  isProxyRequest,
+  listApprovals,
+  listAttachments,
+  namesFor,
+  readBalance,
+} from '@/components/leave/data'
+import {
+  daysLabel,
+  formatMoment,
   formatRange,
-  LEAVE_BALANCE,
-  MY_REQUESTS,
+  leaveTypeLabel,
   STATUS_LABELS,
-  TIMELINE,
-} from '@/lib/leave-sample'
-import { LEAVE_TYPE_CONFIG, type LeaveStatus } from '@/server/services/leave-policy'
+  statusVariant,
+} from '@/components/leave/copy'
+import { TimelineRail, type TimelineStep } from '@/components/leave/timeline-rail'
+import { createClient } from '@/lib/supabase/server'
 import { pluralise } from '@/lib/utils'
+import { requirePageAccess } from '@/server/auth/guard'
+import { availableDays } from '@/server/services/leave-policy'
 
 export const metadata: Metadata = {
   title: 'Leave request',
 }
 
-function stampVariant(status: LeaveStatus): StampVariant {
-  if (status === 'approved' || status === 'active' || status === 'completed') {
-    return 'approved'
-  }
-  if (status === 'rejected') return 'rejected'
-  if (status === 'returned') return 'info'
-  if (status === 'draft' || status === 'withdrawn' || status === 'cancelled') {
-    return 'neutral'
-  }
-  return 'pending'
-}
+const WITHDRAWABLE = new Set(['draft', 'returned', 'advisor_review'])
 
 export default async function LeaveDetailPage({
   params,
 }: {
   params: Promise<{ ref: string }>
 }) {
+  const session = await requirePageAccess('/leave')
   const { ref } = await params
-  const request = MY_REQUESTS.find(
-    (row) => row.reference.split('/').pop() === ref || row.id === ref,
+  const supabase = await createClient()
+
+  const record = await getLeaveByRef(supabase, ref)
+  if (!record) notFound()
+
+  const year =
+    record.academicYear ?? academicYearFor(new Date(`${record.startsOn}T00:00:00Z`))
+
+  const [names, faculty, approvals, attachments, balance] = await Promise.all([
+    namesFor(
+      supabase,
+      [record.applicantId, record.raisedBy, record.onBehalfOf].filter(
+        (id): id is string => id !== null,
+      ),
+    ),
+    isFacultyApplicant(supabase, record.applicantId),
+    listApprovals(supabase, record.id),
+    listAttachments(supabase, record.id),
+    readBalance(supabase, record.applicantId, year),
+  ])
+
+  const approverNames = await namesFor(
+    supabase,
+    approvals.map((approval) => approval.approverId),
   )
 
-  if (!request) notFound()
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('roll_number')
+    .eq('id', record.applicantId)
+    .maybeSingle()
 
-  const config = LEAVE_TYPE_CONFIG[request.leaveType]
+  const applicant = names.get(record.applicantId) ?? null
+  const proxy = isProxyRequest(record)
+  const raiser = record.raisedBy ? (names.get(record.raisedBy) ?? null) : null
+  const isApplicant = record.applicantId === session.id
+
+  const chain = chainFor(faculty)
+  const currentAttempt = approvals.filter(
+    (approval) => approval.attempt === record.attempt,
+  )
+  const earlierAttempts = approvals.filter(
+    (approval) => approval.attempt !== record.attempt,
+  )
+  const byStage = new Map<number, (typeof approvals)[number]>()
+  for (const approval of currentAttempt) byStage.set(approval.stage, approval)
+
+  const steps: TimelineStep[] = [
+    {
+      id: 'raised',
+      label: proxy ? 'Raised on behalf' : 'Request submitted',
+      actor: proxy
+        ? `${raiser?.fullName ?? 'Office'} for ${applicant?.fullName ?? 'the applicant'}`
+        : (applicant?.fullName ?? 'Applicant'),
+      actorRole: proxy ? 'CQST office' : (applicant?.roleTitle ?? undefined),
+      at: formatMoment(record.submittedAt ?? record.createdAt),
+      state: 'done',
+    },
+  ]
+
+  for (const stage of chain) {
+    const decision = byStage.get(stage.stage)
+    const label =
+      stage.stage === 1
+        ? faculty
+          ? 'Office verification'
+          : 'Advisor recommendation'
+        : 'Chairperson decision'
+
+    if (decision) {
+      steps.push({
+        id: `stage-${stage.stage}`,
+        label:
+          decision.decision === 'return'
+            ? `${label} — returned`
+            : decision.decision === 'reject'
+              ? `${label} — rejected`
+              : label,
+        actor: approverNames.get(decision.approverId)?.fullName ?? 'Approver',
+        actorRole: stage.label,
+        at: formatMoment(decision.decidedAt),
+        state: decision.decision === 'reject' ? 'rejected' : 'done',
+        note: decision.comments ?? undefined,
+        hash: decision.signatureHash.slice(0, 8),
+      })
+      continue
+    }
+
+    const awaiting =
+      (record.status === 'advisor_review' || record.status === 'chair_review') &&
+      record.currentStage === stage.stage
+
+    steps.push({
+      id: `stage-${stage.stage}`,
+      label,
+      at: awaiting ? 'Awaiting decision' : 'Not reached',
+      state: awaiting ? 'current' : 'upcoming',
+    })
+  }
+
+  if (record.status === 'approved') {
+    steps.push({
+      id: 'recorded',
+      label: 'Record closed',
+      at: formatMoment(record.decidedAt),
+      state: 'done',
+    })
+  }
+
+  const pendingHold =
+    record.status === 'submitted' ||
+    record.status === 'advisor_review' ||
+    record.status === 'chair_review'
+
+  const usedHold =
+    record.status === 'approved' ||
+    record.status === 'active' ||
+    record.status === 'completed'
+
+  const availableNow = availableDays(balance)
+  const releasedIfClosed = availableNow + (pendingHold ? record.totalDays : 0)
+
+  const live = record.status === 'advisor_review' || record.status === 'chair_review'
+  const canDecide = live
+    ? await canDecideNow(supabase, session, record.applicantId, record.currentStage)
+    : false
+
+  const awaitingLabel =
+    record.currentStage === 1
+      ? record.status === 'advisor_review'
+        ? faculty
+          ? 'the office'
+          : 'the faculty advisor'
+        : 'the first approver'
+      : 'the Chairperson'
 
   return (
     <div className="space-y-7">
@@ -61,24 +197,47 @@ export default async function LeaveDetailPage({
         <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
           <div>
             <p className="font-mono text-[11px] tracking-wide text-ink-400">
-              {request.reference}
+              {record.ref ?? record.id}
             </p>
             <h1 className="mt-1.5 font-display text-3xl leading-tight text-ink">
-              {config.label}
+              {leaveTypeLabel(record.leaveType)}
             </h1>
             <p className="tnum mt-1 text-[13px] text-ink-500">
-              {formatRange(request.startsOn, request.endsOn)} ·{' '}
-              {pluralise(request.days, 'day')}
+              {formatRange(record.startsOn, record.endsOn)} ·{' '}
+              {daysLabel(record.totalDays)}
+              {record.halfDayStart || record.halfDayEnd ? ' · half day' : ''}
             </p>
           </div>
 
           <div className="flex items-center gap-2">
-            <StatusStamp variant={stampVariant(request.status)}>
-              {STATUS_LABELS[request.status]}
+            <StatusStamp variant={statusVariant(record.status)}>
+              {STATUS_LABELS[record.status]}
             </StatusStamp>
+            {proxy ? <StatusStamp variant="info">On behalf</StatusStamp> : null}
           </div>
         </div>
       </div>
+
+      {proxy ? (
+        <div
+          role="note"
+          className="relative overflow-hidden rounded-sm border border-gold bg-gold-50/60 px-4 py-3.5"
+        >
+          <p className="text-stamp text-gold-700">
+            Watermark · raised on behalf — not the applicant&rsquo;s own entry
+          </p>
+          <p className="mt-1 text-[12px] leading-relaxed text-ink-600">
+            Entered by <strong>{raiser?.fullName ?? 'the office'}</strong> for{' '}
+            <strong>{applicant?.fullName ?? 'the applicant'}</strong>. The applicant did
+            not submit this request themselves.
+          </p>
+          {record.raisedByNote ? (
+            <p className="mt-1 text-[12px] leading-relaxed text-ink-500 italic">
+              &ldquo;{record.raisedByNote}&rdquo;
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="space-y-6 lg:col-span-7">
@@ -87,53 +246,92 @@ export default async function LeaveDetailPage({
               <CardTitle className="text-base">Reason</CardTitle>
             </CardHeader>
             <CardContent>
-              <p className="text-[13px] leading-relaxed text-ink-600">
-                {request.reason}
+              <p className="text-[13px] leading-relaxed whitespace-pre-line text-ink-600">
+                {record.reason}
               </p>
             </CardContent>
           </Card>
 
+          {canDecide ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Your decision</CardTitle>
+                <p className="text-[12px] text-ink-500">
+                  {record.currentStage === 2
+                    ? 'Final decision at the chair stage.'
+                    : faculty
+                      ? 'Verify your colleague’s leave for the Chairperson.'
+                      : 'Recommend or return it to your advisee.'}
+                </p>
+              </CardHeader>
+              <CardContent>
+                <DecisionForm
+                  requestId={record.id}
+                  reference={record.ref ?? record.id}
+                  finalStage={record.currentStage === 2}
+                  approveLabel={
+                    record.currentStage === 2
+                      ? undefined
+                      : faculty
+                        ? 'Verify for the chair'
+                        : 'Recommend'
+                  }
+                />
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {isApplicant && WITHDRAWABLE.has(record.status) ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Withdraw</CardTitle>
+                <p className="text-[12px] text-ink-500">
+                  {record.status === 'advisor_review'
+                    ? 'This is with the first approver. Withdrawing releases the days immediately.'
+                    : 'A returned request can be withdrawn instead of corrected.'}
+                </p>
+              </CardHeader>
+              <CardContent>
+                <CancelLeaveForm
+                  requestId={record.id}
+                  reference={record.ref ?? record.id}
+                />
+              </CardContent>
+            </Card>
+          ) : null}
+
           <Card>
             <CardHeader className="flex-row items-center justify-between">
               <CardTitle className="text-base">Approval trail</CardTitle>
-              <StatusStamp variant="neutral">2 stages</StatusStamp>
+              <StatusStamp variant="neutral">
+                {pluralise(chain.length, 'stage')}
+              </StatusStamp>
             </CardHeader>
             <CardContent>
-              <TimelineRail steps={TIMELINE} />
+              <TimelineRail steps={steps} />
+
+              {earlierAttempts.length > 0 ? (
+                <p className="mt-4 border-t border-line pt-3 text-[11px] leading-relaxed text-ink-400">
+                  {pluralise(earlierAttempts.length, 'decision')} from an earlier attempt
+                  are retained in the record but not shown here.
+                </p>
+              ) : null}
             </CardContent>
           </Card>
 
           <Card>
             <CardHeader className="flex-row items-center justify-between">
               <CardTitle className="text-base">Correspondence</CardTitle>
-              <span className="font-mono text-[10px] text-ink-400">
-                {CORRESPONDENCE.length} messages
-              </span>
+              <span className="font-mono text-[10px] text-ink-400">email ledger</span>
             </CardHeader>
-            <CardContent className="px-0 py-0">
-              {CORRESPONDENCE.map((item, index) => (
-                <div
-                  key={item.id}
-                  className={
-                    index > 0
-                      ? 'border-t border-line px-5 py-3'
-                      : 'px-5 py-3'
-                  }
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="font-mono text-[10px] tracking-wide text-ink-400">
-                      {item.receipt}
-                    </p>
-                    <p className="shrink-0 text-[11px] text-ink-400">{item.at}</p>
-                  </div>
-                  <p className="mt-1 truncate text-[12px] text-ink-700">
-                    {item.subject}
-                  </p>
-                  <p className="mt-0.5 truncate text-[11px] text-ink-400">
-                    {item.direction === 'in' ? `From ${item.from}` : 'Sent by the portal'}
-                  </p>
-                </div>
-              ))}
+            <CardContent>
+              <EmptyState
+                icon={
+                  <FileText aria-hidden="true" strokeWidth={1.5} className="size-4" />
+                }
+                title="No messages yet"
+                description={`Each decision email for ${record.ref ?? 'this request'} is recorded here with its receipt number once the mail worker is connected.`}
+              />
             </CardContent>
           </Card>
         </div>
@@ -144,45 +342,115 @@ export default async function LeaveDetailPage({
               <CardTitle className="text-base">Details</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3 text-[12px]">
-              <DetailRow label="Applicant" value="Rohan Iyer" />
-              <DetailRow label="Roll number" value="D24118" />
-              <DetailRow label="Advisor" value="Prof. Meera Krishnan" />
-              <DetailRow label="Submitted" value="9 Dec 2026, 11:12" />
-              <DetailRow label="Current stage" value="Chairperson" />
+              <DetailRow label="Applicant" value={applicant?.fullName ?? 'Unknown'} />
+              {profile?.roll_number ? (
+                <DetailRow label="Roll number" value={profile.roll_number} />
+              ) : null}
+              <DetailRow label="Designation" value={applicant?.roleTitle ?? 'Member'} />
+              <DetailRow label="Raised" value={formatMoment(record.createdAt)} />
+              <DetailRow label="Submitted" value={formatMoment(record.submittedAt)} />
+              <DetailRow
+                label="Current stage"
+                value={live ? `Awaiting ${awaitingLabel}` : STATUS_LABELS[record.status]}
+              />
+              {record.decidedAt ? (
+                <DetailRow label="Decided" value={formatMoment(record.decidedAt)} />
+              ) : null}
+              {record.destination ? (
+                <DetailRow label="Destination" value={record.destination} />
+              ) : null}
+              {record.contactDuringLeave ? (
+                <DetailRow label="Contact while away" value={record.contactDuringLeave} />
+              ) : null}
+              {record.cancellationReason ? (
+                <DetailRow label="Withdrawal reason" value={record.cancellationReason} />
+              ) : null}
             </CardContent>
           </Card>
 
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Balance impact</CardTitle>
+              <p className="mt-1 text-[12px] text-ink-400">
+                Academic year {year.replace('-', '–')}
+              </p>
             </CardHeader>
             <CardContent className="space-y-3 text-[12px]">
-              <DetailRow label="Available before" value={`${LEAVE_BALANCE.entitled - LEAVE_BALANCE.used - LEAVE_BALANCE.pending} d`} />
-              <DetailRow label="This request" value={`${request.days} d`} />
               <DetailRow
-                label="Available after"
-                value={`${LEAVE_BALANCE.entitled - LEAVE_BALANCE.used - LEAVE_BALANCE.pending - request.days} d`}
-                strong
+                label="Available now"
+                value={`${availableNow} d`}
+                strong={!pendingHold && !usedHold}
               />
+              <DetailRow label="This request" value={daysLabel(record.totalDays)} />
+              {pendingHold ? (
+                <DetailRow
+                  label="If withdrawn or refused"
+                  value={`${releasedIfClosed} d`}
+                  strong
+                />
+              ) : null}
+              {usedHold ? (
+                <DetailRow
+                  label="Counted as used"
+                  value={daysLabel(record.totalDays)}
+                  strong
+                />
+              ) : null}
+              <p className="border-t border-line pt-3 text-[11px] leading-relaxed text-ink-400">
+                {pendingHold
+                  ? 'Pending days are already held against the 30-day entitlement, so an approval changes the bucket but not the available figure.'
+                  : usedHold
+                    ? 'These days are drawn from the 30-day entitlement for the academic year.'
+                    : 'This request no longer holds any days.'}
+              </p>
             </CardContent>
           </Card>
 
           <Card>
-            <CardHeader>
+            <CardHeader className="flex-row items-center justify-between">
               <CardTitle className="text-base">Documents</CardTitle>
+              <Paperclip
+                aria-hidden="true"
+                strokeWidth={1.5}
+                className="size-4 text-ink-300"
+              />
             </CardHeader>
-            <CardContent>
-              <div className="flex items-center gap-3 rounded-xs border border-line px-3 py-2.5">
-                <FileText
-                  aria-hidden="true"
-                  strokeWidth={1.5}
-                  className="size-4 text-ink-300"
-                />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[12px] text-ink">Medical certificate.pdf</p>
-                  <p className="text-[10px] text-ink-400">Signed URL, 60 seconds</p>
-                </div>
-              </div>
+            <CardContent className="space-y-2">
+              {attachments.length === 0 ? (
+                <p className="text-[12px] text-ink-400">No documents attached.</p>
+              ) : (
+                attachments.map((attachment) => (
+                  <div
+                    key={attachment.id}
+                    className="flex items-center gap-3 rounded-xs border border-line px-3 py-2.5"
+                  >
+                    <FileText
+                      aria-hidden="true"
+                      strokeWidth={1.5}
+                      className="size-4 shrink-0 text-ink-300"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[12px] text-ink">
+                        {attachment.fileName}
+                      </p>
+                      <p className="text-[10px] text-ink-400">
+                        {Math.ceil(attachment.sizeBytes / 1024)} KB · signed link, 60
+                        seconds
+                      </p>
+                    </div>
+                    {attachment.url ? (
+                      <a
+                        href={attachment.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="shrink-0 rounded-xs px-2 py-1 text-[11px] font-medium text-ink underline underline-offset-4 hover:text-ink-700"
+                      >
+                        Open
+                      </a>
+                    ) : null}
+                  </div>
+                ))
+              )}
             </CardContent>
           </Card>
         </div>
@@ -203,7 +471,11 @@ function DetailRow({
   return (
     <div className="flex items-baseline justify-between gap-3">
       <span className="text-ink-400">{label}</span>
-      <span className={strong ? 'text-ink tnum' : 'text-ink-600 tnum'}>{value}</span>
+      <span
+        className={strong ? 'tnum text-right text-ink' : 'tnum text-right text-ink-600'}
+      >
+        {value}
+      </span>
     </div>
   )
 }

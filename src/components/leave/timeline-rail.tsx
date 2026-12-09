@@ -39,7 +39,7 @@ export function TimelineRail({ steps, className }: TimelineRailProps) {
               <span
                 aria-hidden="true"
                 className={cn(
-                  'absolute left-[5px] top-3 h-full w-px',
+                  'absolute top-3 left-[5px] h-full w-px',
                   step.state === 'done' ? 'bg-success/30' : 'bg-line',
                 )}
               />

@@ -1,0 +1,291 @@
+'use client'
+
+import { useState, type FormEvent } from 'react'
+import { useRouter } from 'next/navigation'
+
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Field } from '@/components/ui/field'
+import { Input, Textarea } from '@/components/ui/input'
+import { Select } from '@/components/ui/select'
+import { createMeeting } from '@/server/actions/meetings'
+
+import { isoFromLocalInput } from './format'
+
+export interface MeetingRoomOption {
+  id: string
+  name: string
+  capacity: number | null
+}
+
+export interface MeetingPerson {
+  id: string
+  full_name: string
+  email: string
+  role_title: string | null
+}
+
+export interface MeetingFormProps {
+  rooms: ReadonlyArray<MeetingRoomOption>
+  people: ReadonlyArray<MeetingPerson>
+}
+
+export function MeetingForm({ rooms, people }: MeetingFormProps) {
+  const router = useRouter()
+
+  const [title, setTitle] = useState('')
+  const [agenda, setAgenda] = useState('')
+  const [start, setStart] = useState('')
+  const [end, setEnd] = useState('')
+  const [roomId, setRoomId] = useState('')
+  const [joinUrl, setJoinUrl] = useState('')
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [query, setQuery] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const needle = query.trim().toLowerCase()
+  const shown = people.filter((person) => {
+    if (!needle) return true
+    return (
+      person.full_name.toLowerCase().includes(needle) ||
+      person.email.toLowerCase().includes(needle)
+    )
+  })
+
+  function toggle(id: string) {
+    setSelected((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function selectShown() {
+    setSelected((current) => {
+      const next = new Set(current)
+      for (const person of shown) next.add(person.id)
+      return next
+    })
+  }
+
+  async function onSubmit(event: FormEvent) {
+    event.preventDefault()
+    setError(null)
+
+    const startsAt = isoFromLocalInput(start)
+    const endsAt = isoFromLocalInput(end)
+
+    if (!startsAt || !endsAt) {
+      setError('Enter a start and end time.')
+      return
+    }
+    if (Date.parse(endsAt) <= Date.parse(startsAt)) {
+      setError('The end time must be after the start time.')
+      return
+    }
+
+    setBusy(true)
+    try {
+      const formData = new FormData()
+      formData.set('title', title)
+      formData.set('agenda', agenda)
+      formData.set('startsAt', startsAt)
+      formData.set('endsAt', endsAt)
+      formData.set('roomId', roomId)
+      formData.set('joinUrl', joinUrl)
+      for (const id of selected) formData.append('invitee', id)
+
+      const result = await createMeeting(formData)
+      if (!result.ok) {
+        setError(result.message)
+        return
+      }
+
+      router.push(`/meetings/${result.id}`)
+      router.refresh()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form onSubmit={onSubmit} className="space-y-6">
+      <Field id="title" label="Title" required>
+        <Input
+          id="title"
+          value={title}
+          onChange={(event) => setTitle(event.target.value)}
+          placeholder="Open quantum systems reading group"
+          maxLength={200}
+          required
+        />
+      </Field>
+
+      <Field
+        id="agenda"
+        label="Agenda"
+        hint="One point per line. Everyone invited reads this."
+      >
+        <Textarea
+          id="agenda"
+          rows={4}
+          value={agenda}
+          maxLength={4000}
+          onChange={(event) => setAgenda(event.target.value)}
+        />
+      </Field>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field id="startsAt" label="Starts" required>
+          <Input
+            id="startsAt"
+            type="datetime-local"
+            value={start}
+            onChange={(event) => setStart(event.target.value)}
+            required
+          />
+        </Field>
+        <Field id="endsAt" label="Ends" required>
+          <Input
+            id="endsAt"
+            type="datetime-local"
+            value={end}
+            onChange={(event) => setEnd(event.target.value)}
+            required
+          />
+        </Field>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field
+          id="roomId"
+          label="Room"
+          hint="Optional. Leave empty for a meeting with no assigned room."
+        >
+          <Select
+            id="roomId"
+            value={roomId}
+            onChange={(event) => setRoomId(event.target.value)}
+          >
+            <option value="">No room</option>
+            {rooms.map((room) => (
+              <option key={room.id} value={room.id}>
+                {room.name}
+                {room.capacity ? ` — ${room.capacity} seats` : ''}
+              </option>
+            ))}
+          </Select>
+        </Field>
+
+        <Field
+          id="joinUrl"
+          label="Join link"
+          hint="Optional. A video call link for remote attendees."
+        >
+          <Input
+            id="joinUrl"
+            type="url"
+            value={joinUrl}
+            onChange={(event) => setJoinUrl(event.target.value)}
+            placeholder="https://meet.example.org/cqst-reading-group"
+            maxLength={500}
+          />
+        </Field>
+      </div>
+
+      <div>
+        <p id="invitees-label" className="text-[13px] font-medium text-ink">
+          Invitees
+        </p>
+        <p className="mt-1 text-[12px] leading-relaxed text-ink-400">
+          You organise the meeting; everyone selected here receives an RSVP row.
+        </p>
+
+        <div
+          aria-labelledby="invitees-label"
+          className="mt-1.5 overflow-hidden rounded-sm border border-line bg-surface"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2">
+            <p className="text-[11px] text-ink-400">
+              {selected.size} {selected.size === 1 ? 'person' : 'people'} selected
+            </p>
+            <div className="flex items-center gap-3 text-[11px]">
+              <button
+                type="button"
+                onClick={selectShown}
+                className="rounded-xs text-ink-500 underline underline-offset-4 hover:text-ink"
+              >
+                Select all shown
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelected(new Set())}
+                className="rounded-xs text-ink-500 underline underline-offset-4 hover:text-ink"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+
+          <div className="border-b border-line p-2">
+            <Input
+              aria-label="Filter invitees"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Filter by name or email"
+              className="h-9"
+            />
+          </div>
+
+          <ul className="max-h-72 divide-y divide-line overflow-y-auto">
+            {shown.map((person) => (
+              <li key={person.id}>
+                <label className="flex cursor-pointer items-center gap-3 px-3 py-2 transition-colors duration-150 hover:bg-paper/70">
+                  <Checkbox
+                    checked={selected.has(person.id)}
+                    onChange={() => toggle(person.id)}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12px] text-ink">
+                      {person.full_name}
+                    </span>
+                    <span className="block truncate text-[10px] text-ink-400">
+                      {person.role_title ?? person.email}
+                    </span>
+                  </span>
+                </label>
+              </li>
+            ))}
+
+            {shown.length === 0 ? (
+              <li className="px-3 py-6 text-center text-[12px] text-ink-400">
+                No colleague matches that filter.
+              </li>
+            ) : null}
+          </ul>
+        </div>
+      </div>
+
+      {error ? (
+        <p
+          role="alert"
+          className="border-l-2 border-danger bg-danger-soft/40 px-3 py-2 text-[12px] text-danger"
+        >
+          {error}
+        </p>
+      ) : null}
+
+      <div className="flex flex-wrap items-center gap-3 border-t border-line pt-5">
+        <Button type="submit" variant="primary" size="lg" loading={busy}>
+          Call the meeting
+        </Button>
+        <p className="text-[12px] text-ink-400">
+          {selected.size} {selected.size === 1 ? 'invitee' : 'invitees'} · they reply from
+          their own meeting list.
+        </p>
+      </div>
+    </form>
+  )
+}

@@ -1,0 +1,219 @@
+import type { Metadata } from 'next'
+import Link from 'next/link'
+import { FolderKanban, Plus } from 'lucide-react'
+
+import { buttonVariants } from '@/components/ui/button'
+import { EmptyState } from '@/components/ui/empty-state'
+import { StatusStamp } from '@/components/ui/stamp'
+import {
+  period,
+  projectStatusLabel,
+  projectStatusStamp,
+} from '@/components/projects/labels'
+import { createClient } from '@/lib/supabase/server'
+import { hasAnyRole } from '@/lib/rbac'
+import { pluralise } from '@/lib/utils'
+import { requirePageAccess } from '@/server/auth/guard'
+
+export const metadata: Metadata = { title: 'Projects' }
+
+const CENTRE_ROLES = ['super_admin', 'chair', 'office'] as const
+
+export default async function ProjectsPage() {
+  const session = await requirePageAccess('/projects')
+  const supabase = await createClient()
+
+  const isCentre = hasAnyRole(session.roles, CENTRE_ROLES)
+
+  let query = supabase
+    .from('projects')
+    .select(
+      'id, code, title, agency, sanctioned_amount, starts_on, ends_on, status, pi_id',
+    )
+    .order('code', { ascending: true })
+    .limit(200)
+
+  /*
+   * RLS already narrows this to projects the session can see (0002_rls.sql
+   * §project policies). The explicit filter mirrors the rule for a professor so
+   * the intent survives a future policy change and reads plainly here: centre
+   * staff see the portfolio, a professor sees the projects they lead or join.
+   */
+  if (!isCentre) {
+    const { data: memberships } = await supabase
+      .from('project_members')
+      .select('project_id')
+      .eq('user_id', session.id)
+      .neq('status', 'rejected')
+      .limit(200)
+
+    const memberProjectIds = [
+      ...new Set((memberships ?? []).map((row) => row.project_id)),
+    ]
+
+    const filter =
+      memberProjectIds.length > 0
+        ? `pi_id.eq.${session.id},id.in.(${memberProjectIds.join(',')})`
+        : `pi_id.eq.${session.id}`
+
+    query = query.or(filter)
+  }
+
+  const { data } = await query
+  const projects = data ?? []
+
+  const counts = new Map<string, { active: number; pending: number }>()
+  let piRows: Array<{ id: string; full_name: string }> = []
+
+  if (projects.length > 0) {
+    const projectIds = projects.map((project) => project.id)
+    const piIds = [
+      ...new Set(
+        projects
+          .map((project) => project.pi_id)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ]
+
+    const [{ data: memberRows }, piResult] = await Promise.all([
+      supabase
+        .from('project_members')
+        .select('project_id, status')
+        .in('project_id', projectIds),
+      piIds.length > 0
+        ? supabase.from('directory').select('id, full_name').in('id', piIds)
+        : Promise.resolve({ data: [] as Array<{ id: string; full_name: string }> }),
+    ])
+
+    for (const member of memberRows ?? []) {
+      const entry = counts.get(member.project_id) ?? { active: 0, pending: 0 }
+      if (member.status === 'active') entry.active += 1
+      else if (member.status === 'pending') entry.pending += 1
+      counts.set(member.project_id, entry)
+    }
+
+    piRows = piResult.data ?? []
+  }
+
+  const piNames = new Map(piRows.map((person) => [person.id, person.full_name] as const))
+
+  return (
+    <div className="space-y-7">
+      <header className="flex flex-col gap-4 border-b border-line pb-6 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="text-stamp text-gold-700">Sponsored research</p>
+          <h1 className="mt-2 font-display text-3xl leading-tight text-ink">Projects</h1>
+          <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-ink-500">
+            {isCentre
+              ? 'The centre portfolio: sanctioned projects, their principal investigator and the people appointed to them.'
+              : 'Projects you lead or contribute to, with their members and appointments.'}
+          </p>
+        </div>
+
+        <Link
+          href="/projects/new"
+          className={buttonVariants({ variant: 'primary', size: 'md' })}
+        >
+          <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
+          New project
+        </Link>
+      </header>
+
+      <p className="text-[11px] text-ink-400">
+        {pluralise(projects.length, 'project')}
+        {projects.length === 200 ? ' · first 200 shown' : null}
+      </p>
+
+      {projects.length === 0 ? (
+        <EmptyState
+          icon={<FolderKanban aria-hidden="true" strokeWidth={1.5} className="size-4" />}
+          title="No projects yet"
+          description="Create the first sanctioned project, then appoint its members from the project page."
+          action={
+            <Link
+              href="/projects/new"
+              className={buttonVariants({ variant: 'outline', size: 'sm' })}
+            >
+              New project
+            </Link>
+          }
+        />
+      ) : (
+        <div className="overflow-x-auto rounded-sm border border-line bg-surface">
+          <table className="w-full min-w-[52rem] border-collapse text-left">
+            <thead>
+              <tr className="border-b border-line bg-paper">
+                {['Code', 'Project', 'Agency', 'PI', 'Period', 'Status', 'Members'].map(
+                  (heading) => (
+                    <th
+                      key={heading}
+                      scope="col"
+                      className="text-stamp px-4 py-2.5 font-normal text-ink-400"
+                    >
+                      {heading}
+                    </th>
+                  ),
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {projects.map((project) => {
+                const count = counts.get(project.id) ?? { active: 0, pending: 0 }
+
+                return (
+                  <tr
+                    key={project.id}
+                    className="border-b border-line last:border-0 hover:bg-paper/70"
+                  >
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <Link
+                        href={`/projects/${project.code}`}
+                        className="rounded-xs font-mono text-[11px] text-ink-600 hover:text-ink hover:underline hover:underline-offset-4"
+                      >
+                        {project.code}
+                      </Link>
+                    </td>
+                    <td className="max-w-[20rem] px-4 py-3">
+                      <Link
+                        href={`/projects/${project.code}`}
+                        className="line-clamp-2 rounded-xs text-[13px] text-ink hover:underline hover:underline-offset-4"
+                      >
+                        {project.title}
+                      </Link>
+                    </td>
+                    <td className="max-w-[12rem] truncate px-4 py-3 text-[12px] text-ink-500">
+                      {project.agency ?? '—'}
+                    </td>
+                    <td className="max-w-[12rem] truncate px-4 py-3 text-[12px] text-ink-500">
+                      {project.pi_id
+                        ? (piNames.get(project.pi_id) ?? 'Not visible')
+                        : 'Unassigned'}
+                    </td>
+                    <td className="px-4 py-3 text-[12px] whitespace-nowrap text-ink-500">
+                      {period(project.starts_on, project.ends_on)}
+                    </td>
+                    <td className="px-4 py-3">
+                      <StatusStamp variant={projectStatusStamp(project.status)}>
+                        {projectStatusLabel(project.status)}
+                      </StatusStamp>
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <span className="tnum font-mono text-[12px] text-ink">
+                        {count.active}
+                      </span>
+                      {count.pending > 0 ? (
+                        <span className="ml-2 text-[11px] text-gold-700">
+                          +{count.pending} pending
+                        </span>
+                      ) : null}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
