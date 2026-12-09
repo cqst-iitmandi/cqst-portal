@@ -24,7 +24,7 @@ test-results/
 .env.vercel
 .env.*.local
 !.env.example
-!.env.vercel.example
+.env.vercel.example
 
 # misc
 .DS_Store

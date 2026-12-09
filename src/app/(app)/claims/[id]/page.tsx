@@ -52,11 +52,29 @@ export default async function ClaimDetailPage({
 
   const { data: claim } = await supabase
     .from('claims')
-    .select('id, ref, title, purpose, incurred_on, total_amount, status, submitted_at, decision_note')
+    .select(
+      'id, ref, title, purpose, incurred_on, total_amount, status, submitted_at, decision_note, claimant_id, raised_by, on_behalf_of, raised_by_note',
+    )
     .eq('id', id)
     .maybeSingle()
 
   if (!claim) notFound()
+
+  const isProxy = claim.raised_by !== claim.claimant_id
+
+  let raiserName: string | null = null
+  let subjectName: string | null = null
+
+  if (isProxy) {
+    const { data: people } = await supabase
+      .from('profiles')
+      .select('id, full_name')
+      .in('id', [claim.raised_by, claim.claimant_id])
+
+    raiserName = people?.find((p) => p.id === claim.raised_by)?.full_name ?? null
+    subjectName =
+      people?.find((p) => p.id === claim.claimant_id)?.full_name ?? null
+  }
 
   const { data: items } = await supabase
     .from('claim_items')
@@ -101,6 +119,24 @@ export default async function ClaimDetailPage({
           <StatusStamp variant={stamp(claim.status)}>{LABELS[claim.status]}</StatusStamp>
         </div>
       </div>
+
+      {isProxy ? (
+        <div
+          role="note"
+          className="border-l-2 border-gold bg-gold-50/50 px-4 py-3"
+        >
+          <p className="text-stamp text-gold-700">Raised on behalf</p>
+          <p className="mt-1 text-[12px] leading-relaxed text-ink-600">
+            Entered by <strong>{raiserName ?? 'the office'}</strong> for{' '}
+            <strong>{subjectName ?? 'the applicant'}</strong>.
+          </p>
+          {claim.raised_by_note ? (
+            <p className="mt-1 text-[12px] italic leading-relaxed text-ink-500">
+              “{claim.raised_by_note}”
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       {claim.purpose ? (
         <Card>

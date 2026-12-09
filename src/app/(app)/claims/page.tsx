@@ -5,7 +5,9 @@ import { Plus, ReceiptIndianRupee } from 'lucide-react'
 import { buttonVariants } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
+import { canSubmitClaims } from '@/lib/access'
 import { createClient } from '@/lib/supabase/server'
+import { requirePageAccess } from '@/server/auth/guard'
 import type { ClaimStatus } from '@/types/database'
 
 export const metadata: Metadata = { title: 'Bills' }
@@ -43,7 +45,10 @@ function day(iso: string) {
 }
 
 export default async function ClaimsPage() {
+  const session = await requirePageAccess('/claims')
   const supabase = await createClient()
+
+  const canSubmit = canSubmitClaims(session.roles)
 
   const { data: claims } = await supabase
     .from('claims')
@@ -67,10 +72,19 @@ export default async function ClaimsPage() {
           </p>
         </div>
 
-        <Link href="/claims/new" className={buttonVariants({ variant: 'primary', size: 'md' })}>
-          <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
-          Submit bills
-        </Link>
+        {canSubmit ? (
+          <Link
+            href="/claims/new"
+            className={buttonVariants({ variant: 'primary', size: 'md' })}
+          >
+            <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
+            Submit bills
+          </Link>
+        ) : (
+          <p className="max-w-[14rem] text-right text-[11px] leading-relaxed text-ink-400">
+            Bills are submitted by scholars, project staff and faculty.
+          </p>
+        )}
       </header>
 
       <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -94,9 +108,11 @@ export default async function ClaimsPage() {
           title="No bills yet"
           description="Submit your first claim with a receipt for each bill."
           action={
-            <Link href="/claims/new" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
-              Submit bills
-            </Link>
+            canSubmit ? (
+              <Link href="/claims/new" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+                Submit bills
+              </Link>
+            ) : undefined
           }
         />
       ) : (

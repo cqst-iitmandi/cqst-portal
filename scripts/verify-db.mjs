@@ -5,7 +5,9 @@ import pg from 'pg'
 const { Client } = pg
 const client = new Client({
   connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false },
+  ssl: /127\.0\.0\.1|localhost/.test(process.env.DATABASE_URL ?? '')
+    ? undefined
+    : { rejectUnauthorized: false },
 })
 
 await client.connect()

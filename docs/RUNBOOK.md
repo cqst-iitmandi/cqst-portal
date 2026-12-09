@@ -73,7 +73,7 @@ If rotation is incident-driven (suspected leak), skip the overlap: rotate, remov
 ## Rotate the Supabase service-role key
 
 1. Supabase → Project Settings → API → JWT settings. Rotating the JWT secret changes the `anon` and `service_role` keys at once and invalidates existing Auth sessions.
-2. Update `SUPABASE_SERVICE_ROLE_KEY` **and** `NEXT_PUBLIC_SUPABASE_ANON_KEY` in Vercel (all environments) in the same change.
+2. Update `SUPABASE_SECRET_KEY` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in Vercel (all environments) in the same change.
 3. Deploy immediately. Expect every user to be signed out; announce a maintenance window if the rotation is planned.
 4. Verify: server actions that need the service role (cron, email ingest, admin reset), one browser session created after the rotation, and `/api/health`.
 5. Confirm no client bundle contains the old or new service-role key: `npm run build` then search `.next/static` for `service_role`. It must never appear.

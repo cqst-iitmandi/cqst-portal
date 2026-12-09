@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   ANNUAL_QUOTA_DAYS,
+  approvalChainFor,
   availableDays,
   canTransition,
   checkQuota,
@@ -281,8 +282,24 @@ describe('validateLeaveRequest', () => {
   })
 })
 
-describe('transitions', () => {
-  it('allows the documented forward path', () => {
+describe('approval chain', () => {
+  it('routes a scholar through the advisor and then the chair', () => {
+    const chain = approvalChainFor('scholar')
+    expect(chain.map((stage) => stage.role)).toEqual(['advisor', 'chair'])
+  })
+
+  it('routes a professor through the office and then the chair', () => {
+    const chain = approvalChainFor('faculty')
+    expect(chain.map((stage) => stage.role)).toEqual(['office', 'chair'])
+  })
+
+  it('always ends at the chair', () => {
+    expect(approvalChainFor('scholar').at(-1)?.role).toBe('chair')
+    expect(approvalChainFor('faculty').at(-1)?.role).toBe('chair')
+  })
+})
+
+describe('transitions', () => {  it('allows the documented forward path', () => {
     expect(canTransition('draft', 'submitted')).toBe(true)
     expect(canTransition('submitted', 'advisor_review')).toBe(true)
     expect(canTransition('advisor_review', 'chair_review')).toBe(true)

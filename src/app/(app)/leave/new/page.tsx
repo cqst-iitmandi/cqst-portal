@@ -8,6 +8,7 @@ import {
   MY_REQUESTS,
 } from '@/lib/leave-sample'
 import type { LeaveWindow } from '@/server/services/leave-policy'
+import { requirePageAccess } from '@/server/auth/guard'
 
 export const metadata: Metadata = {
   title: 'New leave request',
@@ -26,7 +27,9 @@ const EXISTING: LeaveWindow[] = MY_REQUESTS.filter((request) =>
   reference: request.reference,
 }))
 
-export default function NewLeavePage() {
+export default async function NewLeavePage() {
+  await requirePageAccess('/leave/new')
+
   return (
     <div className="space-y-7">
       <div>

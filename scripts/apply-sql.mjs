@@ -30,7 +30,8 @@ if (files.length === 0) {
 
 const client = new Client({
   connectionString: url,
-  ssl: { rejectUnauthorized: false },
+  // Local Docker Postgres has no TLS; hosted Supabase requires it.
+  ssl: /127\.0\.0\.1|localhost/.test(url) ? undefined : { rejectUnauthorized: false },
   application_name: 'cqst-portal-migrate',
 })
 

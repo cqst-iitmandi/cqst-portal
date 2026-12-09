@@ -6,13 +6,16 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp } from '@/components/ui/stamp'
 import { APPROVAL_QUEUE, formatRange } from '@/lib/leave-sample'
 import { LEAVE_TYPE_CONFIG } from '@/server/services/leave-policy'
+import { requirePageAccess } from '@/server/auth/guard'
 import { pluralise } from '@/lib/utils'
 
 export const metadata: Metadata = {
   title: 'Approvals',
 }
 
-export default function ApprovalsPage() {
+export default async function ApprovalsPage() {
+  await requirePageAccess('/approvals')
+
   const advisor = APPROVAL_QUEUE.filter((row) => row.stage === 1)
   const chair = APPROVAL_QUEUE.filter((row) => row.stage === 2)
 

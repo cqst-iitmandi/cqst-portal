@@ -234,14 +234,30 @@ const CORRESPONDENCE: readonly Correspondence[] = [
   },
 ]
 
-export default function DashboardPage() {
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ denied?: string }>
+}) {
+  const { denied } = await searchParams
+
   return (
     <div className="space-y-8">
+      {denied ? (
+        <div
+          role="alert"
+          className="border-l-2 border-warning bg-warning-soft/50 px-4 py-3 text-[12px] leading-relaxed text-warning"
+        >
+          Your role does not have access to that page. If you believe this is a
+          mistake, contact the CQST office.
+        </div>
+      ) : null}
+
       <header className="flex flex-col gap-5 border-b border-line pb-7 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-stamp text-gold-700">Wednesday, 9 December 2026</p>
           <h1 className="mt-3 font-display text-3xl leading-tight text-ink sm:text-[34px]">
-            Good morning, Professor.
+            Good morning.
           </h1>
           <p className="mt-2 max-w-xl text-sm leading-relaxed text-ink-500">
             Three approvals are waiting, and the centre has five events this

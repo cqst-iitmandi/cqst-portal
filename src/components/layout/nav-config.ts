@@ -1,15 +1,9 @@
 import {
-  CalendarClock,
-  CalendarDays,
+  BookOpen,
   ClipboardCheck,
-  DoorOpen,
   FileText,
-  FolderKanban,
   LayoutDashboard,
-  Megaphone,
   ReceiptIndianRupee,
-  ShieldCheck,
-  Users,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -43,6 +37,10 @@ const EVERYONE: readonly Role[] = [
   'project_staff',
 ]
 
+/**
+ * Only routes that exist are listed. A navigation item that 404s is worse than
+ * one that is absent, and the guide explains what is coming.
+ */
 export const NAV_SECTIONS: readonly NavSection[] = [
   {
     id: 'workspace',
@@ -66,65 +64,23 @@ export const NAV_SECTIONS: readonly NavSection[] = [
         icon: ClipboardCheck,
         roles: ['super_admin', 'chair', 'prof', 'office'],
       },
-    ],
-  },
-  {
-    id: 'centre',
-    label: 'Centre',
-    items: [
-      {
-        href: '/calendar',
-        label: 'Calendar',
-        icon: CalendarDays,
-        roles: EVERYONE,
-      },
-      {
-        href: '/bookings',
-        label: 'Hall booking',
-        icon: DoorOpen,
-        roles: EVERYONE,
-      },
-      {
-        href: '/meetings',
-        label: 'Meetings',
-        icon: CalendarClock,
-        roles: EVERYONE,
-      },
       {
         href: '/claims',
         label: 'Bills',
         icon: ReceiptIndianRupee,
         roles: EVERYONE,
       },
-      {
-        href: '/announcements',
-        label: 'Announcements',
-        icon: Megaphone,
-        roles: EVERYONE,
-      },
-      {
-        href: '/directory',
-        label: 'Directory',
-        icon: Users,
-        roles: EVERYONE,
-      },
     ],
   },
   {
-    id: 'administration',
-    label: 'Administration',
+    id: 'reference',
+    label: 'Reference',
     items: [
       {
-        href: '/projects',
-        label: 'Projects',
-        icon: FolderKanban,
-        roles: ['super_admin', 'chair', 'prof', 'office'],
-      },
-      {
-        href: '/admin',
-        label: 'Administration',
-        icon: ShieldCheck,
-        roles: ['super_admin', 'chair', 'office'],
+        href: '/guide',
+        label: 'Roles & guide',
+        icon: BookOpen,
+        roles: EVERYONE,
       },
     ],
   },

@@ -28,9 +28,9 @@ interface ItemDraft {
   file: File | null
 }
 
-function newItem(): ItemDraft {
+function makeItem(key: string): ItemDraft {
   return {
-    key: crypto.randomUUID(),
+    key,
     description: '',
     category: 'travel',
     amount: '',
@@ -38,12 +38,20 @@ function newItem(): ItemDraft {
   }
 }
 
-export function ClaimForm() {
+export interface ClaimFormProps {
+  /** True for the office and super admin. */
+  canRaiseFor: boolean
+  people: ReadonlyArray<{ id: string; full_name: string; email: string }>
+}
+
+export function ClaimForm({ canRaiseFor, people }: ClaimFormProps) {
   const router = useRouter()
+  const [onBehalfOf, setOnBehalfOf] = useState('')
+  const [raisedByNote, setRaisedByNote] = useState('')
   const [title, setTitle] = useState('')
   const [purpose, setPurpose] = useState('')
   const [incurredOn, setIncurredOn] = useState('')
-  const [items, setItems] = useState<ItemDraft[]>([newItem()])
+  const [items, setItems] = useState<ItemDraft[]>([makeItem('initial')])
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -64,12 +72,21 @@ export function ClaimForm() {
       return
     }
 
+    if (canRaiseFor && onBehalfOf && raisedByNote.trim().length < 5) {
+      setError('Say why you are raising this bill on their behalf.')
+      return
+    }
+
     setBusy(true)
     try {
       const formData = new FormData()
       formData.set('title', title)
       formData.set('purpose', purpose)
       formData.set('incurredOn', incurredOn)
+      if (onBehalfOf) {
+        formData.set('onBehalfOf', onBehalfOf)
+        formData.set('raisedByNote', raisedByNote)
+      }
       formData.set(
         'items',
         JSON.stringify(
@@ -120,6 +137,48 @@ export function ClaimForm() {
           />
         </Field>
       </div>
+
+      {canRaiseFor ? (
+        <div className="rounded-sm border border-gold/50 bg-gold-50/40 p-4">
+          <p className="text-stamp text-gold-700">On behalf</p>
+          <p className="mt-1 text-[11px] leading-relaxed text-ink-500">
+            Use this when a bill belongs to someone else. The record will be
+            watermarked with your name and the reason.
+          </p>
+
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <Field
+              id="onBehalfOf"
+              label="Raising for"
+              hint="Leave as myself for your own bills."
+            >
+              <Select
+                id="onBehalfOf"
+                value={onBehalfOf}
+                onChange={(event) => setOnBehalfOf(event.target.value)}
+              >
+                <option value="">Myself</option>
+                {people.map((person) => (
+                  <option key={person.id} value={person.id}>
+                    {person.full_name} — {person.email}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+
+            {onBehalfOf ? (
+              <Field id="raisedByNote" label="Reason" required>
+                <Input
+                  id="raisedByNote"
+                  value={raisedByNote}
+                  onChange={(event) => setRaisedByNote(event.target.value)}
+                  placeholder="Entered at the student's request"
+                />
+              </Field>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       <Field id="purpose" label="Purpose" hint="Optional context for the approver.">
         <Textarea
@@ -230,7 +289,7 @@ export function ClaimForm() {
           type="button"
           variant="outline"
           size="sm"
-          onClick={() => setItems((current) => [...current, newItem()])}
+          onClick={() => setItems((current) => [...current, makeItem(crypto.randomUUID())])}
         >
           <Plus aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
           Add another bill

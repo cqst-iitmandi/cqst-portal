@@ -5,6 +5,8 @@ import { z } from 'zod'
 
 import { createClient } from '@/lib/supabase/server'
 import { sha256Hex } from '@/lib/crypto'
+import { canRaiseFor } from '@/lib/access'
+import { getSession } from '@/server/auth/session'
 
 /**
  * Bill submission.
@@ -71,14 +73,35 @@ function sniffMime(bytes: Uint8Array): string | null {
 }
 
 export async function createClaimAction(formData: FormData): Promise<ClaimResult> {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-
-  if (!user) {
+  const session = await getSession()
+  if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
   }
+
+  const supabase = await createClient()
+
+  /*
+   * Proxy entry. Only the office (or the super admin as controller) may raise a
+   * bill for someone else, and it must carry a reason. A professor raises only
+   * their own bills.
+   */
+  const onBehalfOfRaw = String(formData.get('onBehalfOf') ?? '').trim()
+  const note = String(formData.get('raisedByNote') ?? '').trim()
+  const isProxy = onBehalfOfRaw.length > 0 && onBehalfOfRaw !== session.id
+
+  if (isProxy) {
+    if (!canRaiseFor(session.roles)) {
+      return { ok: false, message: 'You cannot raise a bill for another person.' }
+    }
+    if (note.length < 5) {
+      return {
+        ok: false,
+        message: 'Say why you are raising this bill on their behalf.',
+      }
+    }
+  }
+
+  const claimantId = isProxy ? onBehalfOfRaw : session.id
 
   const header = headerSchema.safeParse({
     title: formData.get('title'),
@@ -130,7 +153,10 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
   const { data: claim, error: claimError } = await supabase
     .from('claims')
     .insert({
-      claimant_id: user.id,
+      claimant_id: claimantId,
+      raised_by: session.id,
+      on_behalf_of: claimantId,
+      raised_by_note: isProxy ? note : null,
       title: header.data.title,
       purpose: header.data.purpose ?? null,
       incurred_on: header.data.incurredOn,
@@ -157,7 +183,7 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
       }
 
       const extension = MIME_EXTENSION[mime]
-      const path = `${user.id}/${claim.id}/${randomUUID()}.${extension}`
+      const path = `${session.id}/${claim.id}/${randomUUID()}.${extension}`
 
       const { error: uploadError } = await supabase.storage
         .from('receipts')

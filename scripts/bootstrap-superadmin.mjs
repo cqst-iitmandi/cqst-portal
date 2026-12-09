@@ -8,7 +8,7 @@
  *
  * Required environment:
  *   SUPABASE_URL (or NEXT_PUBLIC_SUPABASE_URL)
- *   SUPABASE_SERVICE_ROLE_KEY
+ *   SUPABASE_SECRET_KEY, or the legacy SUPABASE_SERVICE_ROLE_KEY
  *   ADMIN_EMAIL
  *   ADMIN_PASSWORD      at least 12 characters
  *   ADMIN_NAME          optional
@@ -22,7 +22,8 @@
 import { createClient } from '@supabase/supabase-js'
 
 const url = process.env.SUPABASE_URL ?? process.env.NEXT_PUBLIC_SUPABASE_URL
-const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+const serviceKey =
+  process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY
 const email = process.env.ADMIN_EMAIL?.trim().toLowerCase()
 const password = process.env.ADMIN_PASSWORD
 const fullName = process.env.ADMIN_NAME?.trim() || 'CQST Administrator'
@@ -33,7 +34,7 @@ function fail(message) {
 }
 
 if (!url) fail('SUPABASE_URL is not set.')
-if (!serviceKey) fail('SUPABASE_SERVICE_ROLE_KEY is not set.')
+if (!serviceKey) fail('SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY) is not set.')
 if (!email) fail('ADMIN_EMAIL is not set.')
 if (!password) fail('ADMIN_PASSWORD is not set.')
 

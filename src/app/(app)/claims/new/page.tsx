@@ -3,10 +3,31 @@ import Link from 'next/link'
 import { ArrowLeft } from 'lucide-react'
 
 import { ClaimForm } from '@/components/claims/claim-form'
+import { canRaiseFor as canRaiseForRole } from '@/lib/access'
+import { createClient } from '@/lib/supabase/server'
+import { requirePageAccess } from '@/server/auth/guard'
 
 export const metadata: Metadata = { title: 'Submit bills' }
 
-export default function NewClaimPage() {
+export default async function NewClaimPage() {
+  const session = await requirePageAccess('/claims/new')
+  const canRaiseFor = canRaiseForRole(session.roles)
+
+  const supabase = await createClient()
+  let people: Array<{ id: string; full_name: string; email: string }> = []
+
+  if (canRaiseFor) {
+    const { data } = await supabase
+      .from('profiles')
+      .select('id, full_name, email')
+      .eq('status', 'active')
+      .neq('id', session.id)
+      .order('full_name')
+      .limit(500)
+
+    people = data ?? []
+  }
+
   return (
     <div className="space-y-7">
       <div>
@@ -26,7 +47,7 @@ export default function NewClaimPage() {
         </p>
       </div>
 
-      <ClaimForm />
+      <ClaimForm canRaiseFor={canRaiseFor} people={people} />
     </div>
   )
 }

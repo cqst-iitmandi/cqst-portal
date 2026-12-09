@@ -28,8 +28,18 @@ export const env = {
       read('NEXT_PUBLIC_SUPABASE_ANON_KEY')
     )
   },
+  /**
+   * Server-side privileged key.
+   *
+   * Supabase's current model issues `sb_secret_…` keys. The legacy
+   * `service_role` JWT still works and is accepted as a fallback, since the
+   * local Docker stack still prints one.
+   */
+  get supabaseSecretKey() {
+    return read('SUPABASE_SECRET_KEY') ?? read('SUPABASE_SERVICE_ROLE_KEY')
+  },
   get supabaseServiceRoleKey() {
-    return read('SUPABASE_SERVICE_ROLE_KEY')
+    return read('SUPABASE_SECRET_KEY') ?? read('SUPABASE_SERVICE_ROLE_KEY')
   },
   get appUrl() {
     return read('NEXT_PUBLIC_APP_URL') ?? 'http://localhost:3000'
@@ -84,8 +94,8 @@ export function requireEnv(
 
 const envKeys = {
   supabaseUrl: 'NEXT_PUBLIC_SUPABASE_URL',
-  supabaseAnonKey: 'NEXT_PUBLIC_SUPABASE_ANON_KEY',
-  supabaseServiceRoleKey: 'SUPABASE_SERVICE_ROLE_KEY',
+  supabaseAnonKey: 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY',
+  supabaseSecretKey: 'SUPABASE_SECRET_KEY',
   signingSecret: 'APP_SIGNING_SECRET',
   cronSecret: 'CRON_SECRET',
   gmailUser: 'GMAIL_USER',

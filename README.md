@@ -52,7 +52,7 @@ Every variable below is declared in [`.env.example`](./.env.example). Never comm
 | ------------------------------- | ------------ | ---------------------------------------------------------------------------------------------- |
 | `NEXT_PUBLIC_SUPABASE_URL`      | Yes          | Supabase project URL. Exposed to the browser.                                                  |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Yes          | Supabase anon/publishable key. Exposed to the browser; RLS constrains it.                      |
-| `SUPABASE_SERVICE_ROLE_KEY`     | Yes (server) | Full database access. Server-only — never imported into client code.                           |
+| `SUPABASE_SECRET_KEY`          | Yes (server) | Privileged database access (`sb_secret_…`; legacy `service_role` accepted). Server-only.      |
 | `NEXT_PUBLIC_APP_URL`           | Yes          | Canonical app origin used in links and email tokens.                                           |
 | `APP_SIGNING_SECRET`            | Yes (server) | 32+ random bytes, base64url. Signs action tokens and session nonces.                           |
 | `ALLOWED_EMAIL_DOMAINS`         | Yes          | Comma-separated domains allowed to hold accounts, e.g. `iitmandi.ac.in`.                       |

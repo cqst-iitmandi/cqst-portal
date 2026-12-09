@@ -7,7 +7,7 @@ import {
 } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
 
-import { env, requireEnv } from '@/lib/env'
+import { env } from '@/lib/env'
 import type { Database } from '@/types/database'
 
 /**
@@ -74,7 +74,14 @@ export function createAdminClient(): SupabaseClient<Database> {
     )
   }
 
-  return createSupabaseClient<Database>(url, requireEnv('supabaseServiceRoleKey'), {
+  const secret = env.supabaseSecretKey
+  if (!secret) {
+    throw new Error(
+      'The Supabase secret key is not configured. Set SUPABASE_SECRET_KEY (Dashboard → Project Settings → API Keys → Secret keys), or the legacy SUPABASE_SERVICE_ROLE_KEY.',
+    )
+  }
+
+  return createSupabaseClient<Database>(url, secret, {
     auth: {
       // A server-side client must never persist or refresh a session.
       persistSession: false,

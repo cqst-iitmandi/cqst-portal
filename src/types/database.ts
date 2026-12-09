@@ -725,6 +725,9 @@ export type ClaimRow = {
   id: string
   ref: string | null
   claimant_id: string
+  raised_by: string
+  on_behalf_of: string
+  raised_by_note: string | null
   title: string
   purpose: string | null
   incurred_on: string
@@ -1091,7 +1094,10 @@ export type Database = {
       }
       claims: {
         Row: ClaimRow
-        Insert: InsertShape<ClaimRow, 'claimant_id' | 'title' | 'incurred_on'>
+        Insert: InsertShape<
+          ClaimRow,
+          'claimant_id' | 'title' | 'incurred_on' | 'raised_by' | 'on_behalf_of'
+        >
         Update: Partial<ClaimRow>
         Relationships: []
       }

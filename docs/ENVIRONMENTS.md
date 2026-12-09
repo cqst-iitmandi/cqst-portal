@@ -28,6 +28,11 @@ supabase stop --no-backup  # stops and discards local data
 Public signup is disabled in `supabase/config.toml`, matching production. Create the first
 account with the admin API against the **local** stack:
 
+> **Config trap:** `[auth.email] enable_signup` controls whether the *email provider* is
+> enabled, not only whether new users can register. Setting it to `false` makes every
+> password login fail with `email_provider_disabled`. Keep it `true` and disable
+> registrations with `[auth] enable_signup = false` instead.
+
 ```bash
 curl -X POST http://127.0.0.1:54321/auth/v1/admin/users \
   -H "apikey: <LOCAL_SERVICE_ROLE_KEY>" \
@@ -51,7 +56,7 @@ Vercel → Project → Settings → Environment Variables. Never commit these.
 ```
 NEXT_PUBLIC_SUPABASE_URL
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
-SUPABASE_SERVICE_ROLE_KEY
+SUPABASE_SECRET_KEY
 NEXT_PUBLIC_APP_URL
 APP_SIGNING_SECRET
 ALLOWED_EMAIL_DOMAINS

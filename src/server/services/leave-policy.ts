@@ -132,9 +132,34 @@ export const LIVE_STATUSES: ReadonlySet<LeaveStatus> = new Set([
   'returned',
 ])
 
-/** Every request goes advisor → chair. There is no duration shortcut. */
+/** Every request ends at the chair. The first stage depends on who is applying. */
 export const APPROVAL_STAGES = [1, 2] as const
 export type ApprovalStage = (typeof APPROVAL_STAGES)[number]
+
+export interface ChainStage {
+  stage: ApprovalStage
+  role: 'advisor' | 'office' | 'chair'
+  label: string
+}
+
+/**
+ * Faculty submit their own leave, which is verified by the office and decided
+ * by the chair. Scholars and project staff are recommended by their advisor and
+ * decided by the chair.
+ */
+export function approvalChainFor(applicant: 'faculty' | 'scholar'): ChainStage[] {
+  if (applicant === 'faculty') {
+    return [
+      { stage: 1, role: 'office', label: 'Office' },
+      { stage: 2, role: 'chair', label: 'Chairperson' },
+    ]
+  }
+
+  return [
+    { stage: 1, role: 'advisor', label: 'Faculty Advisor' },
+    { stage: 2, role: 'chair', label: 'Chairperson' },
+  ]
+}
 
 export const STAGE_LABELS: Record<ApprovalStage, string> = {
   1: 'Faculty Advisor',
