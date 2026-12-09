@@ -1,0 +1,61 @@
+import type { Metadata } from 'next'
+import type { ReactNode } from 'react'
+import { IBM_Plex_Mono, IBM_Plex_Sans, IBM_Plex_Serif } from 'next/font/google'
+import './globals.css'
+
+/*
+ * IBM Plex, not the default display-serif + Inter pairing. Plex was drawn for
+ * technical institutions — it reads as engineered rather than templated, which
+ * is what a quantum research centre should look like.
+ */
+const plexSerif = IBM_Plex_Serif({
+  subsets: ['latin'],
+  weight: ['400', '500', '600'],
+  variable: '--font-plex-serif',
+  display: 'swap',
+})
+
+const plexSans = IBM_Plex_Sans({
+  subsets: ['latin'],
+  weight: ['400', '500', '600'],
+  variable: '--font-plex-sans',
+  display: 'swap',
+})
+
+const plexMono = IBM_Plex_Mono({
+  subsets: ['latin'],
+  weight: ['400', '500'],
+  variable: '--font-plex-mono',
+  display: 'swap',
+})
+
+export const metadata: Metadata = {
+  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000'),
+  title: {
+    default: 'CQST Portal',
+    template: '%s · CQST Portal',
+  },
+  description:
+    'Centre for Quantum Science and Technologies, IIT Mandi — leave, events, conferences and announcements in one internal portal.',
+  applicationName: 'CQST Portal',
+  authors: [{ name: 'CQST, IIT Mandi' }],
+  openGraph: {
+    type: 'website',
+    siteName: 'CQST Portal',
+    title: 'CQST Portal',
+    description:
+      'Academic leave, events, conferences and announcements for the Centre for Quantum Science and Technologies, IIT Mandi.',
+  },
+  robots: { index: false, follow: false },
+}
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return (
+    <html
+      lang="en"
+      className={`${plexSerif.variable} ${plexSans.variable} ${plexMono.variable}`}
+    >
+      <body className="min-h-dvh bg-paper text-ink">{children}</body>
+    </html>
+  )
+}

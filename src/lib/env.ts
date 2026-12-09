@@ -1,0 +1,104 @@
+import 'server-only'
+
+/**
+ * Environment access.
+ *
+ * Validation is lazy on purpose: `next build` must succeed on a machine that
+ * has no secrets (CI, a fresh clone). Anything that actually needs a secret
+ * calls `requireEnv`, which throws at runtime with a precise message.
+ */
+
+function read(key: string) {
+  const value = process.env[key]
+  return value && value.trim().length > 0 ? value.trim() : undefined
+}
+
+export const env = {
+  get supabaseUrl() {
+    return read('NEXT_PUBLIC_SUPABASE_URL')
+  },
+  /**
+   * Supabase's newer key format is `sb_publishable_…` and replaces the anon key.
+   * Accept either name so a project created today and one created a year ago
+   * both work without touching code.
+   */
+  get supabaseAnonKey() {
+    return (
+      read('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY') ??
+      read('NEXT_PUBLIC_SUPABASE_ANON_KEY')
+    )
+  },
+  get supabaseServiceRoleKey() {
+    return read('SUPABASE_SERVICE_ROLE_KEY')
+  },
+  get appUrl() {
+    return read('NEXT_PUBLIC_APP_URL') ?? 'http://localhost:3000'
+  },
+  get signingSecret() {
+    return read('APP_SIGNING_SECRET')
+  },
+  get cronSecret() {
+    return read('CRON_SECRET')
+  },
+  get emailProvider() {
+    return (read('EMAIL_PROVIDER') ?? 'gmail') as
+      | 'gmail'
+      | 'resend'
+      | 'postmark'
+      | 'smtp'
+  },
+  get gmailUser() {
+    return read('GMAIL_USER')
+  },
+  get gmailAppPassword() {
+    return read('GMAIL_APP_PASSWORD')?.replace(/\s+/g, '')
+  },
+  get gmailInboundLabel() {
+    return read('GMAIL_INBOUND_LABEL') ?? 'CQST'
+  },
+  get emailFromName() {
+    return read('EMAIL_FROM_NAME') ?? 'CQST IIT Mandi — Leave Portal'
+  },
+  get allowedEmailDomains() {
+    return (read('ALLOWED_EMAIL_DOMAINS') ?? 'iitmandi.ac.in')
+      .split(',')
+      .map((d) => d.trim().toLowerCase())
+      .filter(Boolean)
+  },
+  get isProduction() {
+    return process.env.NODE_ENV === 'production'
+  },
+}
+
+export function requireEnv(
+  key: keyof typeof envKeys,
+): string {
+  const value = read(envKeys[key])
+  if (!value) {
+    throw new Error(
+      `Missing required environment variable: ${envKeys[key]}. See .env.example.`,
+    )
+  }
+  return value
+}
+
+const envKeys = {
+  supabaseUrl: 'NEXT_PUBLIC_SUPABASE_URL',
+  supabaseAnonKey: 'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+  supabaseServiceRoleKey: 'SUPABASE_SERVICE_ROLE_KEY',
+  signingSecret: 'APP_SIGNING_SECRET',
+  cronSecret: 'CRON_SECRET',
+  gmailUser: 'GMAIL_USER',
+  gmailAppPassword: 'GMAIL_APP_PASSWORD',
+} as const
+
+/** True when the portal is configured enough to talk to Supabase. */
+export function isConfigured() {
+  return Boolean(env.supabaseUrl && env.supabaseAnonKey)
+}
+
+export function isEmailDomainAllowed(email: string) {
+  const domain = email.split('@')[1]?.toLowerCase()
+  if (!domain) return false
+  return env.allowedEmailDomains.includes(domain)
+}

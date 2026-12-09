@@ -1,0 +1,174 @@
+import {
+  ActionButton,
+  BalanceStrip,
+  DataTable,
+  EmailShell,
+  NoteBox,
+  StatusLine,
+  emailStyles,
+  type EmailBalance,
+} from './components'
+
+export type LeaveDecision = 'approved' | 'rejected' | 'returned'
+
+export interface LeaveDecisionEmailProps {
+  reference: string
+  applicantName: string
+  leaveType: string
+  startsOn: string
+  endsOn: string
+  totalDays: number
+  decision: LeaveDecision
+  decidedBy: string
+  decidedAt?: string
+  decisionNote?: string
+  balance: EmailBalance
+  /** Present for `returned`, where the applicant must edit and resubmit. */
+  actionUrl?: string
+  portalUrl: string
+}
+
+const DECISION_COPY: Record<
+  LeaveDecision,
+  {
+    heading: string
+    eyebrow: string
+    status: string
+    tone: 'success' | 'warning' | 'danger'
+  }
+> = {
+  approved: {
+    heading: 'Your leave request is approved',
+    eyebrow: 'Decision recorded',
+    status: 'Approved',
+    tone: 'success',
+  },
+  rejected: {
+    heading: 'Your leave request was not approved',
+    eyebrow: 'Decision recorded',
+    status: 'Rejected',
+    tone: 'danger',
+  },
+  returned: {
+    heading: 'Your leave request was returned for changes',
+    eyebrow: 'Action required',
+    status: 'Returned for changes',
+    tone: 'warning',
+  },
+}
+
+/** Final outcome for the applicant, with the decision reason in full. */
+export function LeaveDecisionEmail({
+  reference,
+  applicantName,
+  leaveType,
+  startsOn,
+  endsOn,
+  totalDays,
+  decision,
+  decidedBy,
+  decidedAt,
+  decisionNote,
+  balance,
+  actionUrl,
+  portalUrl,
+}: LeaveDecisionEmailProps) {
+  const copy = DECISION_COPY[decision]
+
+  return (
+    <EmailShell
+      previewText={`${copy.status}: ${leaveType}, ${totalDays} day${
+        totalDays === 1 ? '' : 's'
+      } (${reference}).`}
+      eyebrow={copy.eyebrow}
+      heading={copy.heading}
+      reference={reference}
+      portalUrl={portalUrl}
+    >
+      <p style={emailStyles.paragraph}>Dear {applicantName},</p>
+
+      <StatusLine label="Decision" value={copy.status} tone={copy.tone} />
+
+      {decision === 'approved' ? (
+        <p style={emailStyles.paragraph}>
+          The leave is now recorded. Once approved, the dates are frozen: a change must be
+          raised as a cancellation and a new request, so the record always shows what was
+          actually approved.
+        </p>
+      ) : null}
+
+      {decision === 'rejected' ? (
+        <p style={emailStyles.paragraph}>
+          The Chairperson has recorded this request as not approved. The reason, if one
+          was given, appears below exactly as written.
+        </p>
+      ) : null}
+
+      {decision === 'returned' ? (
+        <p style={emailStyles.paragraph}>
+          The request has been reopened for editing. Your original submission and this
+          decision are both preserved in the record — nothing has been overwritten.
+        </p>
+      ) : null}
+
+      <DataTable
+        rows={[
+          { label: 'Leave type', value: leaveType },
+          { label: 'From', value: startsOn },
+          { label: 'To', value: endsOn },
+          { label: 'Total days', value: String(totalDays), mono: true, emphasis: true },
+          { label: 'Decided by', value: decidedBy },
+          ...(decidedAt ? [{ label: 'Decided at', value: decidedAt, mono: true }] : []),
+        ]}
+      />
+
+      <p style={emailStyles.small}>Annual leave balance, in days:</p>
+      <BalanceStrip balance={balance} />
+
+      {decisionNote ? (
+        <NoteBox label="Reason as recorded by the approver" text={decisionNote} />
+      ) : null}
+
+      {decision === 'returned' && actionUrl ? (
+        <ActionButton href={actionUrl} label="Edit and resubmit" />
+      ) : null}
+
+      {decision === 'approved' ? (
+        <ActionButton href={portalUrl} label="View the decision record" />
+      ) : null}
+
+      {decision === 'rejected' ? (
+        <p style={emailStyles.paragraph}>
+          If you believe this decision is wrong, contact the CQST office. Replying to this
+          message records your reply in the file, but it does not change the decision by
+          itself.
+        </p>
+      ) : null}
+
+      <p style={emailStyles.small}>
+        The complete record, including every message and hash, is available at{' '}
+        <a href={portalUrl} style={emailStyles.link}>
+          {portalUrl}
+        </a>
+        .
+      </p>
+    </EmailShell>
+  )
+}
+
+export default LeaveDecisionEmail
+
+export const preview: LeaveDecisionEmailProps = {
+  reference: 'CQST/LV/2026/0042',
+  applicantName: 'Ananya Sharma',
+  leaveType: 'Casual Leave',
+  startsOn: 'Mon 12 Jan 2027',
+  endsOn: 'Wed 14 Jan 2027',
+  totalDays: 3,
+  decision: 'approved',
+  decidedBy: 'Prof. Meera Iyer, Chairperson',
+  decidedAt: '09 Dec 2026, 10:42 IST',
+  decisionNote: 'Approved. Please inform the group before travelling.',
+  balance: { entitled: 30, used: 12, pending: 0, available: 18 },
+  portalUrl: 'https://portal.example.edu/leave/CQST-LV-2026-0042',
+}

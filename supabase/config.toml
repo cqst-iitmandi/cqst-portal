@@ -1,0 +1,97 @@
+# =============================================================================
+#  CQST Portal — local Supabase configuration
+#  `npx supabase start`  ->  API :54321   DB :54322   Studio :54323   Mail :54324
+#
+#  Invitation-only: public signup is disabled here *and* in the hosted project.
+#  Accounts are created by the invite flow through the service role.
+# =============================================================================
+
+project_id = "cqst-portal"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+shadow_port = 54320
+major_version = 15
+
+[db.seed]
+enabled = true
+sql_paths = ["./seed.sql"]
+
+[realtime]
+enabled = false
+
+[studio]
+enabled = true
+port = 54323
+api_url = "http://127.0.0.1"
+
+[inbucket]
+enabled = true
+port = 54324
+
+[storage]
+enabled = true
+file_size_limit = "10MiB"
+
+# Private evidence and personal documents. Reached only through short-lived
+# signed URLs after an RLS-backed check (PLAN §5.5).
+[storage.buckets.documents]
+public = false
+file_size_limit = "10MiB"
+allowed_mime_types = [
+  "application/pdf",
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "text/plain",
+]
+
+# Public-read profile pictures. Writes still require an authenticated owner.
+[storage.buckets.avatars]
+public = true
+file_size_limit = "2MiB"
+allowed_mime_types = ["image/png", "image/jpeg", "image/webp"]
+
+# Private generated records (decision PDFs). Never public: a record carries PII.
+[storage.buckets.records]
+public = false
+file_size_limit = "10MiB"
+allowed_mime_types = ["application/pdf"]
+
+[auth]
+enabled = true
+site_url = "http://localhost:3000"
+additional_redirect_urls = [
+  "http://localhost:3000/auth/callback",
+  "http://localhost:3000/login",
+  "http://localhost:3000/reset-password",
+  "http://localhost:3000/invite",
+  "http://localhost:3000/onboarding",
+]
+jwt_expiry = 3600
+enable_refresh_token_rotation = true
+refresh_token_reuse_interval = 10
+enable_signup = false
+enable_anonymous_sign_ins = false
+minimum_password_length = 12
+
+[auth.email]
+enable_signup = false
+double_confirm_changes = true
+enable_confirmations = false
+
+# TOTP is mandatory for chair, prof and super_admin (enforced by the AAL check in
+# the app shell, not by Auth itself, so a dependency can still render).
+[auth.mfa]
+max_enrolled_factors = 10
+
+[auth.mfa.totp]
+enroll_enabled = true
+verify_enabled = true

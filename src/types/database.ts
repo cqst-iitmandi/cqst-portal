@@ -1,0 +1,1104 @@
+/**
+ * Hand-written Supabase schema types.
+ *
+ * Mirrors `supabase/migrations/*.sql`. Kept deliberately small: only the tables
+ * the app reads or writes through PostgREST, plus the three read RPCs. Anything
+ * missing is reachable with the untyped client, but do not add `any` — extend
+ * this file instead.
+ *
+ * Conventions
+ *   * timestamptz / date / time arrive as ISO strings over PostgREST.
+ *   * numeric arrives as a JSON number.
+ *   * bytea arrives as a `\x`-prefixed hex string.
+ *   * `Insert` makes DB-defaulted columns optional; `Update` makes everything
+ *     optional. Trigger-computed NOT NULL columns (ref, hash, signature_hash)
+ *     are optional in `Insert` because the trigger fills them.
+ */
+
+export type Json =
+  | string
+  | number
+  | boolean
+  | null
+  | { [key: string]: Json | undefined }
+  | Json[]
+
+/** Mirrors `public.roles.key` (PLAN §3.1). */
+export type RoleKey =
+  | 'super_admin'
+  | 'chair'
+  | 'prof'
+  | 'office'
+  | 'phd'
+  | 'project_staff'
+
+export type ProfileStatus = 'active' | 'suspended' | 'alumni'
+
+/** Mirrors `public.leave_status`. */
+export type LeaveStatus =
+  | 'draft'
+  | 'submitted'
+  | 'advisor_review'
+  | 'chair_review'
+  | 'approved'
+  | 'rejected'
+  | 'returned'
+  | 'withdrawn'
+  | 'active'
+  | 'completed'
+  | 'cancelled'
+
+export type LeaveDecision = 'approve' | 'reject' | 'return' | 'delegate'
+
+export type EmailDirection = 'inbound' | 'outbound'
+
+export type EmailTriageStatus = 'open' | 'resolved' | 'ignored'
+
+export type OutboxStatus = 'queued' | 'sending' | 'sent' | 'failed' | 'suppressed'
+
+/**
+ * `Pick<Row, Required> & Partial<Omit<Row, Required>>` — the shape Supabase's
+ * generator produces for an Insert, without repeating every column.
+ */
+type InsertShape<Row, Required extends keyof Row> = Pick<Row, Required> &
+  Partial<Omit<Row, Required>>
+
+// =============================================================================
+//  IDENTITY
+// =============================================================================
+
+export type ProfileRow = {
+  id: string
+  email: string
+  full_name: string
+  display_name: string | null
+  role_title: string | null
+  department: string | null
+  roll_number: string | null
+  phone_enc: string | null
+  avatar_path: string | null
+  status: ProfileStatus
+  consent_at: string | null
+  last_seen_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type RoleRow = {
+  key: RoleKey
+  label: string
+  rank: number
+  description: string | null
+  is_system: boolean
+  created_at: string
+}
+
+export type UserRoleRow = {
+  id: string
+  user_id: string
+  role_key: RoleKey
+  scope: Json
+  granted_by: string | null
+  granted_at: string
+  expires_at: string | null
+}
+
+export type AdvisorAssignmentRow = {
+  id: string
+  student_id: string
+  advisor_id: string
+  is_primary: boolean
+  effective_from: string
+  effective_to: string | null
+  created_by: string | null
+  created_at: string
+}
+
+export type InvitationRow = {
+  id: string
+  email: string
+  role_key: RoleKey
+  scope: Json
+  token_hash: string
+  invited_by: string
+  expires_at: string
+  accepted_at: string | null
+  revoked_at: string | null
+  note: string | null
+  created_at: string
+}
+
+export type AuthEventRow = {
+  id: number
+  user_id: string | null
+  email: string | null
+  event: string
+  outcome: string
+  ip_hash: string | null
+  ua_hash: string | null
+  request_id: string | null
+  metadata: Json
+  created_at: string
+}
+
+export type ConsentRecordRow = {
+  id: string
+  user_id: string
+  kind: string
+  version: string
+  accepted_at: string
+  ip_hash: string | null
+  ua_hash: string | null
+  text_sha256: string | null
+}
+
+// =============================================================================
+//  LEAVE
+// =============================================================================
+
+export type LeaveTypeRow = {
+  key: string
+  label: string
+  requires_document: boolean
+  document_required_above_days: number | null
+  max_days_per_instance: number | null
+  sub_cap_days: number | null
+  counts_against_quota: boolean
+  sort_order: number
+  active: boolean
+  created_at: string
+  updated_at: string
+}
+
+export type LeaveBalanceRow = {
+  id: string
+  user_id: string
+  academic_year: string
+  entitled_days: number
+  used_days: number
+  pending_days: number
+  carry_forward_days: number
+  override_reason: string | null
+  override_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type LeaveRequestRow = {
+  id: string
+  ref: string | null
+  applicant_id: string
+  leave_type: string
+  academic_year: string | null
+  starts_on: string
+  ends_on: string
+  half_day_start: boolean
+  half_day_end: boolean
+  total_days: number
+  reason: string
+  destination: string | null
+  contact_during_leave: string | null
+  status: LeaveStatus
+  current_stage: number
+  submitted_at: string | null
+  decided_at: string | null
+  cancelled_at: string | null
+  cancellation_reason: string | null
+  integrity_hash: string | null
+  attempt: number
+  created_at: string
+  updated_at: string
+}
+
+export type LeaveApprovalRow = {
+  id: string
+  request_id: string
+  stage: number
+  attempt: number
+  approver_id: string
+  approver_role: RoleKey | null
+  decision: LeaveDecision
+  comments: string | null
+  decided_at: string
+  ip_hash: string | null
+  ua_hash: string | null
+  signature_hash: string
+  prev_chain_hash: string | null
+  superseded_by: string | null
+  source: string
+}
+
+export type LeaveCommentRow = {
+  id: string
+  request_id: string
+  author_id: string
+  body: string
+  visibility: 'participants' | 'office' | 'private'
+  created_at: string
+}
+
+export type LeaveDelegationRow = {
+  id: string
+  delegator_id: string
+  delegate_id: string
+  scope: Json
+  starts_on: string
+  ends_on: string | null
+  reason: string | null
+  created_by: string | null
+  created_at: string
+  revoked_at: string | null
+}
+
+export type LeaveAttachmentRow = {
+  id: string
+  request_id: string
+  storage_path: string
+  file_name: string
+  mime_type: string
+  size_bytes: number
+  sha256: string
+  uploaded_by: string
+  created_at: string
+}
+
+// =============================================================================
+//  EMAIL LEDGER
+// =============================================================================
+
+export type EmailThreadRow = {
+  id: string
+  subject_key: string | null
+  linked_entity_type: string | null
+  linked_entity_id: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type EmailMessageRow = {
+  id: string
+  direction: EmailDirection
+  provider: string
+  provider_id: string | null
+  message_id: string
+  in_reply_to: string | null
+  references: string[]
+  thread_id: string | null
+  from_email: string
+  from_name: string | null
+  to_emails: string[]
+  cc_emails: string[]
+  subject: string | null
+  text_body: string | null
+  html_body: string | null
+  raw_path: string | null
+  raw_sha256: string | null
+  attachment_manifest: Json
+  spf: string | null
+  dkim: string | null
+  dmarc: string | null
+  spam_score: number | null
+  received_at: string
+  linked_entity_type: string | null
+  linked_entity_id: string | null
+  classification: string | null
+  confidence: number | null
+  action_taken: string | null
+  action_ref: string | null
+  status: string
+  prev_hash: string | null
+  hash: string
+  created_at: string
+}
+
+export type EmailAttachmentRow = {
+  id: string
+  message_id: string
+  file_name: string
+  mime_type: string
+  size_bytes: number
+  storage_path: string
+  sha256: string
+  scan_status: string
+  created_at: string
+}
+
+export type EmailActionTokenRow = {
+  id: string
+  nonce: string
+  request_id: string
+  stage: number
+  approver_id: string
+  decision: LeaveDecision
+  expires_at: string
+  used_at: string | null
+  created_at: string
+}
+
+export type EmailTriageRow = {
+  id: string
+  message_id: string
+  reason: string
+  status: EmailTriageStatus
+  resolved_by: string | null
+  resolved_at: string | null
+  note: string | null
+  created_at: string
+}
+
+export type EmailSuppressionRow = {
+  email: string
+  reason: string
+  created_at: string
+}
+
+export type EmailOutboxRow = {
+  id: number
+  template: string
+  to_email: string
+  subject: string
+  payload: Json
+  idempotency_key: string | null
+  status: OutboxStatus
+  attempts: number
+  scheduled_for: string
+  sent_at: string | null
+  last_error: string | null
+  created_at: string
+}
+
+// =============================================================================
+//  EVENTS
+// =============================================================================
+
+export type EventRow = {
+  id: string
+  slug: string
+  title: string
+  summary: string | null
+  description_md: string | null
+  kind: string
+  audience: string
+  location: string | null
+  join_url: string | null
+  cover_path: string | null
+  starts_at: string
+  ends_at: string | null
+  all_day: boolean
+  timezone: string
+  rrule: string | null
+  capacity: number | null
+  registration_required: boolean
+  registration_opens_at: string | null
+  registration_closes_at: string | null
+  status: string
+  created_by: string
+  published_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type EventOccurrenceRow = {
+  id: string
+  event_id: string
+  starts_at: string
+  ends_at: string | null
+  is_cancelled: boolean
+}
+
+export type EventSpeakerRow = {
+  id: string
+  event_id: string
+  name: string
+  affiliation: string | null
+  profile_id: string | null
+  bio: string | null
+  photo_path: string | null
+  sort_order: number
+}
+
+export type EventRegistrationRow = {
+  id: string
+  event_id: string
+  user_id: string
+  occurrence_id: string | null
+  status: string
+  registered_at: string
+  cancelled_at: string | null
+}
+
+export type CalendarSubscriptionRow = {
+  id: string
+  user_id: string
+  token_hash: string
+  label: string | null
+  scope: Json
+  created_at: string
+  last_used_at: string | null
+  revoked_at: string | null
+}
+
+export type EventReminderRow = {
+  id: string
+  event_id: string
+  offset_minutes: number
+  channel: string
+  enabled: boolean
+}
+
+// =============================================================================
+//  CONFERENCE
+// =============================================================================
+
+export type ConferenceRequestRow = {
+  id: string
+  ref: string | null
+  applicant_id: string
+  conference_name: string
+  venue: string | null
+  country: string | null
+  paper_title: string | null
+  paper_status: string | null
+  starts_on: string
+  ends_on: string
+  status: string
+  current_stage: number
+  funding_source: string | null
+  estimated_cost: number | null
+  currency: string
+  purpose: string | null
+  submitted_at: string | null
+  decided_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type ConferenceApprovalRow = {
+  id: string
+  request_id: string
+  stage: string
+  attempt: number
+  approver_id: string
+  decision: LeaveDecision
+  comments: string | null
+  decided_at: string
+  ip_hash: string | null
+  ua_hash: string | null
+  signature_hash: string | null
+  prev_chain_hash: string | null
+  superseded_by: string | null
+  source: string
+}
+
+export type ConferenceBudgetLineRow = {
+  id: string
+  request_id: string
+  category: string
+  description: string | null
+  amount: number
+  sort_order: number
+}
+
+export type TravelItineraryRow = {
+  id: string
+  request_id: string
+  mode: string | null
+  carrier: string | null
+  reference: string | null
+  from_place: string | null
+  to_place: string | null
+  departs_at: string | null
+  arrives_at: string | null
+  sort_order: number
+}
+
+export type ReimbursementRow = {
+  id: string
+  ref: string | null
+  request_id: string
+  claimant_id: string
+  claimed_amount: number
+  approved_amount: number | null
+  status: string
+  verified_by: string | null
+  verified_at: string | null
+  settled_at: string | null
+  bank_account_enc: string | null
+  notes: string | null
+  created_at: string
+  updated_at: string
+}
+
+// =============================================================================
+//  COMMUNICATIONS
+// =============================================================================
+
+export type AnnouncementRow = {
+  id: string
+  slug: string | null
+  title: string
+  body_md: string
+  kind: string
+  audience: string
+  cover_path: string | null
+  pinned: boolean
+  status: string
+  published_at: string | null
+  expires_at: string | null
+  created_by: string
+  created_at: string
+  updated_at: string
+}
+
+export type AnnouncementTargetRow = {
+  id: string
+  announcement_id: string
+  target_type: string
+  target_value: string | null
+}
+
+export type AnnouncementReadRow = {
+  announcement_id: string
+  user_id: string
+  read_at: string
+}
+
+export type NotificationRow = {
+  id: string
+  user_id: string
+  category: string
+  title: string
+  body: string | null
+  href: string | null
+  entity_type: string | null
+  entity_id: string | null
+  read_at: string | null
+  emailed_at: string | null
+  created_at: string
+}
+
+export type DigestPreferenceRow = {
+  user_id: string
+  daily_enabled: boolean
+  weekly_enabled: boolean
+  categories: Json
+  updated_at: string
+}
+
+export type DigestRow = {
+  id: string
+  kind: string
+  period_start: string
+  period_end: string
+  payload: Json
+  sent_at: string | null
+  created_at: string
+}
+
+// =============================================================================
+//  PROJECTS
+// =============================================================================
+
+export type ProjectRow = {
+  id: string
+  code: string
+  title: string
+  agency: string | null
+  sanctioned_amount: number | null
+  starts_on: string | null
+  ends_on: string | null
+  status: string
+  pi_id: string | null
+  description: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type ProjectMemberRow = {
+  id: string
+  project_id: string
+  user_id: string
+  member_role: string
+  stipend: number | null
+  joined_on: string | null
+  left_on: string | null
+  status: string
+  approved_by: string | null
+  approved_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+// =============================================================================
+//  OPERATIONS
+// =============================================================================
+
+export type AuditLogRow = {
+  id: number
+  actor_id: string | null
+  actor_role: string | null
+  action: string
+  entity_type: string
+  entity_id: string | null
+  before: Json | null
+  after: Json | null
+  ip_hash: string | null
+  ua_hash: string | null
+  request_id: string | null
+  prev_hash: string | null
+  hash: string
+  created_at: string
+}
+
+export type AppSettingRow = {
+  key: string
+  value: Json
+  description: string | null
+  updated_by: string | null
+  updated_at: string
+}
+
+export type FeatureFlagRow = {
+  key: string
+  enabled: boolean
+  description: string | null
+  rollout: Json
+  updated_by: string | null
+  updated_at: string
+}
+
+export type JobRunRow = {
+  id: number
+  job: string
+  status: string
+  started_at: string
+  finished_at: string | null
+  duration_ms: number | null
+  processed: number
+  error: string | null
+  detail: Json
+}
+
+/** Internal counter behind `CQST/LV/YYYY/NNNN`. Service-role / definer only. */
+export type RefCounterRow = {
+  prefix: string
+  year: number
+  last_value: number
+}
+
+/** Internal fixed-window rate limiter. Service-role only. */
+export type RateLimitRow = {
+  bucket: string
+  key_hash: string
+  window_start: string
+  count: number
+  expires_at: string
+}
+
+/** `public.directory` — directory-safe profile fields. */
+export type DirectoryRow = {
+  id: string
+  email: string
+  full_name: string
+  display_name: string | null
+  role_title: string | null
+  department: string | null
+  avatar_path: string | null
+}
+
+// =============================================================================
+//  DATABASE
+// =============================================================================
+
+export type Database = {
+  public: {
+    Tables: {
+      profiles: {
+        Row: ProfileRow
+        Insert: InsertShape<ProfileRow, 'id' | 'email' | 'full_name'>
+        Update: Partial<ProfileRow>
+        Relationships: []
+      }
+      roles: {
+        Row: RoleRow
+        Insert: InsertShape<RoleRow, 'key' | 'label' | 'rank'>
+        Update: Partial<RoleRow>
+        Relationships: []
+      }
+      user_roles: {
+        Row: UserRoleRow
+        Insert: InsertShape<UserRoleRow, 'user_id' | 'role_key'>
+        Update: Partial<UserRoleRow>
+        Relationships: []
+      }
+      advisor_assignments: {
+        Row: AdvisorAssignmentRow
+        Insert: InsertShape<AdvisorAssignmentRow, 'student_id' | 'advisor_id'>
+        Update: Partial<AdvisorAssignmentRow>
+        Relationships: []
+      }
+      invitations: {
+        Row: InvitationRow
+        Insert: InsertShape<
+          InvitationRow,
+          'email' | 'role_key' | 'token_hash' | 'invited_by' | 'expires_at'
+        >
+        Update: Partial<InvitationRow>
+        Relationships: []
+      }
+      auth_events: {
+        Row: AuthEventRow
+        Insert: InsertShape<AuthEventRow, 'event'>
+        Update: Partial<AuthEventRow>
+        Relationships: []
+      }
+      consent_records: {
+        Row: ConsentRecordRow
+        Insert: InsertShape<ConsentRecordRow, 'user_id' | 'version'>
+        Update: Partial<ConsentRecordRow>
+        Relationships: []
+      }
+      leave_types: {
+        Row: LeaveTypeRow
+        Insert: InsertShape<LeaveTypeRow, 'key' | 'label'>
+        Update: Partial<LeaveTypeRow>
+        Relationships: []
+      }
+      leave_balances: {
+        Row: LeaveBalanceRow
+        Insert: InsertShape<LeaveBalanceRow, 'user_id' | 'academic_year'>
+        Update: Partial<LeaveBalanceRow>
+        Relationships: []
+      }
+      leave_requests: {
+        Row: LeaveRequestRow
+        Insert: InsertShape<
+          LeaveRequestRow,
+          'applicant_id' | 'leave_type' | 'starts_on' | 'ends_on' | 'reason'
+        >
+        Update: Partial<LeaveRequestRow>
+        Relationships: []
+      }
+      leave_approvals: {
+        Row: LeaveApprovalRow
+        // signature_hash is trigger-computed.
+        Insert: InsertShape<
+          LeaveApprovalRow,
+          'request_id' | 'stage' | 'approver_id' | 'decision'
+        >
+        Update: Partial<LeaveApprovalRow>
+        Relationships: []
+      }
+      leave_comments: {
+        Row: LeaveCommentRow
+        Insert: InsertShape<LeaveCommentRow, 'request_id' | 'author_id' | 'body'>
+        Update: Partial<LeaveCommentRow>
+        Relationships: []
+      }
+      leave_delegations: {
+        Row: LeaveDelegationRow
+        Insert: InsertShape<LeaveDelegationRow, 'delegator_id' | 'delegate_id'>
+        Update: Partial<LeaveDelegationRow>
+        Relationships: []
+      }
+      leave_attachments: {
+        Row: LeaveAttachmentRow
+        Insert: InsertShape<
+          LeaveAttachmentRow,
+          | 'request_id'
+          | 'storage_path'
+          | 'file_name'
+          | 'mime_type'
+          | 'size_bytes'
+          | 'sha256'
+          | 'uploaded_by'
+        >
+        Update: Partial<LeaveAttachmentRow>
+        Relationships: []
+      }
+      email_threads: {
+        Row: EmailThreadRow
+        Insert: InsertShape<EmailThreadRow, never>
+        Update: Partial<EmailThreadRow>
+        Relationships: []
+      }
+      email_messages: {
+        Row: EmailMessageRow
+        // hash is trigger-computed.
+        Insert: InsertShape<EmailMessageRow, 'direction' | 'message_id' | 'from_email'>
+        Update: Partial<EmailMessageRow>
+        Relationships: []
+      }
+      email_attachments: {
+        Row: EmailAttachmentRow
+        Insert: InsertShape<
+          EmailAttachmentRow,
+          'message_id' | 'file_name' | 'mime_type' | 'size_bytes' | 'storage_path' | 'sha256'
+        >
+        Update: Partial<EmailAttachmentRow>
+        Relationships: []
+      }
+      email_action_tokens: {
+        Row: EmailActionTokenRow
+        Insert: InsertShape<
+          EmailActionTokenRow,
+          'nonce' | 'request_id' | 'stage' | 'approver_id' | 'decision' | 'expires_at'
+        >
+        Update: Partial<EmailActionTokenRow>
+        Relationships: []
+      }
+      email_triage: {
+        Row: EmailTriageRow
+        Insert: InsertShape<EmailTriageRow, 'message_id' | 'reason'>
+        Update: Partial<EmailTriageRow>
+        Relationships: []
+      }
+      email_suppressions: {
+        Row: EmailSuppressionRow
+        Insert: InsertShape<EmailSuppressionRow, 'email' | 'reason'>
+        Update: Partial<EmailSuppressionRow>
+        Relationships: []
+      }
+      email_outbox: {
+        Row: EmailOutboxRow
+        Insert: InsertShape<EmailOutboxRow, 'template' | 'to_email' | 'subject'>
+        Update: Partial<EmailOutboxRow>
+        Relationships: []
+      }
+      events: {
+        Row: EventRow
+        Insert: InsertShape<EventRow, 'slug' | 'title' | 'starts_at' | 'created_by'>
+        Update: Partial<EventRow>
+        Relationships: []
+      }
+      event_occurrences: {
+        Row: EventOccurrenceRow
+        Insert: InsertShape<EventOccurrenceRow, 'event_id' | 'starts_at'>
+        Update: Partial<EventOccurrenceRow>
+        Relationships: []
+      }
+      event_speakers: {
+        Row: EventSpeakerRow
+        Insert: InsertShape<EventSpeakerRow, 'event_id' | 'name'>
+        Update: Partial<EventSpeakerRow>
+        Relationships: []
+      }
+      event_registrations: {
+        Row: EventRegistrationRow
+        Insert: InsertShape<EventRegistrationRow, 'event_id' | 'user_id'>
+        Update: Partial<EventRegistrationRow>
+        Relationships: []
+      }
+      calendar_subscriptions: {
+        Row: CalendarSubscriptionRow
+        Insert: InsertShape<CalendarSubscriptionRow, 'user_id' | 'token_hash'>
+        Update: Partial<CalendarSubscriptionRow>
+        Relationships: []
+      }
+      event_reminders: {
+        Row: EventReminderRow
+        Insert: InsertShape<EventReminderRow, 'event_id' | 'offset_minutes'>
+        Update: Partial<EventReminderRow>
+        Relationships: []
+      }
+      conference_requests: {
+        Row: ConferenceRequestRow
+        Insert: InsertShape<
+          ConferenceRequestRow,
+          'applicant_id' | 'conference_name' | 'starts_on' | 'ends_on'
+        >
+        Update: Partial<ConferenceRequestRow>
+        Relationships: []
+      }
+      conference_approvals: {
+        Row: ConferenceApprovalRow
+        Insert: InsertShape<
+          ConferenceApprovalRow,
+          'request_id' | 'stage' | 'approver_id' | 'decision'
+        >
+        Update: Partial<ConferenceApprovalRow>
+        Relationships: []
+      }
+      conference_budget_lines: {
+        Row: ConferenceBudgetLineRow
+        Insert: InsertShape<ConferenceBudgetLineRow, 'request_id' | 'category' | 'amount'>
+        Update: Partial<ConferenceBudgetLineRow>
+        Relationships: []
+      }
+      travel_itineraries: {
+        Row: TravelItineraryRow
+        Insert: InsertShape<TravelItineraryRow, 'request_id'>
+        Update: Partial<TravelItineraryRow>
+        Relationships: []
+      }
+      reimbursements: {
+        Row: ReimbursementRow
+        Insert: InsertShape<ReimbursementRow, 'request_id' | 'claimant_id' | 'claimed_amount'>
+        Update: Partial<ReimbursementRow>
+        Relationships: []
+      }
+      announcements: {
+        Row: AnnouncementRow
+        Insert: InsertShape<AnnouncementRow, 'title' | 'body_md' | 'created_by'>
+        Update: Partial<AnnouncementRow>
+        Relationships: []
+      }
+      announcement_targets: {
+        Row: AnnouncementTargetRow
+        Insert: InsertShape<AnnouncementTargetRow, 'announcement_id' | 'target_type'>
+        Update: Partial<AnnouncementTargetRow>
+        Relationships: []
+      }
+      announcement_reads: {
+        Row: AnnouncementReadRow
+        Insert: InsertShape<AnnouncementReadRow, 'announcement_id' | 'user_id'>
+        Update: Partial<AnnouncementReadRow>
+        Relationships: []
+      }
+      notifications: {
+        Row: NotificationRow
+        Insert: InsertShape<NotificationRow, 'user_id' | 'title'>
+        Update: Partial<NotificationRow>
+        Relationships: []
+      }
+      digest_preferences: {
+        Row: DigestPreferenceRow
+        Insert: InsertShape<DigestPreferenceRow, 'user_id'>
+        Update: Partial<DigestPreferenceRow>
+        Relationships: []
+      }
+      digests: {
+        Row: DigestRow
+        Insert: InsertShape<DigestRow, 'period_start' | 'period_end'>
+        Update: Partial<DigestRow>
+        Relationships: []
+      }
+      projects: {
+        Row: ProjectRow
+        Insert: InsertShape<ProjectRow, 'code' | 'title'>
+        Update: Partial<ProjectRow>
+        Relationships: []
+      }
+      project_members: {
+        Row: ProjectMemberRow
+        Insert: InsertShape<ProjectMemberRow, 'project_id' | 'user_id'>
+        Update: Partial<ProjectMemberRow>
+        Relationships: []
+      }
+      audit_log: {
+        Row: AuditLogRow
+        // hash/prev_hash are trigger-computed.
+        Insert: InsertShape<AuditLogRow, 'action' | 'entity_type'>
+        Update: Partial<AuditLogRow>
+        Relationships: []
+      }
+      app_settings: {
+        Row: AppSettingRow
+        Insert: InsertShape<AppSettingRow, 'key' | 'value'>
+        Update: Partial<AppSettingRow>
+        Relationships: []
+      }
+      feature_flags: {
+        Row: FeatureFlagRow
+        Insert: InsertShape<FeatureFlagRow, 'key'>
+        Update: Partial<FeatureFlagRow>
+        Relationships: []
+      }
+      job_runs: {
+        Row: JobRunRow
+        Insert: InsertShape<JobRunRow, 'job'>
+        Update: Partial<JobRunRow>
+        Relationships: []
+      }
+      ref_counters: {
+        Row: RefCounterRow
+        Insert: InsertShape<RefCounterRow, 'prefix' | 'year'>
+        Update: Partial<RefCounterRow>
+        Relationships: []
+      }
+      rate_limits: {
+        Row: RateLimitRow
+        Insert: InsertShape<RateLimitRow, 'bucket' | 'key_hash' | 'window_start' | 'expires_at'>
+        Update: Partial<RateLimitRow>
+        Relationships: []
+      }
+    }
+    Views: {
+      directory: {
+        Row: DirectoryRow
+        Relationships: []
+      }
+    }
+    Functions: {
+      dashboard_summary: {
+        Args: { p_user?: string | null }
+        Returns: Json
+      }
+      leave_balance_for: {
+        Args: { p_user?: string | null; p_year?: string | null }
+        Returns: Json
+      }
+      verify_approval_chain: {
+        Args: { p_request: string }
+        Returns: { ok: boolean; broken_at: string | null }[]
+      }
+    }
+    Enums: {
+      profile_status: ProfileStatus
+      leave_status: LeaveStatus
+      leave_decision: LeaveDecision
+      email_direction: EmailDirection
+      email_triage_status: EmailTriageStatus
+      outbox_status: OutboxStatus
+    }
+    CompositeTypes: Record<string, never>
+  }
+}
+
+// =============================================================================
+//  HELPERS
+// =============================================================================
+
+/** Row shape of any table: `Tables<'leave_requests'>`. */
+export type Tables<T extends keyof Database['public']['Tables']> =
+  Database['public']['Tables'][T]['Row']
+
+/** Insert shape of any table. */
+export type TablesInsert<T extends keyof Database['public']['Tables']> =
+  Database['public']['Tables'][T]['Insert']
+
+/** Update shape of any table. */
+export type TablesUpdate<T extends keyof Database['public']['Tables']> =
+  Database['public']['Tables'][T]['Update']
+
+/** Row shape of any view: `Views<'directory'>`. */
+export type Views<T extends keyof Database['public']['Views']> =
+  Database['public']['Views'][T]['Row']
+
+/** The RPC map, for typing wrappers by hand. */
+export type Functions = Database['public']['Functions']
+
+export type DashboardSummary = {
+  user_id: string
+  academic_year: string
+  roles: RoleKey[]
+  rank: number
+  balance: LeaveBalanceSummary
+  open_own_requests: number
+  pending_approvals: number
+  upcoming_events: number
+  unread_notifications: number
+  generated_at: string
+}
+
+/** Shape returned by `leave_balance_for()` (and nested in the dashboard). */
+export type LeaveBalanceSummary = {
+  user_id: string
+  academic_year: string
+  entitled_days: number
+  used_days: number
+  pending_days: number
+  carry_forward_days: number
+  available_days: number
+  had_record: boolean
+}

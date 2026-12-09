@@ -1,0 +1,263 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+  CQST design tokens — sampled from the centre wordmark itself.
+  Navy #0B2545, gold #C9A96E, warm paper #FBFAF7.
+  No gradients anywhere. Structure comes from hairlines and space.
+*/
+@theme {
+  --color-ink-900: #071a32;
+  --color-ink-800: #0a1e3a;
+  --color-ink: #0b2545;
+  --color-ink-700: #12335c;
+  --color-ink-600: #1b4470;
+  --color-ink-500: #2c4f7c;
+  --color-ink-400: #56739b;
+  --color-ink-300: #7e97b8;
+  --color-ink-200: #b6c6da;
+  --color-ink-100: #dde5ef;
+  --color-ink-50: #eef3f8;
+
+  --color-gold-700: #8f7134;
+  --color-gold-600: #a9873f;
+  --color-gold: #c9a96e;
+  --color-gold-400: #d6bc8b;
+  --color-gold-300: #e0cb9e;
+  --color-gold-100: #f3eada;
+  --color-gold-50: #faf6ee;
+
+  --color-paper: #fbfaf7;
+  --color-surface: #ffffff;
+  --color-line: #e4e1d9;
+  --color-line-strong: #cfcabe;
+
+  --color-success: #2f6b4f;
+  --color-success-soft: #e7f0ea;
+  --color-warning: #9a6b1f;
+  --color-warning-soft: #f7eedd;
+  --color-danger: #8c2f2f;
+  --color-danger-soft: #f6e7e7;
+  --color-info: #2c4f7c;
+  --color-info-soft: #e9eef5;
+
+  --font-display: var(--font-plex-serif), ui-serif, Georgia, 'Times New Roman', serif;
+  --font-sans: var(--font-plex-sans), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
+
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --shadow-lift: 0 1px 2px rgb(11 37 69 / 0.06), 0 12px 32px -12px rgb(11 37 69 / 0.18);
+  --shadow-modal: 0 2px 4px rgb(11 37 69 / 0.08), 0 24px 64px -16px rgb(11 37 69 / 0.28);
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --ring: var(--color-gold);
+  }
+
+  .dark {
+    color-scheme: dark;
+    --color-paper: #071a32;
+    --color-surface: #0b2545;
+    --color-line: #1e3a5f;
+    --color-line-strong: #2c4f7c;
+  }
+
+  * {
+    border-color: var(--color-line);
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-feature-settings:
+      'cv11' 1,
+      'ss01' 1;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::selection {
+    background-color: var(--color-gold-300);
+    color: var(--color-ink-900);
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  /* Numerals in data surfaces must never jitter. */
+  .tnum {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum' 1;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-gold);
+    outline-offset: 2px;
+    border-radius: 1px;
+  }
+
+  /* Suppress the default focus ring only where we place our own. */
+  [data-focus-ring='none']:focus-visible {
+    outline: none;
+  }
+
+  input,
+  textarea,
+  select,
+  button {
+    font: inherit;
+  }
+
+  /* Chrome paints its own blue over autofilled fields; keep the paper surface. */
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  textarea:-webkit-autofill,
+  select:-webkit-autofill {
+    -webkit-text-fill-color: var(--color-ink);
+    -webkit-box-shadow: 0 0 0 1000px var(--color-surface) inset;
+    box-shadow: 0 0 0 1000px var(--color-surface) inset;
+    transition: background-color 9999s ease-out 0s;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-ink-200);
+    border: 3px solid var(--color-paper);
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--color-ink-300);
+  }
+}
+
+@layer utilities {
+  .hairline {
+    border-width: 1px;
+    border-style: solid;
+    border-color: var(--color-line);
+  }
+
+  .rule-gold {
+    background-image: linear-gradient(
+      to right,
+      var(--color-gold) 0%,
+      var(--color-gold) 32px,
+      var(--color-line) 32px,
+      var(--color-line) 100%
+    );
+    height: 1px;
+  }
+
+  .text-stamp {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    line-height: 1;
+  }
+
+  .paper-grain {
+    background-image: radial-gradient(
+      circle at 1px 1px,
+      rgb(11 37 69 / 0.035) 1px,
+      transparent 0
+    );
+    background-size: 4px 4px;
+  }
+
+  .animate-rise {
+    animation: rise 320ms var(--ease-out-quint) both;
+  }
+
+  .animate-fade {
+    animation: fade 200ms ease-out both;
+  }
+
+  .animate-draw {
+    stroke-dasharray: var(--draw-length, 120);
+    stroke-dashoffset: var(--draw-length, 120);
+    animation: draw 900ms var(--ease-out-expo) forwards;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #fff;
+    color: #000;
+  }
+  a[href]::after {
+    content: '';
+  }
+}

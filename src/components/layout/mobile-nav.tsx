@@ -1,0 +1,102 @@
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import { Menu, X } from 'lucide-react'
+import { Wordmark } from '@/components/brand/wordmark'
+import { Button } from '@/components/ui/button'
+import { Sidebar } from './sidebar'
+
+export interface MobileNavProps {
+  roles: readonly string[]
+  user: { fullName: string; roleLabel: string }
+}
+
+export function MobileNav({ roles, user }: MobileNavProps) {
+  const [open, setOpen] = useState(false)
+  const closeRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.addEventListener('keydown', onKeyDown)
+    closeRef.current?.focus()
+
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.body.style.overflow = previousOverflow
+    }
+  }, [open])
+
+  return (
+    <>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="px-2 lg:hidden"
+        aria-label="Open navigation"
+        aria-expanded={open}
+        aria-controls="mobile-navigation"
+        onClick={() => setOpen(true)}
+      >
+        <Menu aria-hidden="true" strokeWidth={1.75} className="size-5" />
+      </Button>
+
+      {open ? (
+        <div className="fixed inset-0 z-50 lg:hidden">
+          <button
+            type="button"
+            aria-label="Close navigation"
+            className="absolute inset-0 h-full w-full cursor-default bg-ink-900/50 animate-fade"
+            onClick={() => setOpen(false)}
+          />
+
+          <div
+            id="mobile-navigation"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mobile-navigation-title"
+            className="absolute inset-y-0 left-0 flex w-[min(18rem,86vw)] flex-col border-r border-line bg-paper animate-fade"
+          >
+            <div className="flex h-16 items-center justify-between border-b border-line px-4">
+              <span className="inline-flex items-center rounded-xs bg-surface px-2 py-1.5">
+                <Wordmark variant="mark" className="h-6" />
+              </span>
+              <h2 id="mobile-navigation-title" className="sr-only">
+                Navigation
+              </h2>
+              <button
+                ref={closeRef}
+                type="button"
+                aria-label="Close navigation"
+                onClick={() => setOpen(false)}
+                className="flex size-8 items-center justify-center rounded-xs text-ink-400 hover:bg-ink-50 hover:text-ink"
+              >
+                <X aria-hidden="true" strokeWidth={1.75} className="size-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-2 py-6">
+              <Sidebar
+                roles={roles}
+                onNavigate={() => setOpen(false)}
+              />
+            </div>
+
+            <div className="border-t border-line px-4 py-4">
+              <p className="truncate text-[13px] font-medium text-ink">
+                {user.fullName}
+              </p>
+              <p className="mt-0.5 text-[11px] text-ink-400">{user.roleLabel}</p>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </>
+  )
+}
