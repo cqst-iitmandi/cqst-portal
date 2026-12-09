@@ -1,0 +1,17 @@
+# Never upload environment files to a build.
+.env
+.env.*
+!.env.example
+
+# Local-only artefacts
+_assets/
+supabase/.branches/
+supabase/.temp/
+coverage/
+playwright-report/
+test-results/
+docs/
+tests/
+
+# The build does not need the migration tooling
+scripts/
