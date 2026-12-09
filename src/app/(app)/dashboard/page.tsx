@@ -27,6 +27,7 @@ import { ApprovalCard } from '@/components/dashboard/approval-card'
 import { EventRow } from '@/components/dashboard/event-row'
 import { KpiTile } from '@/components/dashboard/kpi-tile'
 import { Avatar } from '@/components/ui/avatar'
+import { PushOptIn } from '@/components/pwa/push-opt-in'
 import { cn, pluralise } from '@/lib/utils'
 
 export const metadata: Metadata = {
@@ -250,6 +251,7 @@ export default function DashboardPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <StatusStamp variant="neutral">AY 2026–27</StatusStamp>
+          <PushOptIn />
           <Link
             href="/bookings"
             className={buttonVariants({ variant: 'primary', size: 'sm' })}

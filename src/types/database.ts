@@ -695,6 +695,18 @@ export type RateLimitRow = {
   expires_at: string
 }
 
+/** `public.push_subscriptions` — one row per browser/device. */
+export type PushSubscriptionRecord = {
+  id: string
+  user_id: string
+  endpoint: string
+  p256dh: string
+  auth: string
+  user_agent: string | null
+  created_at: string
+  last_seen_at: string
+}
+
 /** `public.directory` — directory-safe profile fields. */
 export type DirectoryRow = {
   id: string
@@ -1020,6 +1032,15 @@ export type Database = {
         Row: RateLimitRow
         Insert: InsertShape<RateLimitRow, 'bucket' | 'key_hash' | 'window_start' | 'expires_at'>
         Update: Partial<RateLimitRow>
+        Relationships: []
+      }
+      push_subscriptions: {
+        Row: PushSubscriptionRecord
+        Insert: InsertShape<
+          PushSubscriptionRecord,
+          'user_id' | 'endpoint' | 'p256dh' | 'auth'
+        >
+        Update: Partial<PushSubscriptionRecord>
         Relationships: []
       }
     }

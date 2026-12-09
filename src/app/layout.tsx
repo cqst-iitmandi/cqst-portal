@@ -1,6 +1,7 @@
-import type { Metadata } from 'next'
+import type { Metadata, Viewport } from 'next'
 import type { ReactNode } from 'react'
 import { IBM_Plex_Mono, IBM_Plex_Sans, IBM_Plex_Serif } from 'next/font/google'
+import { ServiceWorkerRegistrar } from '@/components/pwa/register-sw'
 import './globals.css'
 
 /*
@@ -47,6 +48,19 @@ export const metadata: Metadata = {
       'Academic leave, events, conferences and announcements for the Centre for Quantum Science and Technologies, IIT Mandi.',
   },
   robots: { index: false, follow: false },
+  appleWebApp: {
+    capable: true,
+    title: 'CQST Portal',
+    statusBarStyle: 'default',
+  },
+  formatDetection: { telephone: false },
+}
+
+export const viewport: Viewport = {
+  themeColor: '#0B2545',
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
 }
 
 export default function RootLayout({ children }: { children: ReactNode }) {
@@ -55,7 +69,10 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       lang="en"
       className={`${plexSerif.variable} ${plexSans.variable} ${plexMono.variable}`}
     >
-      <body className="min-h-dvh bg-paper text-ink">{children}</body>
+      <body className="min-h-dvh bg-paper text-ink">
+        <ServiceWorkerRegistrar />
+        {children}
+      </body>
     </html>
   )
 }
