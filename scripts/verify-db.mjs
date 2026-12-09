@@ -18,6 +18,7 @@ const queries = [
   ['leave types', `select count(*)::int as n from public.leave_types`],
   ['settings', `select count(*)::int as n from public.app_settings`],
   ['cron jobs', `select coalesce(string_agg(jobname || ' @ ' || schedule, ' | '), 'none — pg_cron off') as v from cron.job where jobname like 'cqst-%'`],
+  ['buckets', `select string_agg(id || '(' || case when public then 'public' else 'private' end || ')', ', ' order by id) as v from storage.buckets`],
   ['auth users', `select count(*)::int as n from auth.users`],
 ]
 
