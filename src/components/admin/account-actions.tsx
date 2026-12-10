@@ -11,6 +11,7 @@ import {
 } from '@/server/actions/admin'
 import type { RoleKey } from '@/types/database'
 import type { AccountCapabilities, AdminActionResult } from './types'
+import { resetAccountPassword } from '@/server/actions/accounts'
 import { adminCopy } from './copy'
 import { hasAccountActions } from './permissions'
 import { ReasonDialog } from './reason-dialog'
@@ -23,6 +24,7 @@ export interface AccountActionsProps {
   accountName: string
   heldRoles: readonly RoleKey[]
   capabilities: AccountCapabilities
+  status?: string
   isSelf?: boolean
   layout?: 'row' | 'detail'
 }
@@ -36,6 +38,7 @@ export function AccountActions({
   accountName,
   heldRoles,
   capabilities,
+  status,
   isSelf = false,
   layout = 'row',
 }: AccountActionsProps) {
@@ -94,7 +97,7 @@ export function AccountActions({
       <div
         className={isRow ? 'flex flex-wrap items-center gap-1.5' : 'flex flex-col gap-2'}
       >
-        {capabilities.canActivate ? (
+        {capabilities.canActivate && status !== 'active' ? (
           <Button
             type="button"
             variant="outline"
@@ -120,6 +123,21 @@ export function AccountActions({
             aria-label={`Hold ${accountName}`}
           >
             {adminCopy.actions.hold}
+          </Button>
+        ) : null}
+
+        {!isSelf && (capabilities.canBlock || capabilities.canHold) ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={buttonClass}
+            loading={busy === 'reset'}
+            disabled={busy !== null && busy !== 'reset'}
+            onClick={() => run('reset', () => resetAccountPassword(accountId))}
+            aria-label={`Reset the password for ${accountName}`}
+          >
+            Reset password
           </Button>
         ) : null}
 
@@ -151,7 +169,7 @@ export function AccountActions({
           </Button>
         ) : null}
 
-        {capabilities.canTransferChair ? (
+        {capabilities.canTransferChair && !heldRoles.includes('chair') && heldRoles.includes('prof') ? (
           <Button
             type="button"
             variant="gold"

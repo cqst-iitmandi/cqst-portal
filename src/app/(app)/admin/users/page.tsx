@@ -236,6 +236,7 @@ export default async function AdminUsersPage({
                         accountName={account.fullName}
                         heldRoles={account.roles}
                         capabilities={capabilities}
+                        status={account.status}
                         isSelf={account.id === session.id}
                       />
                     </td>

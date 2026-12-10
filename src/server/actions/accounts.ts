@@ -375,3 +375,58 @@ export async function assignAdvisor(input: unknown): Promise<ActionResult> {
 
   return { ok: true, message: 'Advisor assigned.' }
 }
+
+const resetSchema = z.object({ userId: z.uuid() })
+
+export async function resetAccountPassword(userId: string): Promise<ActionResult> {
+  const session = await requirePageAccess('/admin')
+
+  if (!session.roles.some((role) => ADMIN_ROLES.includes(role))) {
+    return { ok: false, message: 'You cannot reset passwords.' }
+  }
+
+  const parsed = resetSchema.safeParse({ userId })
+  if (!parsed.success) {
+    return { ok: false, message: 'Unknown account.' }
+  }
+
+  const admin = createAdminClient()
+  const { data: profile } = await admin
+    .from('profiles')
+    .select('email')
+    .eq('id', parsed.data.userId)
+    .maybeSingle()
+
+  if (!profile) return { ok: false, message: 'Account not found.' }
+
+  const { data, error } = await admin.auth.admin.generateLink({
+    type: 'recovery',
+    email: profile.email,
+    options: { redirectTo: 'http://172.18.72.31:3000/auth/callback?next=/reset-password' },
+  })
+
+  const link = data?.properties?.action_link
+
+  if (error || !link) {
+    return { ok: false, message: error?.message ?? 'Could not create a reset link.' }
+  }
+
+  try {
+    await getEmailProvider().send({
+      to: [{ email: profile.email }],
+      subject: 'Reset your CQST Portal password',
+      text:
+        `A password reset was requested for your CQST Portal account.\n\n` +
+        `Open this single-use link to choose a new password:\n${link}\n\n` +
+        `If you did not ask for this, ignore the message; your password is unchanged.`,
+      html:
+        `<p>A password reset was requested for your <strong>CQST Portal</strong> account.</p>` +
+        `<p><a href="${link}">Choose a new password</a> (single use).</p>` +
+        `<p>If you did not ask for this, ignore the message; your password is unchanged.</p>`,
+    })
+  } catch {
+    return { ok: false, message: 'Reset link created, but the email could not be sent.' }
+  }
+
+  return { ok: true, message: `Reset link emailed to ${profile.email}.` }
+}

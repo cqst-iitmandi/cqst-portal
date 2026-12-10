@@ -86,8 +86,17 @@ export async function signInAction(input: {
 
   if (profile.status === 'on_hold') {
     // Allowed to sign in, but the shell will show the hold banner.
+    await supabase
+      .from('profiles')
+      .update({ last_seen_at: new Date().toISOString() })
+      .eq('id', data.user.id)
     redirect('/dashboard?held=1')
   }
+
+  await supabase
+    .from('profiles')
+    .update({ last_seen_at: new Date().toISOString() })
+    .eq('id', data.user.id)
 
   redirect('/dashboard')
 }
