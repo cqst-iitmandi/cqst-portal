@@ -1,238 +1,59 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import type { LucideIcon } from 'lucide-react'
-import {
-  ArrowDownLeft,
-  ArrowRight,
-  ArrowUpRight,
-  CalendarDays,
-  ClipboardCheck,
-  DoorOpen,
-  FileText,
-  Inbox,
-} from 'lucide-react'
+import { ArrowRight, CalendarDays, ClipboardCheck, DoorOpen, FileText } from 'lucide-react'
+
 import { buttonVariants } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { CircuitRule } from '@/components/ui/circuit-rule'
+import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
-import { ApprovalCard } from '@/components/dashboard/approval-card'
 import { EventRow } from '@/components/dashboard/event-row'
 import { KpiTile } from '@/components/dashboard/kpi-tile'
-import { Avatar } from '@/components/ui/avatar'
 import { PushOptIn } from '@/components/pwa/push-opt-in'
-import { cn, pluralise } from '@/lib/utils'
+import { createClient } from '@/lib/supabase/server'
+import { getSession } from '@/server/auth/session'
 
-export const metadata: Metadata = {
-  title: 'Dashboard',
+export const metadata: Metadata = { title: 'Dashboard' }
+
+const STAMP: Record<string, StampVariant> = {
+  approved: 'approved',
+  active: 'approved',
+  completed: 'approved',
+  rejected: 'rejected',
+  cancelled: 'rejected',
+  returned: 'info',
+  draft: 'neutral',
+  withdrawn: 'neutral',
 }
 
-const AWAY = [
-  {
-    name: 'Rohan Iyer',
-    designation: 'PhD Scholar',
-    kind: 'Casual leave',
-    dates: '18–20 Dec',
-    days: 3,
-    status: 'approved' as StampVariant,
-    statusLabel: 'Approved',
-  },
-  {
-    name: 'Ananya Rao',
-    designation: 'PhD Scholar',
-    kind: 'Duty leave',
-    dates: '5–9 Jan',
-    days: 5,
-    status: 'pending' as StampVariant,
-    statusLabel: 'Awaiting chair',
-  },
-  {
-    name: 'Kabir Menon',
-    designation: 'Project Staff',
-    kind: 'Medical leave',
-    dates: '11–12 Dec',
-    days: 2,
-    status: 'pending' as StampVariant,
-    statusLabel: 'Awaiting you',
-  },
-] as const
-
-interface Kpi {
-  label: string
-  value: number
-  unit?: string
-  detail: string
-  icon: LucideIcon
+const STATUS_LABEL: Record<string, string> = {
+  submitted: 'Submitted',
+  advisor_review: 'With advisor',
+  chair_review: 'With chair',
+  approved: 'Approved',
+  returned: 'Returned',
+  rejected: 'Rejected',
+  draft: 'Draft',
+  withdrawn: 'Withdrawn',
+  active: 'On leave',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
 }
 
-const KPIS: readonly Kpi[] = [
-  {
-    label: 'Awaiting approval',
-    value: 3,
-    unit: 'items',
-    detail: 'Oldest raised two days ago',
-    icon: ClipboardCheck,
-  },
-  {
-    label: 'People away',
-    value: 3,
-    unit: 'this week',
-    detail: 'Two return by Friday',
-    icon: FileText,
-  },
-  {
-    label: 'Events this week',
-    value: 5,
-    detail: 'Two talks and one defence',
-    icon: CalendarDays,
-  },
-  {
-    label: 'Hall bookings',
-    value: 2,
-    unit: 'this week',
-    detail: 'Common hall, one clash resolved',
-    icon: DoorOpen,
-  },
-]
-
-interface Approval {
-  reference: string
-  title: string
-  requester: string
-  designation: string
-  dates: string
-  days: number
-  submitted: string
-  status: StampVariant
-  statusLabel: string
-  href: string
+function day(iso: string) {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime())
+    ? iso
+    : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 }
 
-const APPROVALS: readonly Approval[] = [
-  {
-    reference: 'CQST/LV/2026/0041',
-    title: 'Casual leave — 3 days',
-    requester: 'Rohan Iyer',
-    designation: 'PhD Scholar',
-    dates: '18–20 Dec',
-    days: 3,
-    submitted: '2 h ago',
-    status: 'pending',
-    statusLabel: 'Awaiting you',
-    href: '/approvals',
-  },
-  {
-    reference: 'CQST/LV/2026/0039',
-    title: 'Duty leave — 2 days',
-    requester: 'Ananya Rao',
-    designation: 'PhD Scholar',
-    dates: '5–6 Jan',
-    days: 2,
-    submitted: 'Yesterday',
-    status: 'info',
-    statusLabel: 'Awaiting chair',
-    href: '/approvals',
-  },
-  {
-    reference: 'CQST/LV/2026/0040',
-    title: 'Medical leave — 2 days',
-    requester: 'Kabir Menon',
-    designation: 'Project Staff',
-    dates: '11–12 Dec',
-    days: 2,
-    submitted: '2 days ago',
-    status: 'pending',
-    statusLabel: 'Awaiting you',
-    href: '/approvals',
-  },
-]
-
-interface EventItem {
-  day: string
-  month: string
-  title: string
-  kind: string
-  time: string
-  venue: string
+function time(iso: string) {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime())
+    ? ''
+    : d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
 }
-
-const EVENTS: readonly EventItem[] = [
-  {
-    day: '10',
-    month: 'Dec',
-    title: 'Quantum sensing with trapped ions',
-    kind: 'Talk',
-    time: '11:00',
-    venue: 'A14 Seminar Room',
-  },
-  {
-    day: '11',
-    month: 'Dec',
-    title: 'PhD defence — Rohan Iyer',
-    kind: 'Defence',
-    time: '14:30',
-    venue: 'Conference Hall',
-  },
-  {
-    day: '12',
-    month: 'Dec',
-    title: 'Open quantum systems reading group',
-    kind: 'Meeting',
-    time: '16:00',
-    venue: 'Library Annexe',
-  },
-  {
-    day: '13',
-    month: 'Dec',
-    title: 'Winter school registration closes',
-    kind: 'Deadline',
-    time: 'All day',
-    venue: 'Online',
-  },
-  {
-    day: '14',
-    month: 'Dec',
-    title: 'Centre faculty meeting',
-    kind: 'Meeting',
-    time: '10:00',
-    venue: 'Board Room',
-  },
-]
-
-interface Correspondence {
-  receipt: string
-  direction: 'in' | 'out'
-  subject: string
-  when: string
-}
-
-const CORRESPONDENCE: readonly Correspondence[] = [
-  {
-    receipt: 'EML-2026-000482',
-    direction: 'in',
-    subject: 'Chair endorsed your leave — CQST/LV/2026/0039',
-    when: '09:12',
-  },
-  {
-    receipt: 'EML-2026-000478',
-    direction: 'out',
-    subject: 'Reimbursement receipts — CQST/CF/2026/0014',
-    when: 'Yesterday',
-  },
-  {
-    receipt: 'EML-2026-000471',
-    direction: 'in',
-    subject: 'Reminder — winter school abstract submission',
-    when: '8 Dec',
-  },
-]
 
 export default async function DashboardPage({
   searchParams,
@@ -240,6 +61,83 @@ export default async function DashboardPage({
   searchParams: Promise<{ denied?: string }>
 }) {
   const { denied } = await searchParams
+  const session = await getSession()
+  const supabase = await createClient()
+
+  if (!session) return null
+
+  const now = new Date().toISOString()
+
+  const [balanceRes, mineRes, queueRes, eventsRes, bookingsRes, announcementsRes] =
+    await Promise.all([
+      supabase
+        .from('leave_balances')
+        .select('entitled_days, used_days, pending_days, carry_forward_days, academic_year')
+        .eq('user_id', session.id)
+        .order('academic_year', { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      supabase
+        .from('leave_requests')
+        .select('id, ref, leave_type, starts_on, ends_on, total_days, status')
+        .eq('applicant_id', session.id)
+        .order('created_at', { ascending: false })
+        .limit(5),
+      supabase
+        .from('leave_requests')
+        .select('id, ref, leave_type, starts_on, ends_on, total_days, status, applicant_id')
+        .in('status', ['advisor_review', 'chair_review'])
+        .order('submitted_at', { ascending: true })
+        .limit(5),
+      supabase
+        .from('events')
+        .select('id, slug, title, kind, starts_at, location')
+        .eq('status', 'published')
+        .gte('starts_at', now)
+        .order('starts_at', { ascending: true })
+        .limit(5),
+      supabase
+        .from('hall_bookings')
+        .select('id, ref, title, starts_at, status')
+        .in('status', ['requested', 'confirmed'])
+        .gte('starts_at', now)
+        .order('starts_at', { ascending: true })
+        .limit(4),
+      supabase
+        .from('announcements')
+        .select('id, title, published_at')
+        .eq('status', 'published')
+        .order('published_at', { ascending: false })
+        .limit(3),
+    ])
+
+  const balance = balanceRes.data
+  const entitled = Number(balance?.entitled_days ?? 30)
+  const used = Number(balance?.used_days ?? 0)
+  const pending = Number(balance?.pending_days ?? 0)
+  const carry = Number(balance?.carry_forward_days ?? 0)
+  const available = Math.max(0, entitled + carry - used - pending)
+
+  const mine = mineRes.data ?? []
+  const queue = queueRes.data ?? []
+  const events = eventsRes.data ?? []
+  const bookings = bookingsRes.data ?? []
+  const announcements = announcementsRes.data ?? []
+
+  // Names for the queue, from the directory view (profiles is self/advisor only).
+  const applicantIds = [...new Set(queue.map((r) => r.applicant_id))]
+  const names = new Map<string, string>()
+  if (applicantIds.length > 0) {
+    const { data: people } = await supabase
+      .from('directory')
+      .select('id, full_name')
+      .in('id', applicantIds)
+    for (const person of people ?? []) names.set(person.id, person.full_name)
+  }
+
+  const canDecide = session.roles.some((role) =>
+    ['prof', 'chair', 'office', 'super_admin'].includes(role),
+  )
 
   return (
     <div className="space-y-8">
@@ -255,21 +153,34 @@ export default async function DashboardPage({
 
       <header className="flex flex-col gap-5 border-b border-line pb-7 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="text-stamp text-gold-700">Wednesday, 9 December 2026</p>
+          <p className="text-stamp text-gold-700">
+            {new Date().toLocaleDateString('en-GB', {
+              weekday: 'long',
+              day: 'numeric',
+              month: 'long',
+              year: 'numeric',
+            })}
+          </p>
           <h1 className="mt-3 font-display text-3xl leading-tight text-ink sm:text-[34px]">
-            Good morning.
+            Good morning, {session.fullName.split(' ')[0]}.
           </h1>
           <p className="mt-2 max-w-xl text-sm leading-relaxed text-ink-500">
-            Three approvals are waiting, and the centre has five events this
-            week.
+            {queue.length > 0
+              ? `${queue.length} request${queue.length === 1 ? '' : 's'} waiting in the approval chain.`
+              : 'Nothing is waiting in the approval chain.'}{' '}
+            {events.length > 0
+              ? `${events.length} upcoming event${events.length === 1 ? '' : 's'} at the centre.`
+              : 'No upcoming events.'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <StatusStamp variant="neutral">AY 2026–27</StatusStamp>
+          <StatusStamp variant="neutral">
+            {balance?.academic_year ?? 'AY 2026–27'}
+          </StatusStamp>
           <PushOptIn />
           <Link
-            href="/bookings"
+            href="/bookings/new"
             className={buttonVariants({ variant: 'primary', size: 'sm' })}
           >
             Book the hall
@@ -278,125 +189,130 @@ export default async function DashboardPage({
       </header>
 
       <section aria-label="Key figures" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {KPIS.map((kpi) => (
-          <KpiTile
-            key={kpi.label}
-            label={kpi.label}
-            value={kpi.value}
-            unit={kpi.unit}
-            detail={kpi.detail}
-            icon={kpi.icon}
-          />
-        ))}
+        <KpiTile
+          label="Awaiting action"
+          value={queue.length}
+          unit="items"
+          detail={canDecide ? 'In your approval chain' : 'Across the centre'}
+          icon={ClipboardCheck}
+        />
+        <KpiTile
+          label="Your leave"
+          value={used}
+          unit={`/ ${entitled}`}
+          detail={`${pending} d pending · ${available} d available`}
+          icon={FileText}
+        />
+        <KpiTile
+          label="Upcoming events"
+          value={events.length}
+          detail="Published on the centre calendar"
+          icon={CalendarDays}
+        />
+        <KpiTile
+          label="Hall bookings"
+          value={bookings.length}
+          detail="Requested or confirmed"
+          icon={DoorOpen}
+        />
       </section>
 
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="space-y-6 lg:col-span-8">
-          <Card>
-            <CardHeader className="flex-row items-start justify-between gap-4">
-              <div>
-                <CardTitle>Away this week</CardTitle>
-                <CardDescription className="mt-1">
-                  Your advisees and project staff with an absence on the record.
-                </CardDescription>
-              </div>
-              <StatusStamp variant="neutral">{AWAY.length} people</StatusStamp>
-            </CardHeader>
-
-            <CardContent className="px-0 py-0">
-              {AWAY.map((row, index) => (
-                <div
-                  key={row.name}
-                  className={cn(
-                    'flex items-center gap-3 px-5 py-3',
-                    index > 0 && 'border-t border-line',
-                  )}
-                >
-                  <Avatar name={row.name} size="sm" />
-
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13px] font-medium text-ink">
-                      {row.name}
-                    </p>
-                    <p className="mt-0.5 truncate text-[11px] text-ink-400">
-                      {row.designation} · {row.kind}
-                    </p>
-                  </div>
-
-                  <div className="hidden shrink-0 text-right sm:block">
-                    <p className="tnum text-[12px] text-ink-700">{row.dates}</p>
-                    <p className="mt-0.5 text-[11px] text-ink-400">
-                      {pluralise(row.days, 'day')}
-                    </p>
-                  </div>
-
-                  <StatusStamp variant={row.status} className="shrink-0">
-                    {row.statusLabel}
-                  </StatusStamp>
-                </div>
-              ))}
-            </CardContent>
-
-            <CardFooter className="justify-between">
-              <p className="text-[12px] text-ink-400">
-                Overlapping absences are blocked at submission.
-              </p>
-              <Link
-                href="/leave"
-                className="inline-flex items-center gap-1 rounded-xs text-[12px] font-medium text-ink-500 transition-colors duration-150 hover:text-ink"
-              >
-                Centre view
-                <ArrowRight
-                  aria-hidden="true"
-                  strokeWidth={1.75}
-                  className="size-3.5"
-                />
-              </Link>
-            </CardFooter>
-          </Card>
-
-          <section aria-labelledby="awaiting-action">
+          <section aria-labelledby="queue">
             <div className="flex items-end justify-between gap-4">
               <div>
-                <h2
-                  id="awaiting-action"
-                  className="font-display text-xl leading-tight text-ink"
-                >
-                  Awaiting your action
+                <h2 id="queue" className="font-display text-xl leading-tight text-ink">
+                  {canDecide ? 'In the approval chain' : 'Requests in review'}
                 </h2>
-                <p className="mt-1 text-[13px] text-ink-500">
-                  Decisions only you can record.
+                <p className="mt-1 text-[12px] text-ink-500">
+                  {canDecide
+                    ? 'Requests you can act on, plus those with someone else.'
+                    : 'Your own requests that are still moving.'}
                 </p>
               </div>
-              <Link
-                href="/approvals"
-                className="inline-flex items-center gap-1 rounded-xs text-[12px] font-medium text-ink-500 transition-colors duration-150 hover:text-ink"
-              >
-                All approvals
-                <ArrowRight
-                  aria-hidden="true"
-                  strokeWidth={1.75}
-                  className="size-3.5"
-                />
-              </Link>
+              {canDecide ? (
+                <Link
+                  href="/approvals"
+                  className="inline-flex items-center gap-1 rounded-xs text-[12px] font-medium text-ink-500 hover:text-ink"
+                >
+                  Open approvals
+                  <ArrowRight aria-hidden="true" className="size-3.5" />
+                </Link>
+              ) : (
+                <Link
+                  href="/leave"
+                  className="inline-flex items-center gap-1 rounded-xs text-[12px] font-medium text-ink-500 hover:text-ink"
+                >
+                  Open leave
+                  <ArrowRight aria-hidden="true" className="size-3.5" />
+                </Link>
+              )}
             </div>
 
             <div className="mt-4 space-y-3">
-              {APPROVALS.map((approval) => (
-                <ApprovalCard
-                  key={approval.reference}
-                  reference={approval.reference}
-                  title={approval.title}
-                  requester={approval.requester}
-                  designation={approval.designation}
-                  dates={approval.dates}
-                  days={approval.days}
-                  submitted={approval.submitted}
-                  status={approval.status}
-                  statusLabel={approval.statusLabel}
-                  href={approval.href}
+              {queue.length === 0 ? (
+                <EmptyState
+                  title="Nothing in the chain"
+                  description="New requests will appear here as they are submitted."
                 />
-              ))}
+              ) : (
+                queue.map((row) => (
+                  <article
+                    key={row.id}
+                    className="hairline flex flex-wrap items-center justify-between gap-3 rounded-sm bg-surface p-4"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-mono text-[10px] text-ink-400">{row.ref ?? row.id.slice(0, 8)}</p>
+                      <p className="mt-1 text-[13px] font-medium text-ink">
+                        {names.get(row.applicant_id) ?? 'Applicant'} · {row.leave_type}
+                      </p>
+                      <p className="tnum mt-0.5 text-[12px] text-ink-500">
+                        {day(row.starts_on)} – {day(row.ends_on)} · {Number(row.total_days)} d
+                      </p>
+                    </div>
+                    <StatusStamp variant={STAMP[row.status] ?? 'pending'}>
+                      {STATUS_LABEL[row.status] ?? row.status}
+                    </StatusStamp>
+                  </article>
+                ))
+              )}
+            </div>
+          </section>
+
+          <section aria-labelledby="mine">
+            <h2 id="mine" className="font-display text-xl leading-tight text-ink">
+              Your recent requests
+            </h2>
+            <div className="mt-4 space-y-2">
+              {mine.length === 0 ? (
+                <EmptyState
+                  title="No requests yet"
+                  description="Your leave requests will appear here."
+                  action={
+                    <Link href="/leave/new" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+                      New request
+                    </Link>
+                  }
+                />
+              ) : (
+                mine.map((row) => (
+                  <div
+                    key={row.id}
+                    className="flex items-center justify-between gap-3 border-b border-line py-2.5 last:border-0"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-[12px] text-ink">
+                        {row.leave_type} · {day(row.starts_on)} – {day(row.ends_on)}
+                      </p>
+                      <p className="font-mono text-[10px] text-ink-400">{row.ref}</p>
+                    </div>
+                    <StatusStamp variant={STAMP[row.status] ?? 'pending'}>
+                      {STATUS_LABEL[row.status] ?? row.status}
+                    </StatusStamp>
+                  </div>
+                ))
+              )}
             </div>
           </section>
         </div>
@@ -404,110 +320,65 @@ export default async function DashboardPage({
         <div className="space-y-6 lg:col-span-4">
           <Card>
             <CardHeader className="flex-row items-center justify-between gap-3">
-              <CardTitle className="text-base">This week at CQST</CardTitle>
-              <Badge>{EVENTS.length}</Badge>
+              <CardTitle className="text-base">Next at CQST</CardTitle>
+              <Badge>{events.length}</Badge>
             </CardHeader>
-
             <CardContent className="divide-y divide-line px-5 py-2">
-              {EVENTS.map((event) => (
-                <EventRow
-                  key={event.title}
-                  day={event.day}
-                  month={event.month}
-                  title={event.title}
-                  kind={event.kind}
-                  time={event.time}
-                  venue={event.venue}
-                />
-              ))}
+              {events.length === 0 ? (
+                <p className="py-6 text-center text-[12px] text-ink-400">
+                  No published events yet.
+                </p>
+              ) : (
+                events.map((event) => (
+                  <EventRow
+                    key={event.id}
+                    day={day(event.starts_at).split(' ')[0] ?? ''}
+                    month={day(event.starts_at).split(' ')[1] ?? ''}
+                    title={event.title}
+                    kind={event.kind}
+                    time={time(event.starts_at)}
+                    venue={event.location ?? 'CQST'}
+                  />
+                ))
+              )}
             </CardContent>
-
-            <CardFooter>
-              <Link
-                href="/calendar"
-                className="inline-flex items-center gap-1 rounded-xs text-[12px] font-medium text-ink-500 transition-colors duration-150 hover:text-ink"
-              >
-                Open calendar
-                <ArrowRight
-                  aria-hidden="true"
-                  strokeWidth={1.75}
-                  className="size-3.5"
-                />
-              </Link>
-            </CardFooter>
           </Card>
 
           <Card>
             <CardHeader className="flex-row items-center justify-between gap-3">
-              <CardTitle className="text-base">Recent correspondence</CardTitle>
-              <Inbox
-                aria-hidden="true"
-                strokeWidth={1.5}
-                className="size-4 text-ink-300"
-              />
-            </CardHeader>
-
-            <CardContent className="px-0 py-0">
-              {CORRESPONDENCE.map((item, index) => (
-                <div
-                  key={item.receipt}
-                  className={cn(
-                    'flex gap-3 px-5 py-3',
-                    index > 0 && 'border-t border-line',
-                  )}
-                >
-                  <span
-                    aria-hidden="true"
-                    className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-xs border border-line bg-paper text-ink-400"
-                  >
-                    {item.direction === 'in' ? (
-                      <ArrowDownLeft
-                        strokeWidth={1.75}
-                        className="size-3.5"
-                      />
-                    ) : (
-                      <ArrowUpRight
-                        strokeWidth={1.75}
-                        className="size-3.5"
-                      />
-                    )}
-                  </span>
-
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="font-mono text-[10px] tracking-wide text-ink-400">
-                        {item.receipt}
-                      </p>
-                      <p className="shrink-0 text-[11px] text-ink-400">
-                        {item.when}
-                      </p>
-                    </div>
-                    <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-ink-700">
-                      {item.subject}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </CardContent>
-
-            <CardFooter>
+              <CardTitle className="text-base">Announcements</CardTitle>
               <Link
                 href="/announcements"
-                className="inline-flex items-center gap-1 rounded-xs text-[12px] font-medium text-ink-500 transition-colors duration-150 hover:text-ink"
+                className="text-[11px] text-ink-400 hover:text-ink"
               >
-                Open correspondence
-                <ArrowRight
-                  aria-hidden="true"
-                  strokeWidth={1.75}
-                  className="size-3.5"
-                />
+                All
               </Link>
-            </CardFooter>
+            </CardHeader>
+            <CardContent className="px-0 py-0">
+              {announcements.length === 0 ? (
+                <p className="px-5 py-6 text-center text-[12px] text-ink-400">
+                  Nothing published yet.
+                </p>
+              ) : (
+                announcements.map((item, index) => (
+                  <Link
+                    key={item.id}
+                    href={`/announcements/${item.id}`}
+                    className={`block px-5 py-3 hover:bg-paper ${index > 0 ? 'border-t border-line' : ''}`}
+                  >
+                    <p className="line-clamp-2 text-[12px] text-ink-700">{item.title}</p>
+                    <p className="mt-1 text-[10px] text-ink-400">
+                      {item.published_at ? day(item.published_at) : ''}
+                    </p>
+                  </Link>
+                ))
+              )}
+            </CardContent>
           </Card>
         </div>
       </div>
 
-      <CircuitRule label="CQST · IIT Mandi · AY 2026–27" />
+      <CircuitRule label="CQST · IIT Mandi" />
     </div>
   )
 }

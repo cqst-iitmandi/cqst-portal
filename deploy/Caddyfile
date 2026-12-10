@@ -1,0 +1,35 @@
+# CQST Portal — on-premise edge.
+# Serves the app and the Supabase API from one origin so the browser never
+# talks cross-origin and no extra ports are exposed.
+
+:80 {
+	encode zstd gzip
+
+	# Next.js auth callback must reach the app, not GoTrue.
+	handle /auth/callback* {
+		reverse_proxy 127.0.0.1:3000
+	}
+
+	# Supabase API surface, proxied to the local stack.
+	handle /auth/* {
+		reverse_proxy 127.0.0.1:54321
+	}
+	handle /rest/* {
+		reverse_proxy 127.0.0.1:54321
+	}
+	handle /storage/* {
+		reverse_proxy 127.0.0.1:54321
+	}
+
+	# Everything else is the application.
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+}

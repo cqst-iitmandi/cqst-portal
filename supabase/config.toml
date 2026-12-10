@@ -1,5 +1,5 @@
 # =============================================================================
-#  CQST Portal — local Supabase configuration
+#  CQST Portal Ã¢â‚¬â€ local Supabase configuration
 #  `npx supabase start`  ->  API :54321   DB :54322   Studio :54323   Mail :54324
 #
 #  Invitation-only: public signup is disabled here *and* in the hosted project.
@@ -28,12 +28,12 @@ sql_paths = ["./seed.sql"]
 enabled = false
 
 [studio]
-enabled = true
+enabled = false
 port = 54323
 api_url = "http://127.0.0.1"
 
 [local_smtp]
-enabled = true
+enabled = false
 port = 54324
 
 [storage]
@@ -41,7 +41,7 @@ enabled = true
 file_size_limit = "10MiB"
 
 # Private evidence and personal documents. Reached only through short-lived
-# signed URLs after an RLS-backed check (PLAN §5.5).
+# signed URLs after an RLS-backed check (PLAN Ã‚Â§5.5).
 [storage.buckets.documents]
 public = false
 file_size_limit = "10MiB"
@@ -97,3 +97,9 @@ max_enrolled_factors = 10
 [auth.mfa.totp]
 enroll_enabled = true
 verify_enabled = true
+
+[analytics]
+enabled = false
+
+[edge_runtime]
+enabled = false

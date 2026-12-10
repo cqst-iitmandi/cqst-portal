@@ -1,0 +1,55 @@
+# CQST Portal — application + edge.
+#
+# Both services use the host network:
+#   - the app reaches the Supabase stack on 127.0.0.1:54321
+#   - Caddy binds :80 and proxies /auth, /rest, /storage to Supabase
+#
+# Nothing else is published, so the database and storage are never exposed.
+
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
+        NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY}
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL}
+        NEXT_PUBLIC_VAPID_PUBLIC_KEY: ${NEXT_PUBLIC_VAPID_PUBLIC_KEY}
+    image: cqst-portal:latest
+    container_name: cqst-portal
+    restart: unless-stopped
+    network_mode: host
+    env_file:
+      - .env
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+
+  edge:
+    image: caddy:2-alpine
+    container_name: cqst-edge
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '2'
+
+volumes:
+  caddy_data:
+  caddy_config:

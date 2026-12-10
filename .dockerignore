@@ -1,0 +1,17 @@
+node_modules
+.next
+.git
+.vercel
+_assets
+docs
+tests
+scripts
+supabase
+deploy
+.env
+.env.*
+!.env.example
+*.md
+playwright-report
+test-results
+coverage

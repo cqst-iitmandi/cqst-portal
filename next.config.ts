@@ -21,6 +21,8 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   compress: true,
+  // Self-hosted on the CQST server: emit a minimal server bundle.
+  output: 'standalone',
   experimental: {
     optimizePackageImports: ['lucide-react', 'date-fns', 'motion'],
   },
