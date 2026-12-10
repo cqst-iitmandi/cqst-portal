@@ -106,7 +106,7 @@ interface Preview extends Context {
 const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
 
 function defaultLeaveTypeForRoles(roles: readonly RoleKey[]): LeaveTypeKey {
-  const eligible = roles.length > 0 ? leaveTypesForRoles(roles) : Object.values(LEAVE_TYPE_CONFIG)
+  const eligible = roles.length > 0 ? leaveTypesForRoles(roles).filter((entry) => entry.key !== 'half_day') : Object.values(LEAVE_TYPE_CONFIG).filter((entry) => entry.key !== 'half_day')
   if (eligible.some((t) => t.key === 'personal')) return 'personal'
   if (eligible.some((t) => t.key === 'casual')) return 'casual'
   return eligible[0]?.key ?? 'personal'
@@ -188,9 +188,9 @@ export function RequestForm({
     activePreview?.hasActivePrimaryAdvisor ?? initialHasPrimaryAdvisor
 
   const availableTypes = useMemo(() => {
-    if (applicantRoles.length === 0) return Object.values(LEAVE_TYPE_CONFIG)
-    const filtered = leaveTypesForRoles(applicantRoles)
-    return filtered.length > 0 ? filtered : Object.values(LEAVE_TYPE_CONFIG)
+    if (applicantRoles.length === 0) return Object.values(LEAVE_TYPE_CONFIG).filter((entry) => entry.key !== 'half_day')
+    const filtered = leaveTypesForRoles(applicantRoles).filter((entry) => entry.key !== 'half_day')
+    return filtered.length > 0 ? filtered : Object.values(LEAVE_TYPE_CONFIG).filter((entry) => entry.key !== 'half_day')
   }, [applicantRoles])
 
   const config = LEAVE_TYPE_CONFIG[values.leaveType]

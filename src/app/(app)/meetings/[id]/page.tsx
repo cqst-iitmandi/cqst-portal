@@ -84,6 +84,13 @@ export default async function MeetingDetailPage({
   const organiser = personById.get(meeting.called_by)
   const myInvite = invitees.find((invitee) => invitee.user_id === session.id) ?? null
 
+  const responseCounts = {
+    accepted: invitees.filter((invitee) => invitee.response === 'accepted').length,
+    tentative: invitees.filter((invitee) => invitee.response === 'tentative').length,
+    declined: invitees.filter((invitee) => invitee.response === 'declined').length,
+    pending: invitees.filter((invitee) => invitee.response === 'pending').length,
+  }
+
   const joinHref = httpHref(meeting.join_url)
   const canRsvp = meeting.status === 'scheduled' && myInvite !== null
   const canCancel =
@@ -242,6 +249,15 @@ export default async function MeetingDetailPage({
             {invitees.length} {invitees.length === 1 ? 'person' : 'people'}
           </p>
         </div>
+
+        {invitees.length > 0 ? (
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-500">
+            <span className="tnum">{responseCounts.accepted} accepted</span>
+            <span className="tnum">{responseCounts.tentative} tentative</span>
+            <span className="tnum">{responseCounts.declined} declined</span>
+            <span className="tnum">{responseCounts.pending} awaiting a reply</span>
+          </div>
+        ) : null}
 
         <div className="mt-3 overflow-hidden rounded-sm border border-line bg-surface">
           {invitees.length === 0 ? (

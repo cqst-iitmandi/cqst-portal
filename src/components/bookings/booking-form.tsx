@@ -31,16 +31,38 @@ export interface BookingFormProps {
   rooms: ReadonlyArray<BookingRoomOption>
   /** Live windows for every room, so the clash check runs before the write. */
   existing: ReadonlyArray<BookingWindow>
+  /** Prefills a slot clicked on the room × day grid. */
+  initial?: {
+    roomId?: string
+    startsAt?: string
+    endsAt?: string
+  }
+  /** Staff roles skip the approval queue. */
+  autoConfirm?: boolean
 }
 
-export function BookingForm({ rooms, existing }: BookingFormProps) {
+export function BookingForm({
+  rooms,
+  existing,
+  initial,
+  autoConfirm = false,
+}: BookingFormProps) {
   const router = useRouter()
 
-  const [roomId, setRoomId] = useState(rooms[0]?.id ?? '')
+  const initialRoom =
+    initial?.roomId && rooms.some((room) => room.id === initial.roomId)
+      ? initial.roomId
+      : (rooms[0]?.id ?? '')
+
+  const [roomId, setRoomId] = useState(initialRoom)
   const [title, setTitle] = useState('')
   const [purpose, setPurpose] = useState('')
-  const [start, setStart] = useState('')
-  const [end, setEnd] = useState('')
+  const [start, setStart] = useState(
+    initial?.startsAt ? toDateTimeLocalValue(initial.startsAt) : '',
+  )
+  const [end, setEnd] = useState(
+    initial?.endsAt ? toDateTimeLocalValue(initial.endsAt) : '',
+  )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -253,10 +275,12 @@ export function BookingForm({ rooms, existing }: BookingFormProps) {
 
       <div className="flex flex-wrap items-center gap-3 border-t border-line pt-5">
         <Button type="submit" variant="primary" size="lg" loading={busy}>
-          Request the room
+          {autoConfirm ? 'Confirm booking' : 'Request the room'}
         </Button>
-        <p className="text-[12px] text-ink-400">
-          The office confirms the slot. A request already holds the room.
+        <p className="max-w-sm text-[12px] leading-relaxed text-ink-400">
+          {autoConfirm
+            ? 'Your role books the hall directly. The room is held as soon as you submit.'
+            : 'The office or your guide approves the request. A pending request already holds the room.'}
         </p>
       </div>
     </form>

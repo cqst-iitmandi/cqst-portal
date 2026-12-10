@@ -1,4 +1,10 @@
-import { ActionButton, DataTable, EmailShell, emailStyles } from './components'
+import {
+  ActionButton,
+  DataTable,
+  EmailShell,
+  PORTAL_URL,
+  emailStyles,
+} from './components'
 
 export interface InvitationEmailProps {
   inviteeName?: string
@@ -65,7 +71,7 @@ export const preview: InvitationEmailProps = {
   inviteeName: 'Ananya Sharma',
   inviterName: 'Prof. Meera Iyer, Chairperson',
   roleLabel: 'PhD Scholar',
-  acceptUrl: 'https://portal.example.edu/invite/preview-token',
+  acceptUrl: `${PORTAL_URL}/invite/preview-token`,
   expiresAt: '12 Dec 2026, 18:00 IST',
-  portalUrl: 'https://portal.example.edu/login',
+  portalUrl: `${PORTAL_URL}/login`,
 }

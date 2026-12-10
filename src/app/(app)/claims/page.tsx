@@ -1,16 +1,20 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { Plus, ReceiptIndianRupee } from 'lucide-react'
+import { Download, Plus, ReceiptIndianRupee } from 'lucide-react'
 
 import { buttonVariants } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
-import { canRaiseFor as canRaiseForRole, canSubmitClaims } from '@/lib/access'
+import {
+  canDecideClaims,
+  canRaiseFor as canRaiseForRole,
+  canSubmitClaims,
+} from '@/lib/access'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
 import type { ClaimStatus } from '@/types/database'
 
-export const metadata: Metadata = { title: 'Bills' }
+export const metadata: Metadata = { title: 'Claims' }
 
 const LABELS: Record<ClaimStatus, string> = {
   draft: 'Draft',
@@ -20,6 +24,19 @@ const LABELS: Record<ClaimStatus, string> = {
   rejected: 'Rejected',
   cancelled: 'Cancelled',
 }
+
+const KIND_LABEL = {
+  bill: 'Bill',
+  contingency: 'Contingency',
+} as const
+
+type KindFilter = 'all' | 'bill' | 'contingency'
+
+const KIND_FILTERS: ReadonlyArray<{ value: KindFilter; label: string }> = [
+  { value: 'all', label: 'All' },
+  { value: 'bill', label: 'Bills' },
+  { value: 'contingency', label: 'Contingency' },
+]
 
 function stamp(status: ClaimStatus): StampVariant {
   if (status === 'approved') return 'approved'
@@ -44,17 +61,36 @@ function day(iso: string) {
     : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
 }
 
-export default async function ClaimsPage() {
+export default async function ClaimsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ kind?: string }>
+}) {
   const session = await requirePageAccess('/claims')
+  const { kind: kindParam } = await searchParams
+  const kindFilter: KindFilter =
+    kindParam === 'bill' || kindParam === 'contingency' ? kindParam : 'all'
+
   const supabase = await createClient()
 
   const canSubmit = canSubmitClaims(session.roles)
   const canProxy = canRaiseForRole(session.roles)
   const canOpenForm = session.status === 'active' && (canSubmit || canProxy)
+  const canExport = canDecideClaims(session.roles)
 
-  const { data: claims } = await supabase
+  const now = new Date()
+  const quarter = Math.floor(now.getUTCMonth() / 3) + 1
+  const year = now.getUTCFullYear()
+
+  let query = supabase
     .from('claims')
-    .select('id, ref, title, incurred_on, total_amount, status, created_at')
+    .select('id, ref, kind, scheme, title, incurred_on, total_amount, status, created_at')
+
+  if (kindFilter !== 'all') {
+    query = query.eq('kind', kindFilter)
+  }
+
+  const { data: claims } = await query
     .order('created_at', { ascending: false })
     .limit(100)
 
@@ -67,28 +103,40 @@ export default async function ClaimsPage() {
       <header className="flex flex-col gap-4 border-b border-line pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-stamp text-gold-700">Receipts</p>
-          <h1 className="mt-2 font-display text-3xl leading-tight text-ink">Bills</h1>
+          <h1 className="mt-2 font-display text-3xl leading-tight text-ink">Claims</h1>
           <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-ink-500">
-            Submit bills with a receipt for each. The office reviews and approves
-            the claim.
+            Submit a bill or a contingency claim with a receipt for each line item.
+            The office reviews and approves the claim.
           </p>
         </div>
 
-        {canOpenForm ? (
-          <Link
-            href="/claims/new"
-            className={buttonVariants({ variant: 'primary', size: 'md' })}
-          >
-            <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
-            {canSubmit ? 'Submit bills' : 'Raise bill on behalf'}
-          </Link>
-        ) : (
-          <p className="max-w-[14rem] text-right text-[11px] leading-relaxed text-ink-400">
-            {session.status !== 'active'
-              ? 'Read-only mode: claims cannot be submitted while your account is inactive.'
-              : 'Bills are submitted by scholars, project staff and faculty.'}
-          </p>
-        )}
+        <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+          {canExport ? (
+            <a
+              href={`/api/export/leave?quarter=${quarter}&year=${year}`}
+              className={buttonVariants({ variant: 'outline', size: 'md' })}
+            >
+              <Download aria-hidden="true" strokeWidth={1.75} className="size-4" />
+              Export leave Q{quarter} {year}
+            </a>
+          ) : null}
+
+          {canOpenForm ? (
+            <Link
+              href="/claims/new"
+              className={buttonVariants({ variant: 'primary', size: 'md' })}
+            >
+              <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
+              {canSubmit ? 'Submit claim' : 'Raise bill on behalf'}
+            </Link>
+          ) : (
+            <p className="max-w-[14rem] text-[11px] leading-relaxed text-ink-400 sm:text-right">
+              {session.status !== 'active'
+                ? 'Read-only mode: claims cannot be submitted while your account is inactive.'
+                : 'Claims are submitted by scholars, project staff and faculty.'}
+            </p>
+          )}
+        </div>
       </header>
 
       <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -106,15 +154,32 @@ export default async function ClaimsPage() {
         </div>
       </dl>
 
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="mr-1 text-stamp text-ink-400">Kind</span>
+        {KIND_FILTERS.map((filter) => (
+          <Link
+            key={filter.value}
+            href={filter.value === 'all' ? '/claims' : `/claims?kind=${filter.value}`}
+            aria-current={kindFilter === filter.value ? 'page' : undefined}
+            className={buttonVariants({
+              variant: kindFilter === filter.value ? 'primary' : 'ghost',
+              size: 'sm',
+            })}
+          >
+            {filter.label}
+          </Link>
+        ))}
+      </div>
+
       {rows.length === 0 ? (
         <EmptyState
           icon={<ReceiptIndianRupee aria-hidden="true" className="size-4" />}
-          title="No bills yet"
-          description="Submit your first claim with a receipt for each bill."
+          title="No claims yet"
+          description="Submit your first bill or contingency claim with a receipt for each line item."
           action={
             canOpenForm ? (
               <Link href="/claims/new" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
-                {canSubmit ? 'Submit bills' : 'Raise bill on behalf'}
+                {canSubmit ? 'Submit claim' : 'Raise claim on behalf'}
               </Link>
             ) : undefined
           }
@@ -124,15 +189,17 @@ export default async function ClaimsPage() {
           <table className="w-full border-collapse text-left">
             <thead>
               <tr className="border-b border-line bg-paper">
-                {['Reference', 'Title', 'Incurred', 'Amount', 'Status'].map((heading) => (
-                  <th
-                    key={heading}
-                    scope="col"
-                    className="px-4 py-2.5 text-stamp font-normal text-ink-400"
-                  >
-                    {heading}
-                  </th>
-                ))}
+                {['Reference', 'Kind', 'Title', 'Incurred', 'Amount', 'Status'].map(
+                  (heading) => (
+                    <th
+                      key={heading}
+                      scope="col"
+                      className="px-4 py-2.5 text-stamp font-normal text-ink-400"
+                    >
+                      {heading}
+                    </th>
+                  ),
+                )}
               </tr>
             </thead>
             <tbody>
@@ -145,6 +212,14 @@ export default async function ClaimsPage() {
                     >
                       {row.ref ?? row.id.slice(0, 8)}
                     </Link>
+                  </td>
+                  <td className="px-4 py-3">
+                    <p className="text-[12px] text-ink">{KIND_LABEL[row.kind]}</p>
+                    {row.kind === 'contingency' && row.scheme ? (
+                      <p className="mt-0.5 max-w-[12rem] truncate text-[11px] text-ink-400">
+                        {row.scheme}
+                      </p>
+                    ) : null}
                   </td>
                   <td className="max-w-[22rem] truncate px-4 py-3 text-[13px] text-ink">
                     {row.title}

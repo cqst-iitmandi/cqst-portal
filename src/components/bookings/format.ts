@@ -92,24 +92,116 @@ export function bookingDurationMinutes(startsAt: string, endsAt: string): number
 }
 
 /**
- * ISO instant -> the value a `datetime-local` control expects.
+ * ISO instant -> the value a `datetime-local` control expects, in IST.
  *
- * The control reads and writes in the browser's own zone; `toISOString()`
- * converts back to an instant on the way out.
+ * The control has no time-zone of its own, so the value is deliberately the
+ * centre's wall clock rather than the browser's. A guest joining from another
+ * zone still sees and enters the time printed on the notice.
  */
 export function toDateTimeLocalValue(iso: string): string {
   const date = parse(iso)
   if (!date) return ''
-  const pad = (value: number) => String(value).padStart(2, '0')
-  return [
-    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,
-    `${pad(date.getHours())}:${pad(date.getMinutes())}`,
-  ].join('T')
+  const parts = IST_DATE_TIME.formatToParts(date)
+  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? ''
+  return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}`
 }
 
-/** `datetime-local` value -> ISO instant, or null when incomplete. */
+const LOCAL_INPUT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/
+
+/** `datetime-local` value (read as IST) -> ISO instant, or null when incomplete. */
 export function isoFromLocalInput(value: string): string | null {
   if (!value) return null
-  const ms = Date.parse(value)
+
+  const normalised = value.length === 16 ? `${value}:00` : value
+  const ms = LOCAL_INPUT.test(value)
+    ? Date.parse(`${value}:00+05:30`)
+    : Date.parse(normalised)
   return Number.isNaN(ms) ? null : new Date(ms).toISOString()
 }
+
+// -----------------------------------------------------------------------------
+//  IST day arithmetic for the room × day grid
+// -----------------------------------------------------------------------------
+
+const IST_OFFSET_MS = 330 * 60_000
+const DAY_MS = 86_400_000
+
+const IST_DATE_KEY = new Intl.DateTimeFormat('en-CA', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  timeZone: 'Asia/Kolkata',
+})
+
+const IST_DATE_TIME = new Intl.DateTimeFormat('en-CA', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'Asia/Kolkata',
+})
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+function keyFromMs(ms: number): string {
+  const shifted = new Date(ms + IST_OFFSET_MS)
+  return `${shifted.getUTCFullYear()}-${pad2(shifted.getUTCMonth() + 1)}-${pad2(shifted.getUTCDate())}`
+}
+
+/** `2026-12-18` for an instant, in IST. */
+export function istDateKey(iso: string): string {
+  const date = parse(iso)
+  return date ? IST_DATE_KEY.format(date) : iso
+}
+
+/** Milliseconds at IST midnight for a `YYYY-MM-DD` key. */
+export function istDateKeyMs(key: string): number {
+  return Date.parse(`${key}T00:00:00+05:30`)
+}
+
+/** `Thursday, 18 December` for a date key. */
+export function bookingDayFromKey(key: string): string {
+  return bookingDay(`${key}T00:00:00+05:30`)
+}
+
+/** `Thu, 18 Dec` for a date key. */
+export function bookingDayShortFromKey(key: string): string {
+  return bookingDayShort(`${key}T00:00:00+05:30`)
+}
+
+export function addIstDays(key: string, days: number): string {
+  return keyFromMs(istDateKeyMs(key) + days * DAY_MS)
+}
+
+export function todayIstKey(): string {
+  return keyFromMs(Date.now())
+}
+
+const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+
+export function normaliseIstDateKey(value: string | undefined): string | null {
+  if (!value || !DATE_KEY_PATTERN.test(value)) return null
+  const ms = istDateKeyMs(value)
+  if (Number.isNaN(ms)) return null
+  return keyFromMs(ms) === value ? value : null
+}
+
+/** Minutes after IST midnight, 0–1439. */
+export function istMinutesOfDay(iso: string): number {
+  const date = parse(iso)
+  if (!date) return 0
+  const parts = IST_DATE_TIME.formatToParts(date)
+  const hour = Number(parts.find((part) => part.type === 'hour')?.value ?? 0)
+  const minute = Number(parts.find((part) => part.type === 'minute')?.value ?? 0)
+  return hour * 60 + minute
+}
+
+/** The ISO instant for `minutes` after IST midnight on `key`. */
+export function istInstant(key: string, minutes: number): string {
+  return new Date(istDateKeyMs(key) + minutes * 60_000).toISOString()
+}
+

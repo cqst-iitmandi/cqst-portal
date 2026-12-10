@@ -15,7 +15,8 @@ import { requirePageAccess } from '@/server/auth/guard'
 
 export const metadata: Metadata = { title: 'Booking' }
 
-const DECIDERS = ['office', 'super_admin'] as const
+const DECIDERS = ['office', 'chair', 'super_admin'] as const
+const ADVISORY = ['prof', 'chair', 'super_admin'] as const
 
 export default async function BookingDetailPage({
   params,
@@ -59,11 +60,29 @@ export default async function BookingDetailPage({
 
   const isActive = session.status === 'active'
   const isDecider = hasAnyRole(session.roles, DECIDERS)
-  const canDecide = isActive && booking.status === 'requested' && isDecider
+
+  // A scholar's guide is a second approver; Postgres expresses the same rule in
+  // `hall_bookings_update_advisor` (0018).
+  let advisesRequester = false
+  if (!isDecider && isActive && hasAnyRole(session.roles, ADVISORY)) {
+    const { data: assignment } = await supabase
+      .from('advisor_assignments')
+      .select('id')
+      .eq('student_id', booking.requested_by)
+      .eq('advisor_id', session.id)
+      .eq('status', 'accepted')
+      .is('effective_to', null)
+      .maybeSingle()
+    advisesRequester = assignment !== null
+  }
+
+  const canDecide =
+    isActive && booking.status === 'requested' && (isDecider || advisesRequester)
   const canCancel =
     isActive &&
     ((booking.status === 'requested' && booking.requested_by === session.id) ||
       (isDecider && (booking.status === 'requested' || booking.status === 'confirmed')))
+  const autoConfirmed = booking.decided_by === booking.requested_by
 
   return (
     <div className="space-y-7">
@@ -167,7 +186,9 @@ export default async function BookingDetailPage({
               </p>
             ) : null}
             <p className="text-[11px] text-ink-400">
-              {decider?.full_name ?? 'The office'}
+              {autoConfirmed
+                ? `${decider?.full_name ?? 'The requester'} · booked directly`
+                : (decider?.full_name ?? 'The office')}
               {booking.decided_at ? ` · ${bookingStamp(booking.decided_at)}` : null}
             </p>
           </CardContent>
@@ -199,8 +220,9 @@ export default async function BookingDetailPage({
 
       {!canDecide && !canCancel && booking.status === 'requested' ? (
         <p className="border-l-2 border-gold bg-gold-50/50 px-4 py-3 text-[12px] leading-relaxed text-ink-600">
-          This request is with the office. A pending request already holds the room, so no
-          one else can take the slot.
+          This request is with the office and, for a scholar, their guide. Whichever
+          confirms first holds the room; the other approval becomes moot. A pending
+          request already blocks the slot.
         </p>
       ) : null}
     </div>

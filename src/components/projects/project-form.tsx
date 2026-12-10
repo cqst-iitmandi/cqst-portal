@@ -18,12 +18,19 @@ export interface PiOption {
 export interface ProjectFormProps {
   /** True for the office and the super admin, who may nominate another PI. */
   canChoosePi: boolean
+  /** False when the creator cannot lead a project themselves (office, super admin). */
+  creatorIsFaculty: boolean
   creatorName: string
-  /** Active members other than the creator. Empty when the PI is fixed. */
+  /** Active professors other than the creator. Empty when the PI is fixed. */
   piOptions: readonly PiOption[]
 }
 
-export function ProjectForm({ canChoosePi, creatorName, piOptions }: ProjectFormProps) {
+export function ProjectForm({
+  canChoosePi,
+  creatorIsFaculty,
+  creatorName,
+  piOptions,
+}: ProjectFormProps) {
   const router = useRouter()
 
   const [code, setCode] = useState('')
@@ -43,6 +50,11 @@ export function ProjectForm({ canChoosePi, creatorName, piOptions }: ProjectForm
 
     if (endsOn && startsOn && endsOn < startsOn) {
       setError('The end date must be on or after the start date.')
+      return
+    }
+
+    if (canChoosePi && !creatorIsFaculty && !piId) {
+      setError('Choose the professor who leads this project.')
       return
     }
 
@@ -169,7 +181,11 @@ export function ProjectForm({ canChoosePi, creatorName, piOptions }: ProjectForm
             value={piId}
             onChange={(event) => setPiId(event.target.value)}
           >
-            <option value="">Myself — {creatorName}</option>
+            {creatorIsFaculty ? (
+              <option value="">Myself — {creatorName}</option>
+            ) : (
+              <option value="">Choose a professor</option>
+            )}
             {piOptions.map((person) => (
               <option key={person.id} value={person.id}>
                 {person.full_name} — {person.email}

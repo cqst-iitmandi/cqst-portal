@@ -31,7 +31,7 @@ const plexMono = IBM_Plex_Mono({
 })
 
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000'),
+  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL ?? 'http://172.18.72.31:3000'),
   title: {
     default: 'CQST Portal',
     template: '%s · CQST Portal',

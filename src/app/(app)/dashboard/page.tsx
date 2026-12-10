@@ -41,6 +41,13 @@ const STATUS_LABEL: Record<string, string> = {
   cancelled: 'Cancelled',
 }
 
+function greeting() {
+  const hour = new Date().getHours()
+  if (hour < 12) return 'Good morning'
+  if (hour < 17) return 'Good afternoon'
+  return 'Good evening'
+}
+
 function day(iso: string) {
   const d = new Date(iso)
   return Number.isNaN(d.getTime())
@@ -173,7 +180,7 @@ export default async function DashboardPage({
             })}
           </p>
           <h1 className="mt-3 font-display text-3xl leading-tight text-ink sm:text-[34px]">
-            Good morning, {session.fullName.split(' ')[0]}.
+            {greeting()}, {session.fullName.split(' ')[0]}.
           </h1>
           <p className="mt-2 max-w-xl text-sm leading-relaxed text-ink-500">
             {queue.length > 0

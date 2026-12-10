@@ -65,6 +65,12 @@ export const ROLES = {
     rank: 20,
     description: 'M.Tech by research; scholar-level access, same as a PhD scholar.',
   },
+  postdoc: {
+    key: 'postdoc',
+    label: 'Postdoctoral Fellow',
+    rank: 20,
+    description: 'Postdoctoral researcher; scholar-level access for leave, claims and bookings.',
+  },
   project_staff: {
     key: 'project_staff',
     label: 'Project Staff (JRF/SRF/RA)',
@@ -300,6 +306,20 @@ export const ROLE_PERMISSIONS: Record<RoleKey, readonly PermissionKey[]> = {
     'reports.export',
   ],
   mtech: [
+    'profile.update',
+    'profile.view.directory',
+    'leave.request',
+    'leave.cancel.own',
+    'leave.view.own',
+    'email.view.thread',
+    'records.print',
+    'records.verify',
+    'events.register',
+    'conferences.request',
+    'reimbursements.submit',
+    'reports.export',
+  ],
+  postdoc: [
     'profile.update',
     'profile.view.directory',
     'leave.request',

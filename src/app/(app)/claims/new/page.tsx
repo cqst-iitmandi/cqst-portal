@@ -7,7 +7,7 @@ import { canRaiseFor as canRaiseForRole, canSubmitClaims } from '@/lib/access'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
 
-export const metadata: Metadata = { title: 'Submit bills' }
+export const metadata: Metadata = { title: 'Submit a claim' }
 
 export default async function NewClaimPage() {
   const session = await requirePageAccess('/claims/new')
@@ -41,11 +41,12 @@ export default async function NewClaimPage() {
           All claims
         </Link>
         <h1 className="mt-3 font-display text-3xl leading-tight text-ink">
-          {requireOnBehalfOf ? 'Raise bill on behalf' : 'Submit bills'}
+          {requireOnBehalfOf ? 'Raise claim on behalf' : 'Submit a claim'}
         </h1>
         <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-ink-500">
-          One receipt per bill. Accepted formats are JPEG, PNG and PDF, up to
-          10 MB each.
+          Choose Bill for an ordinary reimbursement, or Contingency when a
+          research scheme is charged. One receipt per line item; JPEG, PNG and
+          PDF up to 10 MB each.
         </p>
       </div>
 
@@ -54,7 +55,7 @@ export default async function NewClaimPage() {
           role="alert"
           className="border-l-2 border-warning bg-warning-soft/50 px-4 py-3 text-[12px] text-warning"
         >
-          Your account is not active, so new bills cannot be submitted.
+          Your account is not active, so new claims cannot be submitted.
         </p>
       ) : (
         <ClaimForm

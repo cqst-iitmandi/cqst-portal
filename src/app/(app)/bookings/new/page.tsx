@@ -4,16 +4,28 @@ import { ArrowLeft } from 'lucide-react'
 
 import { BookingForm, type BookingRoomOption } from '@/components/bookings/booking-form'
 import { createClient } from '@/lib/supabase/server'
-import { requirePageAccess } from '@/server/auth/guard'
+import { hasAnyRole, requirePageAccess } from '@/server/auth/guard'
 import type { BookingWindow } from '@/server/services/booking-policy'
 
 export const metadata: Metadata = { title: 'Book the hall' }
 
 const LOOKAHEAD_DAYS = 90
 const DAY_MS = 24 * 60 * 60 * 1000
+const AUTO_CONFIRM = ['prof', 'chair', 'office', 'super_admin'] as const
 
-export default async function NewBookingPage() {
-  await requirePageAccess('/bookings/new')
+function instantOrUndefined(value: string | undefined): string | undefined {
+  if (!value) return undefined
+  const ms = Date.parse(value)
+  return Number.isNaN(ms) ? undefined : new Date(ms).toISOString()
+}
+
+export default async function NewBookingPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ room?: string; start?: string; end?: string }>
+}) {
+  const session = await requirePageAccess('/bookings/new')
+  const params = await searchParams
 
   const supabase = await createClient()
   const now = new Date().getTime()
@@ -47,6 +59,8 @@ export default async function NewBookingPage() {
     bufferMinutes: room.buffer_minutes,
   }))
 
+  const requestedRoom = rooms.find((room) => room.id === params.room)
+
   // Maintenance holds are real conflicts even though only bookings are guarded
   // by the exclusion constraint, so both are handed to the same policy check.
   const existing: BookingWindow[] = [
@@ -69,6 +83,8 @@ export default async function NewBookingPage() {
     })),
   ]
 
+  const autoConfirm = hasAnyRole(session.roles, AUTO_CONFIRM)
+
   return (
     <div className="space-y-7">
       <div>
@@ -77,18 +93,28 @@ export default async function NewBookingPage() {
           className="inline-flex items-center gap-1.5 rounded-xs text-[12px] font-medium text-ink-500 transition-colors duration-150 hover:text-ink"
         >
           <ArrowLeft aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
-          All bookings
+          Hall calendar
         </Link>
         <h1 className="mt-3 font-display text-3xl leading-tight text-ink">
           Book the hall
         </h1>
         <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-ink-500">
-          Pick a room and a window. The form checks clashes and turnaround time before
-          anything is sent; the office then confirms the request.
+          Pick a room and a window. Staff bookings are confirmed immediately; a
+          scholar&apos;s request goes to the office and to their guide, and the first
+          approval wins.
         </p>
       </div>
 
-      <BookingForm rooms={rooms} existing={existing} />
+      <BookingForm
+        rooms={rooms}
+        existing={existing}
+        autoConfirm={autoConfirm}
+        initial={{
+          roomId: requestedRoom?.id,
+          startsAt: instantOrUndefined(params.start),
+          endsAt: instantOrUndefined(params.end),
+        }}
+      />
     </div>
   )
 }

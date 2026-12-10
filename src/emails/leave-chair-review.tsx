@@ -4,6 +4,7 @@ import {
   DataTable,
   EmailShell,
   NoteBox,
+  PORTAL_URL,
   emailStyles,
   type EmailBalance,
 } from './components'
@@ -55,7 +56,7 @@ export function LeaveChairReviewEmail({
   return (
     <EmailShell
       previewText={`${advisorName} recommended ${applicantName}'s ${leaveType} request. Your decision is required.`}
-      eyebrow="Action required"
+      eyebrow="Stage 2 · Action required"
       heading={
         isDeanForward
           ? 'Stage 1 recorded — chair endorsement required for Dean (Academics)'
@@ -87,7 +88,9 @@ export function LeaveChairReviewEmail({
             ? [
                 {
                   label: 'Campus / station',
-                  value: leavingStation ? 'Leaving station (details in portal)' : 'On campus',
+                  value: leavingStation
+                    ? 'Leaving station (details in portal)'
+                    : 'On campus',
                 },
               ]
             : []),
@@ -123,13 +126,13 @@ export function LeaveChairReviewEmail({
         never applied from free text alone.
       </p>
       <p style={emailStyles.small}>
-        Or open the portal:{' '}
+        This link is bound to your account and expires in seven days.
+      </p>
+      <p style={emailStyles.small}>
+        Portal:{' '}
         <a href={portalUrl} style={emailStyles.link}>
           {portalUrl}
         </a>
-      </p>
-      <p style={emailStyles.small}>
-        This link is bound to your account and expires in seven days.
       </p>
     </EmailShell>
   )
@@ -151,6 +154,6 @@ export const preview: LeaveChairReviewEmailProps = {
   leavingStation: true,
   taDutyHeld: false,
   balance: { entitled: 30, used: 9, pending: 3, available: 18 },
-  actionUrl: 'https://portal.example.edu/api/action?t=preview-token',
-  portalUrl: 'https://portal.example.edu/leave/CQST-LV-2026-0042',
+  actionUrl: `${PORTAL_URL}/api/action?t=preview-token`,
+  portalUrl: `${PORTAL_URL}/leave/CQST-LV-2026-0042`,
 }

@@ -1,4 +1,4 @@
-import { DataTable, EmailShell, emailStyles } from './components'
+import { DataTable, EmailShell, PORTAL_URL, StatusLine, emailStyles } from './components'
 
 export interface ReceiptEmailProps {
   recipientName?: string
@@ -40,6 +40,8 @@ export function ReceiptEmail({
         preserved.
       </p>
 
+      <StatusLine label="Captured as" value={recorded} tone="ink" />
+
       <DataTable
         rows={[
           { label: 'Recorded as', value: recorded, emphasis: true },
@@ -69,5 +71,5 @@ export const preview: ReceiptEmailProps = {
   receiptId: 'EML-2026-000123',
   at: '09 Dec 2026, 14:32 IST',
   reference: 'CQST/LV/2026/0042',
-  portalUrl: 'https://portal.example.edu/leave/CQST-LV-2026-0042',
+  portalUrl: `${PORTAL_URL}/leave/CQST-LV-2026-0042`,
 }

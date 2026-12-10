@@ -7,9 +7,9 @@ export const BOOKING_COPY = {
   eyebrow: 'Common Hall · Seminar Room',
   title: 'Hall booking',
   description:
-    'The Common Hall and the Seminar Room are shared across the centre. Request a slot; the office confirms it.',
+    'A room × day view of the Common Hall and the Seminar Room. Staff book directly; scholars ask, and the office or their guide confirms.',
   bookAction: 'Book the hall',
-  emptyTitle: 'No upcoming bookings',
+  emptyTitle: 'No bookings on this day',
   emptyDescription:
-    'Nothing is reserved yet. Book the hall and the office will confirm the slot.',
+    'Every hour is free. Tap a slot on the grid, or start a booking and pick a room.',
 } as const

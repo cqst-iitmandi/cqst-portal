@@ -4,6 +4,7 @@ import {
   DataTable,
   EmailShell,
   NoteBox,
+  PORTAL_URL,
   StatusLine,
   emailStyles,
   type EmailBalance,
@@ -191,7 +192,7 @@ export function LeaveDecisionEmail({
 
 export default LeaveDecisionEmail
 
-export const preview: LeaveDecisionEmailProps = {
+const basePreview: LeaveDecisionEmailProps = {
   reference: 'CQST/LV/2026/0042',
   applicantName: 'Ananya Sharma',
   leaveType: 'Personal Leave',
@@ -206,5 +207,29 @@ export const preview: LeaveDecisionEmailProps = {
   leavingStation: true,
   taDutyHeld: false,
   balance: { entitled: 30, used: 12, pending: 0, available: 18 },
-  portalUrl: 'https://portal.example.edu/leave/CQST-LV-2026-0042',
+  portalUrl: `${PORTAL_URL}/leave/CQST-LV-2026-0042`,
+}
+
+export const preview: LeaveDecisionEmailProps = {
+  ...basePreview,
+  recordUrl: `${PORTAL_URL}/leave/CQST-LV-2026-0042/record`,
+}
+
+export const previewApproved = preview
+
+export const previewRejected: LeaveDecisionEmailProps = {
+  ...basePreview,
+  decision: 'rejected',
+  decisionNote:
+    'The dates overlap a mandatory coursework review. Please apply for the following week.',
+  balance: { entitled: 30, used: 9, pending: 0, available: 21 },
+}
+
+export const previewReturned: LeaveDecisionEmailProps = {
+  ...basePreview,
+  decision: 'returned',
+  decidedBy: 'Prof. R. Venkatesan, Faculty Advisor',
+  decisionNote: 'Please attach the conference invitation before resubmitting.',
+  actionUrl: `${PORTAL_URL}/leave/CQST-LV-2026-0042/edit`,
+  balance: { entitled: 30, used: 9, pending: 3, available: 18 },
 }

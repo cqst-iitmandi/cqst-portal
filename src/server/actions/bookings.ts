@@ -5,7 +5,7 @@ import { z } from 'zod'
 
 import { evaluateSlot } from '@/components/bookings/policy'
 import { createClient } from '@/lib/supabase/server'
-import { hasAnyRole } from '@/lib/rbac'
+import { hasAnyRole, type RoleKey } from '@/lib/rbac'
 import { getSession } from '@/server/auth/session'
 import type { BookingWindow } from '@/server/services/booking-policy'
 
@@ -18,7 +18,17 @@ import type { BookingWindow } from '@/server/services/booking-policy'
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const DECIDERS = ['office', 'super_admin'] as const
+
+/**
+ * A booking raised by these roles is already authorised: the office runs the
+ * hall, a professor books for their own work. Scholars and project staff ask,
+ * and the office or their guide answers.
+ */
+const AUTO_CONFIRM: readonly RoleKey[] = ['prof', 'chair', 'office', 'super_admin']
+const DECIDERS: readonly RoleKey[] = ['office', 'chair', 'super_admin']
+/** Roles that can be an advisee's guide and therefore confirm a request. */
+const ADVISORY: readonly RoleKey[] = ['prof', 'chair', 'super_admin']
+
 const MAX_DURATION_MS = 12 * 60 * 60 * 1000
 const START_GRACE_MS = 5 * 60 * 1000
 const EXISTING_WINDOW_MS = 3 * 60 * 60 * 1000
@@ -164,32 +174,52 @@ export async function createBooking(formData: FormData): Promise<CreateBookingRe
     }
   }
 
-  const { data: booking, error } = await supabase
-    .from('hall_bookings')
-    .insert({
-      room_id: room.id,
-      requested_by: session.id,
-      title: parsed.data.title,
-      purpose: parsed.data.purpose ?? null,
-      starts_at: new Date(start).toISOString(),
-      ends_at: new Date(end).toISOString(),
-      status: 'requested',
-    })
-    .select('id, ref')
-    .single()
+  const autoConfirmed = hasAnyRole(session.roles, AUTO_CONFIRM)
+  const decidedAt = new Date().toISOString()
+
+  const insertBooking = (status: 'requested' | 'confirmed') =>
+    supabase
+      .from('hall_bookings')
+      .insert({
+        room_id: room.id,
+        requested_by: session.id,
+        title: parsed.data.title,
+        purpose: parsed.data.purpose ?? null,
+        starts_at: new Date(start).toISOString(),
+        ends_at: new Date(end).toISOString(),
+        status,
+        ...(status === 'confirmed'
+          ? { decided_by: session.id, decided_at: decidedAt }
+          : {}),
+      })
+      .select('id, ref')
+      .single()
+
+  let { data: booking, error } = await insertBooking(
+    autoConfirmed ? 'confirmed' : 'requested',
+  )
+
+  // Until the insert policy admits staff auto-confirmation, a staff booking
+  // still succeeds as a request rather than failing outright. The migration in
+  // the hand-off note removes this branch from the happy path.
+  if (autoConfirmed && error?.code === '42501') {
+    const retry = await insertBooking('requested')
+    booking = retry.data
+    error = retry.error
+  }
 
   if (error || !booking) {
     if (error?.code === '23P01') {
       return {
         ok: false,
         message:
-          'Someone booked that slot while you were filling the form. Choose another time.',
+          'Someone booked or blocked that slot while you were filling the form. Choose another time.',
       }
     }
     if (error?.code === '42501') {
       return {
         ok: false,
-        message: 'You are not permitted to request this room.',
+        message: 'You are not permitted to book this room.',
       }
     }
     console.error('createBooking failed', error?.message)
@@ -197,6 +227,7 @@ export async function createBooking(formData: FormData): Promise<CreateBookingRe
   }
 
   revalidatePath('/bookings')
+  revalidatePath('/calendar')
   return { ok: true, id: booking.id, ref: booking.ref }
 }
 
@@ -215,12 +246,6 @@ export async function decideBooking(
   if (invalidId(id)) {
     return { ok: false, message: 'That booking could not be found.' }
   }
-  if (!isStaff(session.roles)) {
-    return {
-      ok: false,
-      message: 'Only the office or an administrator can decide bookings.',
-    }
-  }
   if (decision !== 'confirmed' && decision !== 'rejected') {
     return { ok: false, message: 'Choose confirm or reject.' }
   }
@@ -238,6 +263,50 @@ export async function decideBooking(
 
   const supabase = await createClient()
 
+  const { data: booking } = await supabase
+    .from('hall_bookings')
+    .select('id, requested_by, status')
+    .eq('id', id)
+    .maybeSingle()
+
+  if (!booking) {
+    return { ok: false, message: 'That booking could not be found.' }
+  }
+  if (booking.status !== 'requested') {
+    return {
+      ok: false,
+      message: 'This booking is no longer awaiting a decision.',
+    }
+  }
+
+  const staff = isStaff(session.roles)
+
+  // The guide is the second approver for a scholar. `hall_bookings_update_advisor`
+  // (0018) grants the same UPDATE, so this check mirrors the database rather
+  // than replacing it.
+  let advisesRequester = false
+  if (!staff && hasAnyRole(session.roles, ADVISORY)) {
+    const { data: assignment } = await supabase
+      .from('advisor_assignments')
+      .select('id')
+      .eq('student_id', booking.requested_by)
+      .eq('advisor_id', session.id)
+      .eq('status', 'accepted')
+      .is('effective_to', null)
+      .maybeSingle()
+    advisesRequester = assignment !== null
+  }
+
+  if (!staff && !advisesRequester) {
+    return {
+      ok: false,
+      message:
+        'Only the office, the chair or the requester’s guide can decide this booking.',
+    }
+  }
+
+  // The status guard makes the race safe: whichever approver commits first wins,
+  // and the second update matches zero rows and becomes moot.
   const { data, error } = await supabase
     .from('hall_bookings')
     .update({
@@ -251,6 +320,12 @@ export async function decideBooking(
     .select('id')
 
   if (error) {
+    if (error.code === '42501') {
+      return {
+        ok: false,
+        message: 'Your role cannot decide this booking yet.',
+      }
+    }
     console.error('decideBooking failed', error.message)
     return { ok: false, message: 'The decision could not be saved. Try again.' }
   }
@@ -258,12 +333,13 @@ export async function decideBooking(
   if (!data || data.length === 0) {
     return {
       ok: false,
-      message: 'This booking is no longer awaiting a decision.',
+      message: 'This booking was already decided by someone else.',
     }
   }
 
   revalidatePath('/bookings')
   revalidatePath(`/bookings/${id}`)
+  revalidatePath('/calendar')
   return { ok: true }
 }
 

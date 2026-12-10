@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   UserPlus,
   Users,
+  UsersRound,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -23,6 +24,7 @@ export type Role =
   | 'office'
   | 'phd'
   | 'mtech'
+  | 'postdoc'
   | 'project_staff'
 
 export interface NavItem {
@@ -45,6 +47,7 @@ const EVERYONE: readonly Role[] = [
   'office',
   'phd',
   'mtech',
+  'postdoc',
   'project_staff',
 ]
 
@@ -58,7 +61,7 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     items: [
       { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: EVERYONE },
       { href: '/leave', label: 'Leave', icon: FileText, roles: EVERYONE },
-      { href: '/approvals', label: 'Approvals', icon: ClipboardCheck, roles: STAFF.concat('prof') },
+      { href: '/approvals', label: 'Approvals', icon: ClipboardCheck, roles: ['super_admin', 'chair', 'prof', 'office'] },
       { href: '/claims', label: 'Bills', icon: ReceiptIndianRupee, roles: EVERYONE },
     ],
   },
@@ -74,15 +77,26 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     ],
   },
   {
-    id: 'administration',
-    label: 'Administration',
+    id: 'research',
+    label: 'Research',
     items: [
       { href: '/projects', label: 'Projects', icon: FolderKanban, roles: ACADEMIC_STAFF },
+      { href: '/admin/groups', label: 'Research groups', icon: UsersRound, roles: ACADEMIC_STAFF },
+      { href: '/admin/advisees', label: 'Guides', icon: GraduationCap, roles: STAFF },
+    ],
+  },
+  {
+    id: 'accounts',
+    label: 'Accounts',
+    items: [
       { href: '/admin/users', label: 'Accounts', icon: Users, roles: STAFF },
       { href: '/admin/users/new', label: 'New account', icon: UserPlus, roles: STAFF },
-      { href: '/admin/advisees', label: 'Advisors', icon: GraduationCap, roles: STAFF },
-      { href: '/admin', label: 'Administration', icon: ShieldCheck, roles: STAFF },
     ],
+  },
+  {
+    id: 'system',
+    label: 'System',
+    items: [{ href: '/admin', label: 'Administration', icon: ShieldCheck, roles: ['super_admin'] }],
   },
   {
     id: 'reference',
@@ -91,18 +105,14 @@ export const NAV_SECTIONS: readonly NavSection[] = [
   },
 ]
 
-/** Sections filtered to the roles a session actually holds, empty sections dropped. */
 export function navForRoles(roles: readonly string[]): NavSection[] {
   const held = new Set(roles)
   return NAV_SECTIONS.map((section) => ({
     ...section,
-    items: section.items.filter((item) =>
-      item.roles.some((role) => held.has(role)),
-    ),
+    items: section.items.filter((item) => item.roles.some((role) => held.has(role))),
   })).filter((section) => section.items.length > 0)
 }
 
-/** Longest matching nav href for the current pathname, used by the topbar. */
 export function navLabelForPath(pathname: string): string | undefined {
   let match: NavItem | undefined
   for (const section of NAV_SECTIONS) {

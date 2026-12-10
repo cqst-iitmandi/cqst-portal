@@ -1,5 +1,11 @@
+import 'server-only'
+import { createRequire } from 'node:module'
 import type { ReactElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+
+// Loaded at runtime: Turbopack rejects a static react-dom/server import inside
+// an app route, but email rendering legitimately needs it on the server.
+const nodeRequire = createRequire(import.meta.url)
+const { renderToStaticMarkup } = nodeRequire('react-dom/server') as typeof import('react-dom/server')
 
 /**
  * Minimal HTML→text conversion for the `multipart/alternative` part.

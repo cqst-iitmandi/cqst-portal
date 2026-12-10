@@ -1,8 +1,12 @@
+import { AccountCreatedEmail } from './account-created'
 import { EventReminderEmail } from './event-reminder'
+import { HallBookingDecisionEmail } from './hall-booking-decision'
+import { HallBookingRequestEmail } from './hall-booking-request'
 import { InvitationEmail } from './invitation'
 import { LeaveChairReviewEmail } from './leave-chair-review'
 import { LeaveDecisionEmail } from './leave-decision'
 import { LeaveRequestEmail } from './leave-request'
+import { MeetingInvitationEmail } from './meeting-invitation'
 import { PasswordResetEmail } from './password-reset'
 import { ReceiptEmail } from './receipt'
 
@@ -25,6 +29,11 @@ export const emailSubjects = {
   invitation: () => '[CQST] Invitation to the CQST Portal',
   passwordReset: () => '[CQST] Reset your CQST Portal password',
   eventReminder: (title: string) => `[CQST] Reminder: ${title}`,
+  meetingInvitation: (reference: string) => `[${reference}] Meeting invitation`,
+  hallBookingRequested: (reference: string) =>
+    `[${reference}] Hall booking — decision required`,
+  hallBookingDecision: (reference: string) => `[${reference}] Hall booking update`,
+  accountCreated: () => '[CQST] Your portal account and first sign-in',
 } as const
 
 export const emailTemplates = {
@@ -35,6 +44,10 @@ export const emailTemplates = {
   invitation: InvitationEmail,
   'password.reset': PasswordResetEmail,
   'event.reminder': EventReminderEmail,
+  'meeting.invitation': MeetingInvitationEmail,
+  'hall.request': HallBookingRequestEmail,
+  'hall.decision': HallBookingDecisionEmail,
+  'account.created': AccountCreatedEmail,
 } as const
 
 export type EmailTemplateKey = keyof typeof emailTemplates

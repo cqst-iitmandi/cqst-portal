@@ -2,7 +2,7 @@
 
 import { z } from 'zod'
 
-import { createClient } from '@/lib/supabase/server'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { hasAnyRole, type RoleKey } from '@/lib/rbac'
 import { getSession, type SessionUser } from '@/server/auth/session'
 
@@ -129,6 +129,26 @@ function isCentre(roles: readonly RoleKey[]) {
   return hasAnyRole(roles, CENTRE_ROLES)
 }
 
+/**
+ * A project belongs to a professor. `projects_insert` only checks the actor, so
+ * the PI's faculty grant is verified here; `user_roles_select` excludes the
+ * office, hence the service read for validation alone.
+ */
+async function hasFacultyRole(userId: string): Promise<boolean> {
+  const admin = createAdminClient()
+  const { data } = await admin
+    .from('user_roles')
+    .select('role_key, expires_at')
+    .eq('user_id', userId)
+    .in('role_key', ['prof', 'chair'])
+
+  return (data ?? []).some((row) => {
+    if (!row.expires_at) return true
+    const time = Date.parse(row.expires_at)
+    return Number.isNaN(time) || time > Date.now()
+  })
+}
+
 /** The lead is the PI on the project record or an active co-PI. */
 async function isProjectLead(
   supabase: Client,
@@ -211,7 +231,8 @@ async function authoriseMemberDecision(
 
 /**
  * Create a project. The PI defaults to the creator; the office (and the super
- * admin) may nominate another active member instead.
+ * admin) may nominate another active professor instead. A non-faculty creator
+ * must nominate one: a project always belongs to a professor.
  */
 export async function createProject(input: unknown): Promise<CreateProjectResult> {
   const session = await getSession()
@@ -249,6 +270,16 @@ export async function createProject(input: unknown): Promise<CreateProjectResult
     }
   }
 
+  if (!(await hasFacultyRole(piId))) {
+    return {
+      ok: false,
+      message:
+        piId === session.id
+          ? 'A project must be led by a professor. Choose the principal investigator.'
+          : 'The principal investigator must hold an active professor or chair role.',
+    }
+  }
+
   const code = data.code.toUpperCase()
 
   const { data: duplicate } = await supabase
@@ -261,9 +292,9 @@ export async function createProject(input: unknown): Promise<CreateProjectResult
     return { ok: false, message: `A project with the code ${code} already exists.` }
   }
 
-  // `projects_insert` (0002_rls.sql) additionally requires pi_id = auth.uid()
-  // and a prof/chair/super_admin role, so an office-created row is refused by
-  // Postgres even though the route admits the office. The refusal is surfaced.
+  // `projects_insert` (0015_rbac_and_ordinance_alignment.sql) admits centre staff
+  // for any PI and a professor only for themselves; the faculty check above is
+  // what keeps a project with a professor.
   const { data: created, error } = await supabase
     .from('projects')
     .insert({
@@ -344,7 +375,10 @@ export async function addProjectMember(input: unknown): Promise<ProjectMemberRes
     }
   }
 
-  const final = !permission.centre
+  // The office files a nomination the lead must approve; the chair, the super
+  // admin and a project lead appoint directly.
+  const final =
+    !permission.centre || hasAnyRole(session.roles, ['super_admin', 'chair'])
   const now = new Date().toISOString()
 
   const { error } = await supabase.from('project_members').insert({

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { Wordmark } from '@/components/brand/wordmark'
+import { ProfileCard } from '@/components/profile/profile-card'
 import { Sidebar } from './sidebar'
 import { Topbar } from './topbar'
 import type { Role } from './nav-config'
@@ -58,14 +59,12 @@ export function AppShell({ user, children }: AppShellProps) {
           <Sidebar roles={navRoles} />
         </div>
 
-        <div className="flex shrink-0 items-center gap-3 border-t border-line px-4 py-4">
-          <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-gold" />
-          <div className="min-w-0">
-            <p className="truncate text-[11px] font-medium text-ink-500">
-              IIT Mandi · CQST
-            </p>
-            <p className="text-[10px] text-ink-400">{academicYear}</p>
-          </div>
+        <div className="shrink-0 border-t border-line px-2 py-3">
+          <ProfileCard fullName={user.fullName} roleLabel={user.roleLabel} />
+          <p className="flex items-center gap-2 px-2 pt-2 text-[10px] text-ink-400">
+            <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-gold" />
+            <span className="truncate">{academicYear}</span>
+          </p>
         </div>
       </aside>
 

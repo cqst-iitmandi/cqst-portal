@@ -16,6 +16,7 @@ export const ROLE_SHORT_LABELS: Record<RoleKey, string> = {
   office: 'Office',
   phd: 'PhD',
   mtech: 'M.Tech',
+  postdoc: 'Postdoc',
   project_staff: 'Project staff',
 }
 

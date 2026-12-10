@@ -31,6 +31,7 @@ export type RoleKey =
   | 'office'
   | 'phd'
   | 'mtech'
+  | 'postdoc'
   | 'project_staff'
 
 export type ProfileStatus =
@@ -82,10 +83,19 @@ export type ProfileRow = {
   department: string | null
   roll_number: string | null
   phone_enc: string | null
+  address_enc: string | null
+  emergency_contact_enc: string | null
+  bank_account_enc: string | null
+  bank_ifsc_enc: string | null
+  bank_name_enc: string | null
   avatar_path: string | null
   status: ProfileStatus
   joined_on: string | null
   funding_source: string | null
+  group_id: string | null
+  gender: string | null
+  blood_group: string | null
+  date_of_birth: string | null
   consent_at: string | null
   last_seen_at: string | null
   created_at: string
@@ -119,7 +129,19 @@ export type AdvisorAssignmentRow = {
   effective_from: string
   effective_to: string | null
   created_by: string | null
+  status: 'pending' | 'accepted' | 'declined'
+  responded_at: string | null
+  requested_by: string | null
   created_at: string
+}
+
+export type ProfGroupRow = {
+  id: string
+  name: string
+  advisor_id: string
+  description: string | null
+  created_at: string
+  updated_at: string
 }
 
 export type InvitationRow = {
@@ -220,6 +242,7 @@ export type LeaveRequestRow = {
   raised_by: string
   on_behalf_of: string
   raised_by_note: string | null
+  public_token: string | null
   leaving_station: boolean
   ta_duty_held: boolean
   ta_supervisor_name: string | null
@@ -759,6 +782,8 @@ export type ClaimRow = {
   decided_at: string | null
   decided_by: string | null
   decision_note: string | null
+  kind: 'bill' | 'contingency'
+  scheme: string | null
   created_at: string
   updated_at: string
 }
@@ -875,6 +900,12 @@ export type Database = {
         Row: ProfileRow
         Insert: InsertShape<ProfileRow, 'id' | 'email' | 'full_name'>
         Update: Partial<ProfileRow>
+        Relationships: []
+      }
+      prof_groups: {
+        Row: ProfGroupRow
+        Insert: InsertShape<ProfGroupRow, 'name' | 'advisor_id'>
+        Update: Partial<ProfGroupRow>
         Relationships: []
       }
       roles: {

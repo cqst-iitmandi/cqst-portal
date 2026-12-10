@@ -1,0 +1,372 @@
+import {
+  INSTITUTE,
+  type ReportDocument,
+  type ReportField,
+  type ReportSignature,
+} from './types'
+
+/**
+ * Leave decision record — the IIT Mandi scholar leave form.
+ *
+ * Pure: the caller (the record page or the PDF route) supplies already-formatted
+ * labels and the resolved balance. No database client, no clock, so the page and
+ * the download always describe the same facts.
+ */
+
+export type LeaveReportStatus =
+  | 'draft'
+  | 'submitted'
+  | 'advisor_review'
+  | 'chair_review'
+  | 'approved'
+  | 'rejected'
+  | 'returned'
+  | 'withdrawn'
+  | 'active'
+  | 'completed'
+  | 'cancelled'
+
+export interface LeaveReportApplicant {
+  name: string
+  rollNumber?: string | null
+  programme?: string | null
+  department?: string | null
+  advisorName?: string | null
+  fundingSource?: string | null
+  joinedOn?: string | null
+  email?: string | null
+}
+
+export interface LeaveReportApproval {
+  stage: number
+  decision: string
+  approverName: string
+  decidedAt: string
+  comments?: string | null
+  signatureHash?: string | null
+}
+
+export interface LeaveReportBalance {
+  entitled: number
+  used: number
+  pending: number
+  carryForward: number
+  available: number
+}
+
+export interface LeaveReportRecord {
+  reference: string
+  status: LeaveReportStatus
+  academicYear: string
+  academicHalf: string
+  attempt: number
+  leaveType: string
+  startsOn: string
+  endsOn: string
+  totalDays: number
+  halfDayStart: boolean
+  halfDayEnd: boolean
+  reason: string
+  destination: string | null
+  contactDuringLeave: string | null
+  leavingStation: boolean
+  taDutyHeld: boolean
+  taSupervisorName: string | null
+  taArrangement: string | null
+  apcDcNote: string | null
+  emergencyException: boolean
+  emergencyReason: string | null
+  priorSanctionAcknowledged: boolean
+  submittedAt: string
+  decidedAt: string | null
+  sanctioningAuthority: string
+  countsAgainstQuota: boolean
+}
+
+export interface LeaveProxyNote {
+  raiserName: string
+  note?: string | null
+}
+
+export interface LeaveRecordInput {
+  record: LeaveReportRecord
+  applicant: LeaveReportApplicant
+  approvals: LeaveReportApproval[]
+  balance: LeaveReportBalance
+  statusLabel: string
+  verifyUrl: string
+  chainHead?: string | null
+  chainValid?: boolean | null
+  proxy?: LeaveProxyNote | null
+}
+
+const DASH = '—'
+
+function value(input: string | null | undefined): string {
+  const trimmed = input?.trim()
+  return trimmed && trimmed.length > 0 ? trimmed : DASH
+}
+
+function tone(status: LeaveReportStatus): ReportDocument['status']['tone'] {
+  if (status === 'approved' || status === 'active' || status === 'completed') {
+    return 'approved'
+  }
+  if (status === 'rejected') return 'rejected'
+  if (status === 'draft' || status === 'withdrawn' || status === 'cancelled') {
+    return 'neutral'
+  }
+  if (status === 'returned') return 'neutral'
+  return 'pending'
+}
+
+function halfDayMarks(record: LeaveReportRecord): string {
+  const marks = [
+    record.halfDayStart ? 'Start half-day' : null,
+    record.halfDayEnd ? 'End half-day' : null,
+  ].filter((entry): entry is string => entry !== null)
+  return marks.length > 0 ? marks.join(', ') : 'None'
+}
+
+function pluralDays(days: number): string {
+  return `${days} ${days === 1 ? 'day' : 'days'}`
+}
+
+export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocument {
+  const { record, applicant, approvals, balance } = input
+
+  const currentAttempt = approvals.filter(
+    (approval) => approval.stage > 0 && approval.stage <= 2,
+  )
+  const stageOne = currentAttempt.find((approval) => approval.stage === 1) ?? null
+  const stageTwo = currentAttempt.find((approval) => approval.stage === 2) ?? null
+
+  const applicantFields: ReportField[] = [
+    { label: 'Name of student', value: applicant.name },
+    { label: 'Roll number', value: value(applicant.rollNumber) },
+    { label: 'Programme', value: value(applicant.programme) },
+    { label: 'School / Department', value: value(applicant.department) },
+    { label: 'Thesis advisor (guide)', value: value(applicant.advisorName) },
+    { label: 'Funding source', value: value(applicant.fundingSource) },
+    { label: 'Date of joining', value: value(applicant.joinedOn) },
+    { label: 'Institute email', value: value(applicant.email) },
+  ]
+
+  const leaveFields: ReportField[] = [
+    { label: 'Leave applied for', value: record.leaveType },
+    { label: 'Academic year', value: `${record.academicYear} · ${record.academicHalf}` },
+    { label: 'From', value: record.startsOn },
+    { label: 'To', value: record.endsOn },
+    { label: 'Total days', value: pluralDays(record.totalDays) },
+    { label: 'Half-day marks', value: halfDayMarks(record) },
+    { label: 'Sanctioning authority', value: record.sanctioningAuthority },
+    {
+      label: 'Quota',
+      value: record.countsAgainstQuota
+        ? 'Drawn from the 30-day Personal Leave quota'
+        : 'Separate pool — does not deduct from Personal Leave',
+    },
+  ]
+
+  const contactFields: ReportField[] = [
+    {
+      label: 'Leaving station',
+      value: record.leavingStation ? 'Yes — leaving campus' : 'No — remaining on campus',
+    },
+    { label: 'Destination', value: value(record.destination) },
+    { label: 'Contact during leave', value: value(record.contactDuringLeave) },
+    { label: 'TA duty held', value: record.taDutyHeld ? 'Yes' : 'No' },
+    { label: 'TA supervisor', value: value(record.taSupervisorName) },
+    { label: 'Alternate TA arrangement', value: value(record.taArrangement) },
+  ]
+
+  if (record.apcDcNote) {
+    contactFields.push({ label: 'APC / DC note', value: record.apcDcNote })
+  }
+
+  const approvalRows: string[][] = approvals.map((approval) => [
+    String(approval.stage),
+    approval.approverName,
+    approval.decision.toUpperCase(),
+    approval.decidedAt,
+    approval.signatureHash ? `sig:${approval.signatureHash.slice(0, 12)}` : DASH,
+  ])
+
+  const signatureHash = stageTwo?.signatureHash ?? stageOne?.signatureHash ?? null
+  const chairSignature = stageTwo
+    ? {
+        name: stageTwo.approverName,
+        detail: `${stageTwo.decision.toUpperCase()} · ${stageTwo.decidedAt}`,
+        signature: stageTwo.signatureHash?.slice(0, 12),
+      }
+    : {
+        name: 'Pending sanction',
+        detail: 'Chairperson, CQST',
+      }
+
+  const signatures: ReportSignature[] = [
+    {
+      title: 'Student / Applicant',
+      name: applicant.name,
+      detail: `${value(applicant.rollNumber)} · ${value(applicant.programme)}`,
+    },
+    {
+      title: 'Thesis Advisor',
+      name: stageOne?.approverName ?? applicant.advisorName ?? 'Pending',
+      detail: stageOne
+        ? `${stageOne.decision.toUpperCase()} · ${stageOne.decidedAt}`
+        : 'Signature & date',
+      ...(stageOne?.signatureHash
+        ? { signature: stageOne.signatureHash.slice(0, 12) }
+        : {}),
+    },
+    {
+      title: 'Teaching Assistant Supervisor',
+      name: record.taDutyHeld
+        ? (record.taSupervisorName ?? 'Supervisor')
+        : 'Not applicable',
+      detail: record.taDutyHeld
+        ? (record.taArrangement ?? 'Concurrence recorded')
+        : 'No TA duty held for this period',
+    },
+  ]
+
+  const officeRow = [
+    `${record.startsOn} – ${record.endsOn} (${pluralDays(record.totalDays)})`,
+    `${balance.available} days`,
+    record.status === 'approved' ||
+    record.status === 'active' ||
+    record.status === 'completed'
+      ? `${balance.available} days after this sanction`
+      : 'Not applicable — sanction pending',
+  ]
+
+  const certification: string[] = [
+    'Certified that the particulars above are a true extract of the leave request recorded in the CQST Portal and its append-only ledger.',
+    'This form is valid only when the sanction line is signed and the verification seal matches the chain head printed below.',
+  ]
+  if (input.chainValid === true) {
+    certification.push('Approval hash chain verified at the time of printing.')
+  } else if (input.chainValid === false) {
+    certification.push(
+      'Approval hash chain could not be verified. Treat this copy as unconfirmed and contact the CQST office.',
+    )
+  } else {
+    certification.push('No signed decision has been recorded yet.')
+  }
+  if (input.proxy) {
+    certification.push(
+      `Entered by ${input.proxy.raiserName} on behalf of the applicant.${
+        input.proxy.note ? ` Note: "${input.proxy.note}"` : ''
+      }`,
+    )
+  }
+
+  const sections: ReportDocument['sections'] = [
+    { title: 'Applicant Particulars', fields: applicantFields },
+    { title: 'Leave Applied For', fields: leaveFields },
+    { title: 'Campus Departure, TA Duty & Contact', fields: contactFields },
+    {
+      title: 'Reason for Leave',
+      paragraphs: [
+        { label: 'Reason as stated by the applicant', text: record.reason },
+        ...(record.emergencyException && record.emergencyReason
+          ? [
+              {
+                label: 'Emergency notice exception (< 10 days)',
+                text: record.emergencyReason,
+              },
+            ]
+          : []),
+        {
+          label: 'Declaration (Clause 1)',
+          text: record.priorSanctionAcknowledged
+            ? 'The applicant declared that they will not leave the campus or station before official sanction.'
+            : 'The prior-sanction declaration was not acknowledged on the request.',
+        },
+      ],
+    },
+    {
+      title: 'Approval Trail',
+      table: {
+        columns: [
+          { label: 'Stage' },
+          { label: 'Authority' },
+          { label: 'Decision' },
+          { label: 'Date' },
+          { label: 'Signature' },
+        ],
+        rows: approvalRows,
+        emptyText: 'No decision has been recorded yet.',
+      },
+    },
+    {
+      title: 'Balance at the Time of Decision',
+      fields: [
+        { label: 'Entitled (days)', value: String(balance.entitled) },
+        { label: 'Carry forward (days)', value: String(balance.carryForward) },
+        { label: 'Used (days)', value: String(balance.used) },
+        { label: 'Pending (days)', value: String(balance.pending) },
+        { label: 'Available (days)', value: String(balance.available) },
+        { label: 'Recorded at', value: record.decidedAt ?? 'Not decided' },
+      ],
+    },
+  ]
+
+  return {
+    reference: record.reference,
+    formTitle: 'Leave Form for M.S./Ph.D. Scholars',
+    subtitle: `${INSTITUTE.centre} — official leave application and decision record`,
+    ordinance: 'Ordinance Ref. IITMandi/Acad/Notf./2022/4706-13',
+    status: { label: input.statusLabel, tone: tone(record.status) },
+    meta: [
+      { label: 'Academic year', value: record.academicYear },
+      { label: 'Attempt', value: String(record.attempt) },
+      { label: 'Submitted', value: record.submittedAt },
+      { label: 'Sanction', value: record.decidedAt ?? 'Pending' },
+      { label: 'Days', value: String(record.totalDays) },
+      {
+        label: 'Chain',
+        value: input.chainValid === false ? 'Mismatch' : 'Portal ledger',
+      },
+    ],
+    sections,
+    signatures,
+    officeUse: {
+      title: 'For School Office Use',
+      table: {
+        columns: [
+          { label: 'Leave availed' },
+          { label: 'Leave available' },
+          { label: 'Balance if approved' },
+        ],
+        rows: [officeRow],
+      },
+      signatures: [
+        {
+          title: 'Dealing Assistant / Office Staff',
+          name: 'CQST Office',
+          detail: 'Signature & date',
+        },
+        {
+          title: record.sanctioningAuthority.includes('Dean')
+            ? 'Chairperson, CQST (endorse & forward)'
+            : 'Chairperson, CQST (sanction)',
+          name: chairSignature.name,
+          detail: chairSignature.detail,
+          ...(chairSignature.signature ? { signature: chairSignature.signature } : {}),
+        },
+      ],
+      note: record.taDutyHeld
+        ? 'TA duty concurrence is recorded separately and does not replace the advisor recommendation.'
+        : undefined,
+    },
+    certification,
+    footer: {
+      ...(input.chainHead ? { hash: input.chainHead } : {}),
+      verifyUrl: input.verifyUrl,
+      note: signatureHash
+        ? 'The verification seal is a zero-PII check of the approval chain.'
+        : 'This copy is not a sanction until the office signs it.',
+    },
+  }
+}

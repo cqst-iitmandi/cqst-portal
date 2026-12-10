@@ -20,6 +20,8 @@ const CATEGORIES = [
   { value: 'other', label: 'Other' },
 ] as const
 
+type ClaimKind = 'bill' | 'contingency'
+
 interface ItemDraft {
   key: string
   description: string
@@ -52,6 +54,8 @@ export function ClaimForm({
   people,
 }: ClaimFormProps) {
   const router = useRouter()
+  const [kind, setKind] = useState<ClaimKind>('bill')
+  const [scheme, setScheme] = useState('')
   const [onBehalfOf, setOnBehalfOf] = useState('')
   const [raisedByNote, setRaisedByNote] = useState('')
   const [title, setTitle] = useState('')
@@ -83,6 +87,11 @@ export function ClaimForm({
       return
     }
 
+    if (kind === 'contingency' && scheme.trim().length < 3) {
+      setError('Name the contingency scheme this claim is charged to.')
+      return
+    }
+
     if (canRaiseFor && (onBehalfOf || requireOnBehalfOf) && raisedByNote.trim().length < 5) {
       setError('Say why you are raising this bill on their behalf.')
       return
@@ -91,6 +100,8 @@ export function ClaimForm({
     setBusy(true)
     try {
       const formData = new FormData()
+      formData.set('kind', kind)
+      formData.set('scheme', kind === 'contingency' ? scheme : '')
       formData.set('title', title)
       formData.set('purpose', purpose)
       formData.set('incurredOn', incurredOn)
@@ -128,6 +139,45 @@ export function ClaimForm({
 
   return (
     <form onSubmit={onSubmit} className="space-y-6">
+      <div className="rounded-sm border border-line bg-surface p-4">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field
+            id="kind"
+            label="Claim type"
+            hint="Contingency claims are charged to a research scheme rather than a single event."
+          >
+            <Select
+              id="kind"
+              value={kind}
+              onChange={(event) =>
+                setKind(event.target.value === 'contingency' ? 'contingency' : 'bill')
+              }
+            >
+              <option value="bill">Bill</option>
+              <option value="contingency">Contingency</option>
+            </Select>
+          </Field>
+
+          {kind === 'contingency' ? (
+            <Field
+              id="scheme"
+              label="Scheme"
+              required
+              hint="The funding scheme this contingency is charged to."
+            >
+              <Input
+                id="scheme"
+                value={scheme}
+                onChange={(event) => setScheme(event.target.value)}
+                placeholder="e.g. ANRF/CRG/2024/000123"
+                maxLength={200}
+                required
+              />
+            </Field>
+          ) : null}
+        </div>
+      </div>
+
       <div className="grid gap-4 sm:grid-cols-2">
         <Field id="title" label="What is this claim for?" required>
           <Input
@@ -327,10 +377,10 @@ export function ClaimForm({
 
       <div className="flex items-center gap-3 border-t border-line pt-5">
         <Button type="submit" variant="primary" size="lg" loading={busy}>
-          Submit bills
+          {kind === 'contingency' ? 'Submit contingency claim' : 'Submit bills'}
         </Button>
         <p className="text-[12px] text-ink-400">
-          {items.length} {items.length === 1 ? 'bill' : 'bills'} · ₹
+          {items.length} {items.length === 1 ? 'line item' : 'line items'} · ₹
           {total.toLocaleString('en-IN')}
         </p>
       </div>

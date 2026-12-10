@@ -7,7 +7,7 @@ import { env, isEmailDomainAllowed } from '@/lib/env'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { isPrivileged, isRoleKey, ROLE_KEYS, ROLES, type RoleKey } from '@/lib/rbac'
 import { getEmailProvider } from '@/server/email'
-import { portalAccessHtml, portalAccessText, PORTAL_HOSTNAME } from '@/server/email/access-hint'
+import { portalAccessHtml, portalAccessText, PORTAL_URL } from '@/server/email/access-hint'
 import { requirePageAccess } from '@/server/auth/guard'
 import type { SessionUser } from '@/server/auth/session'
 
@@ -190,13 +190,13 @@ export async function createAccount(input: unknown): Promise<ActionResult> {
       text:
         `An account has been created for you on the CQST Portal.\n\n` +
         `Email: ${parsed.data.email}\nTemporary password: ${password}\n\n` +
-        `Sign in at ${PORTAL_HOSTNAME}/login and change the password immediately.\n\n` +
+        `Sign in at ${PORTAL_URL}/login and change the password immediately.\n\n` +
         portalAccessText(),
       html:
         `<p>An account has been created for you on the <strong>CQST Portal</strong>.</p>` +
         `<p><strong>Email:</strong> ${parsed.data.email}<br>` +
         `<strong>Temporary password:</strong> <code>${password}</code></p>` +
-        `<p>Sign in at <a href="${PORTAL_HOSTNAME}/login">${PORTAL_HOSTNAME}/login</a> ` +
+        `<p>Sign in at <a href="${PORTAL_URL}/login">${PORTAL_URL}/login</a> ` +
         `and change the password immediately.</p>` +
         portalAccessHtml(),
     })

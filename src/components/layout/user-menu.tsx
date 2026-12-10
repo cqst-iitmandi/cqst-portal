@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import { ChevronDown, LogOut, Settings, User, type LucideIcon } from 'lucide-react'
+import { ChevronDown, LogOut, User, type LucideIcon } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
 import { signOutAction } from '@/server/actions/auth'
 import { cn } from '@/lib/utils'
@@ -21,7 +21,6 @@ interface MenuLink {
 
 const LINKS: readonly MenuLink[] = [
   { href: '/profile', label: 'Profile', icon: User },
-  { href: '/settings', label: 'Settings', icon: Settings },
 ]
 
 export function UserMenu({ user }: { user: UserMenuUser }) {

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { ArrowRight, CalendarClock, MapPin, Plus, Video } from 'lucide-react'
+import { ArrowRight, CalendarClock, CalendarDays, MapPin, Plus, Video } from 'lucide-react'
 
 import { MEETING_COPY } from '@/components/meetings/copy'
 import {
@@ -148,13 +148,22 @@ export default async function MeetingsPage() {
         </div>
 
         {canCall ? (
-          <Link
-            href="/meetings/new"
-            className={buttonVariants({ variant: 'primary', size: 'md' })}
-          >
-            <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
-            {MEETING_COPY.callAction}
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/calendar?view=agenda"
+              className={buttonVariants({ variant: 'outline', size: 'md' })}
+            >
+              <CalendarDays aria-hidden="true" strokeWidth={1.75} className="size-4" />
+              Calendar
+            </Link>
+            <Link
+              href="/meetings/new"
+              className={buttonVariants({ variant: 'primary', size: 'md' })}
+            >
+              <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
+              {MEETING_COPY.callAction}
+            </Link>
+          </div>
         ) : (
           <p className="max-w-[14rem] text-right text-[11px] leading-relaxed text-ink-400">
             Meetings are called by faculty and staff.

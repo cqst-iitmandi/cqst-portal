@@ -42,7 +42,7 @@ export const env = {
     return read('SUPABASE_SECRET_KEY') ?? read('SUPABASE_SERVICE_ROLE_KEY')
   },
   get appUrl() {
-    return read('NEXT_PUBLIC_APP_URL') ?? 'http://localhost:3000'
+    return read('NEXT_PUBLIC_APP_URL') ?? 'http://172.18.72.31:3000'
   },
   get signingSecret() {
     return read('APP_SIGNING_SECRET')

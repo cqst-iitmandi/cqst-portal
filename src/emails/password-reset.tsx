@@ -1,4 +1,10 @@
-import { ActionButton, DataTable, EmailShell, emailStyles } from './components'
+import {
+  ActionButton,
+  DataTable,
+  EmailShell,
+  PORTAL_URL,
+  emailStyles,
+} from './components'
 
 export interface PasswordResetEmailProps {
   name?: string
@@ -50,7 +56,7 @@ export default PasswordResetEmail
 
 export const preview: PasswordResetEmailProps = {
   name: 'Ananya Sharma',
-  resetUrl: 'https://portal.example.edu/reset-password?token=preview-token',
+  resetUrl: `${PORTAL_URL}/reset-password?token=preview-token`,
   expiresAt: '09 Dec 2026, 15:02 IST',
-  portalUrl: 'https://portal.example.edu/login',
+  portalUrl: `${PORTAL_URL}/login`,
 }

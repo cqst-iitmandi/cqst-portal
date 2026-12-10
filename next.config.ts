@@ -23,6 +23,9 @@ const nextConfig: NextConfig = {
   compress: true,
   // Self-hosted on the CQST server: emit a minimal server bundle.
   output: 'standalone',
+  // Email rendering uses react-dom/server inside route handlers; keep it out of
+  // the bundler graph so Turbopack does not treat it as a client import.
+  serverExternalPackages: ['react-dom'],
   experimental: {
     optimizePackageImports: ['lucide-react', 'date-fns', 'motion'],
   },

@@ -1,15 +1,18 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { FolderKanban, Plus } from 'lucide-react'
+import { FolderKanban, GraduationCap, Plus } from 'lucide-react'
 
 import { buttonVariants } from '@/components/ui/button'
+import { Card, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp } from '@/components/ui/stamp'
 import {
+  day,
   period,
   projectStatusLabel,
   projectStatusStamp,
 } from '@/components/projects/labels'
+import { GuideRequestActions } from '@/components/projects/guide-request-actions'
 import { createClient } from '@/lib/supabase/server'
 import { hasAnyRole } from '@/lib/rbac'
 import { pluralise } from '@/lib/utils'
@@ -24,6 +27,30 @@ export default async function ProjectsPage() {
   const supabase = await createClient()
 
   const isCentre = hasAnyRole(session.roles, CENTRE_ROLES)
+
+  // Guide requests addressed to the signed-in professor are answered here:
+  // `/projects` is the surface both the office and faculty can reach, while
+  // `/admin` is closed to professors.
+  const { data: guideRows } = await supabase
+    .from('advisor_assignments')
+    .select('id, student_id, effective_from, created_at')
+    .eq('advisor_id', session.id)
+    .eq('status', 'pending')
+    .order('created_at', { ascending: false })
+    .limit(20)
+
+  const guideRequests = guideRows ?? []
+  const studentNames = new Map<string, string>()
+
+  if (guideRequests.length > 0) {
+    const studentIds = [...new Set(guideRequests.map((row) => row.student_id))]
+    const { data: students } = await supabase
+      .from('directory')
+      .select('id, full_name')
+      .in('id', studentIds)
+
+    for (const student of students ?? []) studentNames.set(student.id, student.full_name)
+  }
 
   let query = supabase
     .from('projects')
@@ -111,15 +138,82 @@ export default async function ProjectsPage() {
         </div>
 
         {session.status === 'active' ? (
-          <Link
-            href="/projects/new"
-            className={buttonVariants({ variant: 'primary', size: 'md' })}
-          >
-            <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
-            New project
-          </Link>
+          <div className="flex items-center gap-2">
+            <Link
+              href="/admin/groups"
+              className={buttonVariants({ variant: 'outline', size: 'md' })}
+            >
+              <GraduationCap aria-hidden="true" strokeWidth={1.75} className="size-4" />
+              Research groups
+            </Link>
+            <Link
+              href="/projects/new"
+              className={buttonVariants({ variant: 'primary', size: 'md' })}
+            >
+              <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
+              New project
+            </Link>
+          </div>
         ) : null}
       </header>
+
+      {guideRequests.length > 0 ? (
+        <Card>
+          <CardHeader>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <CardTitle className="text-base">Guide requests</CardTitle>
+                <p className="mt-1 text-[12px] text-ink-400">
+                  A scholar has asked you to be their guide. Accepting starts the assignment
+                  today; declining leaves them unassigned.
+                </p>
+              </div>
+              <StatusStamp variant="pending">{guideRequests.length} pending</StatusStamp>
+            </div>
+          </CardHeader>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[32rem] border-collapse text-left">
+              <thead>
+                <tr className="border-b border-line bg-paper">
+                  {['Scholar', 'Filed', 'Actions'].map((heading) => (
+                    <th
+                      key={heading}
+                      scope="col"
+                      className="text-stamp px-4 py-2.5 font-normal text-ink-400"
+                    >
+                      {heading === 'Actions' ? (
+                        <span className="sr-only">{heading}</span>
+                      ) : (
+                        heading
+                      )}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {guideRequests.map((request) => {
+                  const studentName = studentNames.get(request.student_id) ?? 'A scholar'
+
+                  return (
+                    <tr key={request.id} className="border-b border-line last:border-0">
+                      <td className="px-4 py-3 text-[13px] text-ink">{studentName}</td>
+                      <td className="px-4 py-3 text-[12px] whitespace-nowrap text-ink-500">
+                        {day(request.created_at.slice(0, 10))}
+                      </td>
+                      <td className="px-4 py-3">
+                        <GuideRequestActions
+                          assignmentId={request.id}
+                          studentName={studentName}
+                        />
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      ) : null}
 
       <p className="text-[11px] text-ink-400">
         {pluralise(projects.length, 'project')}

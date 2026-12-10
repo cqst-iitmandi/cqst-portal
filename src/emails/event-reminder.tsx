@@ -1,4 +1,10 @@
-import { ActionButton, DataTable, EmailShell, emailStyles } from './components'
+import {
+  ActionButton,
+  DataTable,
+  EmailShell,
+  PORTAL_URL,
+  emailStyles,
+} from './components'
 
 export interface EventReminderEmailProps {
   title: string
@@ -67,5 +73,5 @@ export const preview: EventReminderEmailProps = {
   startsAt: 'Thu 15 Jan 2027, 11:00 IST',
   offsetLabel: 'tomorrow',
   location: 'Seminar Hall, CQST, IIT Mandi',
-  portalUrl: 'https://portal.example.edu/calendar/quantum-sensing-nv',
+  portalUrl: `${PORTAL_URL}/calendar/quantum-sensing-nv`,
 }

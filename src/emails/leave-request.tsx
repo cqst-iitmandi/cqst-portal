@@ -4,6 +4,7 @@ import {
   DataTable,
   EmailShell,
   NoteBox,
+  PORTAL_URL,
   emailStyles,
   type EmailBalance,
 } from './components'
@@ -55,7 +56,7 @@ export function LeaveRequestEmail({
       previewText={`${applicantName} submitted a request for ${leaveType} (${totalDays} day${
         totalDays === 1 ? '' : 's'
       }) awaiting your recommendation.`}
-      eyebrow="Action required"
+      eyebrow="Stage 1 · Action required"
       heading="Leave request awaiting your recommendation"
       reference={reference}
       portalUrl={portalUrl}
@@ -63,9 +64,8 @@ export function LeaveRequestEmail({
       <p style={emailStyles.paragraph}>Dear {advisorName},</p>
       <p style={emailStyles.paragraph}>
         <strong style={emailStyles.strong}>{applicantName}</strong> has submitted a leave
-        request that needs your Stage 1 review. Under IIT Mandi leave rules, every
-        request is recommended or verified at Stage 1 before moving to the Chairperson of
-        CQST.
+        request that needs your Stage 1 review. Under IIT Mandi leave rules, every request
+        is recommended or verified at Stage 1 before moving to the Chairperson of CQST.
       </p>
 
       <DataTable
@@ -81,7 +81,9 @@ export function LeaveRequestEmail({
             ? [
                 {
                   label: 'Campus / station',
-                  value: leavingStation ? 'Leaving station (details in portal)' : 'On campus',
+                  value: leavingStation
+                    ? 'Leaving station (details in portal)'
+                    : 'On campus',
                 },
               ]
             : []),
@@ -110,14 +112,14 @@ export function LeaveRequestEmail({
         because mail scanners pre-fetch links and must never be able to approve a request.
       </p>
       <p style={emailStyles.small}>
-        Or open the portal:{' '}
+        This link is bound to your account and expires in seven days. If you are not the
+        advisor for this request, forward it to the CQST office and ignore the button.
+      </p>
+      <p style={emailStyles.small}>
+        Portal:{' '}
         <a href={portalUrl} style={emailStyles.link}>
           {portalUrl}
         </a>
-      </p>
-      <p style={emailStyles.small}>
-        This link is bound to your account and expires in seven days. If you are not the
-        advisor for this request, forward it to the CQST office and ignore the button.
       </p>
     </EmailShell>
   )
@@ -138,6 +140,6 @@ export const preview: LeaveRequestEmailProps = {
   leavingStation: true,
   taDutyHeld: false,
   balance: { entitled: 30, used: 9, pending: 3, available: 18 },
-  actionUrl: 'https://portal.example.edu/api/action?t=preview-token',
-  portalUrl: 'https://portal.example.edu/leave/CQST-LV-2026-0042',
+  actionUrl: `${PORTAL_URL}/api/action?t=preview-token`,
+  portalUrl: `${PORTAL_URL}/leave/CQST-LV-2026-0042`,
 }

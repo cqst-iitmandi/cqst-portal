@@ -232,7 +232,11 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
       }
     }
 
-    const { data: booking, error: bookingError } = await supabase
+    const decidedAt = new Date().toISOString()
+
+    // Every caller of a meeting is academic staff or the office, so the room
+    // hold follows the hall policy: staff bookings are confirmed on creation.
+    let { data: booking, error: bookingError } = await supabase
       .from('hall_bookings')
       .insert({
         room_id: room.id,
@@ -241,16 +245,45 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
         purpose: 'Meeting',
         starts_at: new Date(start).toISOString(),
         ends_at: new Date(end).toISOString(),
-        status: 'requested',
+        status: 'confirmed',
+        decided_by: session.id,
+        decided_at: decidedAt,
       })
       .select('id')
       .single()
+
+    // Pre-migration fallback: if the insert policy still insists on
+    // `status = 'requested'`, keep the meeting bookable as a request.
+    if (bookingError?.code === '42501') {
+      const retry = await supabase
+        .from('hall_bookings')
+        .insert({
+          room_id: room.id,
+          requested_by: session.id,
+          title: parsed.data.title,
+          purpose: 'Meeting',
+          starts_at: new Date(start).toISOString(),
+          ends_at: new Date(end).toISOString(),
+          status: 'requested',
+        })
+        .select('id')
+        .single()
+      booking = retry.data
+      bookingError = retry.error
+    }
 
     if (bookingError || !booking) {
       if (bookingError?.code === '23P01') {
         return {
           ok: false,
           message: 'That room was booked or blocked for the selected window. Pick another time.',
+        }
+      }
+      if (bookingError?.code === '42501') {
+        return {
+          ok: false,
+          message:
+            'The room could not be held for this meeting. Pick another time or hold it online.',
         }
       }
       console.error('createMeeting room booking failed', bookingError?.message)
@@ -314,6 +347,7 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
 
   if (roomBookingId) revalidatePath('/bookings')
   revalidatePath('/meetings')
+  revalidatePath('/calendar')
   return { ok: true, id: meeting.id }
 }
 
@@ -371,6 +405,7 @@ export async function respondToMeeting(
 
   revalidatePath('/meetings')
   revalidatePath(`/meetings/${meetingId}`)
+  revalidatePath('/calendar')
   return { ok: true }
 }
 
@@ -422,5 +457,6 @@ export async function cancelMeeting(id: string): Promise<ActionResult> {
 
   revalidatePath('/meetings')
   revalidatePath(`/meetings/${id}`)
+  revalidatePath('/calendar')
   return { ok: true }
 }

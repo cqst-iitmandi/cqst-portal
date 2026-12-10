@@ -167,6 +167,7 @@ const ALL: RoleKey[] = [
   'office',
   'phd',
   'mtech',
+  'postdoc',
   'project_staff',
 ]
 
@@ -335,6 +336,7 @@ export const USE_CASES: readonly UseCase[] = [
 export const ROLE_ORDER: readonly RoleKey[] = [
   'phd',
   'mtech',
+  'postdoc',
   'project_staff',
   'prof',
   'chair',
@@ -348,6 +350,7 @@ export const ROLE_SHORT: Record<RoleKey, string> = {
   prof: 'Professor',
   office: 'Office',
   phd: 'PhD',
+  postdoc: 'Postdoc',
   mtech: 'M.Tech',
   project_staff: 'Project staff',
 }

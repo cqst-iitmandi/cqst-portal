@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { sha256Hex } from '@/lib/crypto'
 import { canDecideClaims, canRaiseFor, canSubmitClaims } from '@/lib/access'
+import type { RoleKey } from '@/lib/rbac'
 import { getSession } from '@/server/auth/session'
 
 /**
@@ -38,11 +39,42 @@ const itemSchema = z.object({
   amount: z.coerce.number().positive().max(500_000),
 })
 
-const headerSchema = z.object({
-  title: z.string().trim().min(3).max(200),
-  purpose: z.string().trim().max(2000).optional(),
-  incurredOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a valid date'),
-})
+const headerSchema = z
+  .object({
+    title: z.string().trim().min(3).max(200),
+    purpose: z.string().trim().max(2000).optional(),
+    incurredOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a valid date'),
+    kind: z.enum(['bill', 'contingency']).default('bill'),
+    scheme: z.string().trim().max(200).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.kind === 'contingency' && (value.scheme?.length ?? 0) < 3) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['scheme'],
+        message: 'Name the contingency scheme this claim is charged to.',
+      })
+    }
+  })
+
+/**
+ * Contingency claims are funded from a scheme, so they are limited to the
+ * research/ faculty roles that hold one. M.Tech scholars keep the ordinary bill
+ * flow. `postdoc` is included conditionally by the role list because the role
+ * exists in this deployment (`rbac.ts`).
+ */
+const CONTINGENCY_CLAIMANT_ROLES: readonly RoleKey[] = [
+  'phd',
+  'postdoc',
+  'project_staff',
+  'prof',
+]
+
+function isLiveGrant(expiresAt: string | null): boolean {
+  if (expiresAt === null) return true
+  const ms = Date.parse(expiresAt)
+  return Number.isFinite(ms) && ms > Date.now()
+}
 
 export type ClaimResult =
   | { ok: true; id: string; ref: string }
@@ -96,6 +128,7 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
   const onBehalfOfRaw = String(formData.get('onBehalfOf') ?? '').trim()
   const note = String(formData.get('raisedByNote') ?? '').trim()
   const isProxy = onBehalfOfRaw.length > 0 && onBehalfOfRaw !== session.id
+  let claimantRoles: readonly RoleKey[] = session.roles
 
   if (isProxy) {
     if (!canRaiseFor(session.roles)) {
@@ -111,15 +144,25 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
       }
     }
 
-    const { data: target } = await admin
-      .from('profiles')
-      .select('id, status')
-      .eq('id', onBehalfOfRaw)
-      .maybeSingle()
+    const [{ data: target }, { data: targetRoleRows }] = await Promise.all([
+      admin
+        .from('profiles')
+        .select('id, status')
+        .eq('id', onBehalfOfRaw)
+        .maybeSingle(),
+      admin
+        .from('user_roles')
+        .select('role_key, expires_at')
+        .eq('user_id', onBehalfOfRaw),
+    ])
 
     if (!target || target.status !== 'active') {
       return { ok: false, message: 'The selected claimant must be an active member.' }
     }
+
+    claimantRoles = (targetRoleRows ?? [])
+      .filter((row) => isLiveGrant(row.expires_at))
+      .map((row) => row.role_key)
   } else {
     if (!canSubmitClaims(session.roles)) {
       return {
@@ -137,10 +180,23 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
     title: formData.get('title'),
     purpose: formData.get('purpose') ?? undefined,
     incurredOn: formData.get('incurredOn'),
+    kind: formData.get('kind') ?? 'bill',
+    scheme: formData.get('scheme') ?? undefined,
   })
 
   if (!header.success) {
     return { ok: false, message: header.error.issues[0]?.message ?? 'Check the form.' }
+  }
+
+  if (
+    header.data.kind === 'contingency' &&
+    !claimantRoles.some((role) => CONTINGENCY_CLAIMANT_ROLES.includes(role))
+  ) {
+    return {
+      ok: false,
+      message:
+        'Contingency claims are available to PhD scholars, project staff and faculty.',
+    }
   }
 
   let rawItems: unknown
@@ -190,6 +246,9 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
       title: header.data.title,
       purpose: header.data.purpose ?? null,
       incurred_on: header.data.incurredOn,
+      kind: header.data.kind,
+      scheme:
+        header.data.kind === 'contingency' ? (header.data.scheme ?? null) : null,
       status: 'submitted',
       submitted_at: new Date().toISOString(),
     })

@@ -58,7 +58,7 @@ export default async function ClaimDetailPage({
   const { data: claim } = await supabase
     .from('claims')
     .select(
-      'id, ref, title, purpose, incurred_on, total_amount, status, submitted_at, decision_note, claimant_id, raised_by, on_behalf_of, raised_by_note',
+      'id, ref, kind, scheme, title, purpose, incurred_on, total_amount, status, submitted_at, decision_note, claimant_id, raised_by, on_behalf_of, raised_by_note',
     )
     .eq('id', id)
     .maybeSingle()
@@ -113,6 +113,12 @@ export default async function ClaimDetailPage({
           <div>
             <p className="font-mono text-[11px] text-ink-400">
               {claim.ref ?? claim.id.slice(0, 8)}
+            </p>
+            <p className="mt-1 text-[12px] text-ink-500">
+              {claim.kind === 'contingency' ? 'Contingency claim' : 'Bill'}
+              {claim.kind === 'contingency' && claim.scheme
+                ? ` · Scheme: ${claim.scheme}`
+                : ''}
             </p>
             <h1 className="mt-1.5 font-display text-3xl leading-tight text-ink">
               {claim.title}

@@ -1,25 +1,42 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, ArrowRight, CalendarDays, Users } from 'lucide-react'
 
-import { EventForm } from '@/components/events/event-form'
+import { CALENDAR_COPY } from '@/components/calendar/copy'
+import { buttonVariants } from '@/components/ui/button'
 import { hasAnyRole, requirePageAccess } from '@/server/auth/guard'
 
-export const metadata: Metadata = { title: 'New event' }
+export const metadata: Metadata = { title: 'New calendar entry' }
 
 const CREATORS = ['prof', 'chair', 'office', 'super_admin'] as const
 
 /**
- * `/calendar` is open to every member, so the create route guards itself. The
- * action checks the same roles again; this only decides what is rendered.
+ * One unambiguous fork before the forms. Without it, "New" on the calendar
+ * silently assumed an event and meetings were only reachable from their own
+ * section.
  */
-export default async function NewEventPage() {
-  const session = await requirePageAccess('/calendar')
+export default async function NewCalendarEntryPage() {
+  const session = await requirePageAccess('/calendar/new')
 
   if (!hasAnyRole(session.roles, CREATORS)) {
     redirect('/calendar?error=read-only')
   }
+
+  const choices = [
+    {
+      href: '/calendar/new/event',
+      title: CALENDAR_COPY.eventCardTitle,
+      description: CALENDAR_COPY.eventCardDescription,
+      icon: CalendarDays,
+    },
+    {
+      href: '/meetings/new',
+      title: CALENDAR_COPY.meetingCardTitle,
+      description: CALENDAR_COPY.meetingCardDescription,
+      icon: Users,
+    },
+  ] as const
 
   return (
     <div className="space-y-7">
@@ -32,14 +49,46 @@ export default async function NewEventPage() {
           Calendar
         </Link>
 
-        <h1 className="mt-3 font-display text-3xl leading-tight text-ink">New event</h1>
+        <h1 className="mt-3 font-display text-3xl leading-tight text-ink">
+          {CALENDAR_COPY.newTitle}
+        </h1>
         <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-ink-500">
-          Enter the time as it appears in the brochure: it is recorded in IST. Leave it as
-          a draft until the speaker and venue are confirmed.
+          {CALENDAR_COPY.newDescription}
         </p>
       </div>
 
-      <EventForm />
+      <div className="grid gap-4 sm:grid-cols-2">
+        {choices.map((choice) => {
+          const Icon = choice.icon
+          return (
+            <Link
+              key={choice.href}
+              href={choice.href}
+              className="group flex flex-col rounded-sm border border-line bg-surface p-5 transition-colors duration-150 hover:border-gold"
+            >
+              <span className="inline-flex size-9 items-center justify-center rounded-sm border border-line bg-paper text-ink-600">
+                <Icon aria-hidden="true" strokeWidth={1.75} className="size-4" />
+              </span>
+              <span className="mt-4 font-display text-xl leading-tight text-ink">
+                {choice.title}
+              </span>
+              <span className="mt-1.5 flex-1 text-[13px] leading-relaxed text-ink-500">
+                {choice.description}
+              </span>
+              <span
+                className={buttonVariants({
+                  variant: 'outline',
+                  size: 'sm',
+                  className: 'mt-5 self-start group-hover:border-line-strong',
+                })}
+              >
+                Continue
+                <ArrowRight aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
+              </span>
+            </Link>
+          )
+        })}
+      </div>
     </div>
   )
 }

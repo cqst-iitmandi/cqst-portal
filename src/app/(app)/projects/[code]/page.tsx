@@ -48,11 +48,24 @@ export default async function ProjectDetailPage({
 
   const { data: members } = await supabase
     .from('project_members')
-    .select('id, user_id, member_role, status, joined_on, left_on')
+    .select('id, user_id, member_role, status, joined_on, left_on, stipend')
     .eq('project_id', project.id)
     .order('created_at', { ascending: true })
 
   const memberRows = members ?? []
+
+  // The PI's group, when they lead one. `prof_groups_read` is open to every
+  // signed-in member, so no service read is needed.
+  let piGroup: { id: string; name: string } | null = null
+  if (project.pi_id) {
+    const { data: group } = await supabase
+      .from('prof_groups')
+      .select('id, name')
+      .eq('advisor_id', project.pi_id)
+      .maybeSingle()
+
+    piGroup = group
+  }
 
   const personIds = [
     ...new Set([
@@ -88,6 +101,11 @@ export default async function ProjectDetailPage({
 
   const activeCount = memberRows.filter((member) => member.status === 'active').length
   const pendingCount = memberRows.filter((member) => member.status === 'pending').length
+
+  const staffRoles = ['jrf', 'srf', 'ra', 'staff']
+  const staffRows = memberRows.filter(
+    (member) => member.status === 'active' && staffRoles.includes(member.member_role),
+  )
 
   // The office nominates and the lead approves; a lead's appointment is final.
   const finalApproval = !isCentre || hasAnyRole(session.roles, ['super_admin', 'chair'])
@@ -135,11 +153,26 @@ export default async function ProjectDetailPage({
 
       <Card>
         <CardContent>
-          <dl className="grid grid-cols-2 gap-5 sm:grid-cols-4">
+          <dl className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5">
             <div>
               <dt className="text-stamp text-ink-400">Principal investigator</dt>
               <dd className="mt-1 text-[13px] leading-snug text-ink">
                 {pi?.full_name ?? 'Not visible'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-stamp text-ink-400">Group</dt>
+              <dd className="mt-1 text-[13px] leading-snug text-ink">
+                {piGroup ? (
+                  <Link
+                    href={`/admin/groups/${piGroup.id}`}
+                    className="rounded-xs hover:underline hover:underline-offset-4"
+                  >
+                    {piGroup.name}
+                  </Link>
+                ) : (
+                  '—'
+                )}
               </dd>
             </div>
             <div>
@@ -269,6 +302,68 @@ export default async function ProjectDetailPage({
                           status={member.status}
                           canManage={canApproveMembers}
                         />
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Project staff</CardTitle>
+          <p className="mt-1 text-[12px] text-ink-400">
+            Fellows and staff appointed to this project, separate from the investigators.
+          </p>
+        </CardHeader>
+
+        {staffRows.length === 0 ? (
+          <CardContent>
+            <p className="text-[13px] leading-relaxed text-ink-500">
+              No project staff appointed yet.
+            </p>
+          </CardContent>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[36rem] border-collapse text-left">
+              <thead>
+                <tr className="border-b border-line bg-paper">
+                  {['Member', 'Role', 'Stipend', 'Joined'].map((heading) => (
+                    <th
+                      key={heading}
+                      scope="col"
+                      className="text-stamp px-4 py-2.5 font-normal text-ink-400"
+                    >
+                      {heading}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {staffRows.map((member) => {
+                  const person = peopleById.get(member.user_id)
+
+                  return (
+                    <tr key={member.id} className="border-b border-line last:border-0">
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-2.5">
+                          <Avatar name={person?.full_name ?? 'Member'} size="sm" />
+                          <p className="truncate text-[13px] text-ink">
+                            {person?.full_name ?? 'Member not visible'}
+                          </p>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-[12px] text-ink-500">
+                        {memberRoleLabel(member.member_role)}
+                      </td>
+                      <td className="tnum px-4 py-3 font-mono text-[12px] whitespace-nowrap text-ink-500">
+                        {inr(member.stipend)}
+                      </td>
+                      <td className="px-4 py-3 text-[12px] whitespace-nowrap text-ink-500">
+                        {day(member.joined_on)}
                       </td>
                     </tr>
                   )
