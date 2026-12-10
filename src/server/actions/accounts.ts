@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
 import { getEmailProvider } from '@/server/email'
+import { portalAccessHtml, portalAccessText, PORTAL_HOSTNAME } from '@/server/email/access-hint'
 import { requirePageAccess } from '@/server/auth/guard'
 
 /**
@@ -119,13 +120,15 @@ export async function createAccount(input: unknown): Promise<ActionResult> {
       text:
         `An account has been created for you on the CQST Portal.\n\n` +
         `Email: ${parsed.data.email}\nTemporary password: ${password}\n\n` +
-        `Sign in at http://172.18.72.31:3000/login and change the password immediately.`,
+        `Sign in at ${PORTAL_HOSTNAME}/login and change the password immediately.\n\n` +
+        portalAccessText(),
       html:
         `<p>An account has been created for you on the <strong>CQST Portal</strong>.</p>` +
         `<p><strong>Email:</strong> ${parsed.data.email}<br>` +
         `<strong>Temporary password:</strong> <code>${password}</code></p>` +
-        `<p>Sign in at <a href="http://172.18.72.31:3000/login">http://172.18.72.31:3000/login</a> ` +
-        `and change the password immediately.</p>`,
+        `<p>Sign in at <a href="${PORTAL_HOSTNAME}/login">${PORTAL_HOSTNAME}/login</a> ` +
+        `and change the password immediately.</p>` +
+        portalAccessHtml(),
     })
   } catch {
     // The account exists; report that the mail failed so the office can retry.

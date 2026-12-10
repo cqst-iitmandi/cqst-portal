@@ -128,3 +128,34 @@ Roles: `super_admin`, `chair`, `prof`, `office`, `phd`, `project_staff`.
   network is not trusted.
 - `deploy/.env` and `.env.production` are 600 and gitignored.
 - Rotate the SSH password and the Gmail App Password periodically; both have appeared in chat.
+
+## Reaching the portal from campus
+
+Campus routers do not forward multicast .local traffic between VLANs, so hostels and
+academic blocks need a one-line hosts entry on the client machine:
+
+Windows (PowerShell as Administrator):
+```
+Add-Content -Path "$env:windir\System32\drivers\etc\hosts" -Value "
+172.18.72.31	cqst.local"
+```
+
+macOS / Linux:
+```
+echo "172.18.72.31 cqst.local" | sudo tee -a /etc/hosts
+```
+
+Then open `http://cqst.local`. The raw address `http://172.18.72.31:3000` needs no setup and
+is the backup given in every account email.
+
+**Port 80 requirement.** `http://cqst.local` with no `:3000` only resolves if something
+listens on port 80. Nothing does today; the app runs on 3000 under PM2. One of these is needed
+once, with sudo:
+
+- Reverse proxy on 80 (recommended): install Caddy or nginx and proxy `/` to
+  `127.0.0.1:3000`.
+- Or let Node bind 80:
+  `sudo setcap 'cap_net_bind_service=+ep' $(readlink -f $(command -v node))` and start the app
+  with `PORT=80`.
+
+Until then, `cqst.local:3000` works after the hosts entry, and the IP form works with no setup.
