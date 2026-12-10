@@ -1,0 +1,49 @@
+name: Deploy to CQST server
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: cqst-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package source
+        run: |
+          tar --exclude=.git --exclude=node_modules --exclude=.next \
+              --exclude=.env --exclude=.env.local -czf app.tgz .
+
+      - name: Upload to server
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          password: ${{ secrets.SSH_PASSWORD }}
+          source: app.tgz
+          target: /home/cqst_server
+          overwrite: true
+
+      - name: Build and restart
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          password: ${{ secrets.SSH_PASSWORD }}
+          command_timeout: 20m
+          script: |
+            set -e
+            mkdir -p /opt/cqst-services/cqst-portal
+            tar xzf /home/cqst_server/app.tgz -C /opt/cqst-services/cqst-portal
+            cd /opt/cqst-services/cqst-portal
+            npm ci --no-audit --no-fund
+            npm run build
+            pm2 restart cqst-nextjs || pm2 start npm --name cqst-nextjs -- start
+            pm2 save
+            rm -f /home/cqst_server/app.tgz
