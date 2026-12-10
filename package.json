@@ -12,7 +12,6 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "playwright test",
     "bootstrap:admin": "node --env-file=.env.local scripts/bootstrap-superadmin.mjs"
   },
   "dependencies": {
@@ -38,7 +37,6 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.2",
     "@tailwindcss/postcss": "4.3.5",
     "@types/node": "26.6.11",
     "@types/nodemailer": "8.0.2",

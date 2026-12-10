@@ -1,0 +1,215 @@
+'use server'
+
+import { randomBytes } from 'node:crypto'
+import { z } from 'zod'
+
+import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
+import { getEmailProvider } from '@/server/email'
+import { requirePageAccess } from '@/server/auth/guard'
+
+/**
+ * Account administration, own-profile editing and advisor assignment.
+ *
+ * Creating an account uses the Auth admin API because it must set a temporary
+ * password the user has never chosen. The password is generated, emailed once,
+ * and never stored in plain text.
+ */
+
+export type ActionResult = { ok: true; message?: string } | { ok: false; message: string }
+
+const ADMIN_ROLES: RoleKey[] = ['super_admin', 'office', 'chair']
+
+function randomPassword(): string {
+  // 18 bytes → 24 base64url characters; uppercase + symbol added for policy.
+  return `${randomBytes(18).toString('base64url')}Aa1!`
+}
+
+const createSchema = z.object({
+  email: z.string().trim().toLowerCase().pipe(z.email()),
+  fullName: z.string().trim().min(2).max(160),
+  role: z.string(),
+  department: z.string().trim().max(120).optional(),
+})
+
+export async function createAccount(input: unknown): Promise<ActionResult> {
+  const session = await requirePageAccess('/admin')
+
+  if (!session.roles.some((role) => ADMIN_ROLES.includes(role))) {
+    return { ok: false, message: 'You cannot create accounts.' }
+  }
+
+  const parsed = createSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the form.' }
+  }
+
+  if (!isRoleKey(parsed.data.role)) {
+    return { ok: false, message: 'Choose a valid role.' }
+  }
+
+  const role = parsed.data.role
+
+  if (role === 'super_admin' && !session.roles.includes('super_admin')) {
+    return { ok: false, message: 'Only a super administrator may create another one.' }
+  }
+
+  if (ROLES[role].rank >= ROLES[session.primaryRole].rank && role !== 'chair') {
+    return { ok: false, message: 'You cannot create an account at or above your own rank.' }
+  }
+
+  const domain = parsed.data.email.split('@')[1] ?? ''
+  const allowed = ['iitmandi.ac.in', 'students.iitmandi.ac.in']
+  if (!allowed.includes(domain)) {
+    return {
+      ok: false,
+      message: `Invitations are limited to ${allowed.join(' and ')}.`,
+    }
+  }
+
+  const password = randomPassword()
+  const admin = createAdminClient()
+
+  const { data: created, error: authError } = await admin.auth.admin.createUser({
+    email: parsed.data.email,
+    password,
+    email_confirm: true,
+    user_metadata: { full_name: parsed.data.fullName },
+  })
+
+  if (authError || !created.user) {
+    return { ok: false, message: authError?.message ?? 'Could not create the account.' }
+  }
+
+  const userId = created.user.id
+
+  const { error: profileError } = await admin.from('profiles').upsert(
+    {
+      id: userId,
+      email: parsed.data.email,
+      full_name: parsed.data.fullName,
+      department: parsed.data.department ?? null,
+      role_title: ROLES[role].label,
+      status: 'active',
+      consent_at: new Date().toISOString(),
+    },
+    { onConflict: 'id' },
+  )
+
+  if (profileError) {
+    await admin.auth.admin.deleteUser(userId).catch(() => {})
+    return { ok: false, message: profileError.message }
+  }
+
+  const { error: roleError } = await admin.from('user_roles').insert({
+    user_id: userId,
+    role_key: role,
+    granted_by: session.id,
+  })
+
+  if (roleError) {
+    return { ok: false, message: roleError.message }
+  }
+
+  // The temporary password is the only thing that must reach the person.
+  try {
+    await getEmailProvider().send({
+      to: [{ email: parsed.data.email, name: parsed.data.fullName }],
+      subject: 'Your CQST Portal account',
+      text:
+        `An account has been created for you on the CQST Portal.\n\n` +
+        `Email: ${parsed.data.email}\nTemporary password: ${password}\n\n` +
+        `Sign in at http://172.18.72.31:3000/login and change the password immediately.`,
+      html:
+        `<p>An account has been created for you on the <strong>CQST Portal</strong>.</p>` +
+        `<p><strong>Email:</strong> ${parsed.data.email}<br>` +
+        `<strong>Temporary password:</strong> <code>${password}</code></p>` +
+        `<p>Sign in at <a href="http://172.18.72.31:3000/login">http://172.18.72.31:3000/login</a> ` +
+        `and change the password immediately.</p>`,
+    })
+  } catch {
+    // The account exists; report that the mail failed so the office can retry.
+    return {
+      ok: false,
+      message:
+        'Account created, but the email could not be sent. Reset the password to issue a link.',
+    }
+  }
+
+  return { ok: true, message: `Account created. A temporary password was emailed to ${parsed.data.email}.` }
+}
+
+const profileSchema = z.object({
+  fullName: z.string().trim().min(2).max(160),
+  displayName: z.string().trim().max(160).optional(),
+  department: z.string().trim().max(120).optional(),
+  roleTitle: z.string().trim().max(120).optional(),
+})
+
+export async function updateOwnProfile(input: unknown): Promise<ActionResult> {
+  const session = await requirePageAccess('/profile')
+  const parsed = profileSchema.safeParse(input)
+
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the form.' }
+  }
+
+  const supabase = await createClient()
+  const { error } = await supabase
+    .from('profiles')
+    .update({
+      full_name: parsed.data.fullName,
+      display_name: parsed.data.displayName ?? null,
+      department: parsed.data.department ?? null,
+      role_title: parsed.data.roleTitle ?? null,
+    })
+    .eq('id', session.id)
+
+  if (error) return { ok: false, message: error.message }
+  return { ok: true, message: 'Profile updated.' }
+}
+
+const advisorSchema = z.object({
+  studentId: z.uuid(),
+  advisorId: z.uuid(),
+  reason: z.string().trim().min(5).max(400),
+})
+
+/**
+ * Sets the faculty advisor (guide) for a scholar. Ends any current primary
+ * assignment and inserts the new one, so exactly one guide is active.
+ */
+export async function assignAdvisor(input: unknown): Promise<ActionResult> {
+  const session = await requirePageAccess('/admin')
+
+  if (!session.roles.some((role) => ADMIN_ROLES.includes(role))) {
+    return { ok: false, message: 'You cannot change advisor assignments.' }
+  }
+
+  const parsed = advisorSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the form.' }
+  }
+
+  const supabase = await createClient()
+
+  const { error: endError } = await supabase
+    .from('advisor_assignments')
+    .update({ effective_to: new Date().toISOString().slice(0, 10) })
+    .eq('student_id', parsed.data.studentId)
+    .eq('is_primary', true)
+    .is('effective_to', null)
+
+  if (endError) return { ok: false, message: endError.message }
+
+  const { error: insertError } = await supabase.from('advisor_assignments').insert({
+    student_id: parsed.data.studentId,
+    advisor_id: parsed.data.advisorId,
+    is_primary: true,
+    effective_from: new Date().toISOString().slice(0, 10),
+  })
+
+  if (insertError) return { ok: false, message: insertError.message }
+
+  return { ok: true, message: 'Advisor assigned.' }
+}

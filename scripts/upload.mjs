@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /** Uploads a file to the server over SFTP. */
 import { Client } from 'ssh2'
-import { readFileSync } from 'node:fs'
 
 const host = process.env.SSH_HOST
 const username = process.env.SSH_USER

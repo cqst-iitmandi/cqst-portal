@@ -6,10 +6,12 @@ import {
   DoorOpen,
   FileText,
   FolderKanban,
+  GraduationCap,
   LayoutDashboard,
   Megaphone,
   ReceiptIndianRupee,
   ShieldCheck,
+  UserPlus,
   Users,
   type LucideIcon,
 } from 'lucide-react'
@@ -74,6 +76,9 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     label: 'Administration',
     items: [
       { href: '/projects', label: 'Projects', icon: FolderKanban, roles: ACADEMIC_STAFF },
+      { href: '/admin/users', label: 'Accounts', icon: Users, roles: STAFF },
+      { href: '/admin/users/new', label: 'New account', icon: UserPlus, roles: STAFF },
+      { href: '/admin/advisees', label: 'Advisors', icon: GraduationCap, roles: STAFF },
       { href: '/admin', label: 'Administration', icon: ShieldCheck, roles: STAFF },
     ],
   },

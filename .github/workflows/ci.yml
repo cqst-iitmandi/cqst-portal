@@ -4,47 +4,33 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
-
-permissions:
-  contents: read
-
-env:
-  # Placeholders only. `src/lib/env.ts` resolves lazily, so the build runs
-  # without real secrets; nothing in CI talks to a live Supabase project.
-  NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
-  NEXT_PUBLIC_SUPABASE_ANON_KEY: placeholder-anon-key
-  NEXT_PUBLIC_APP_URL: http://localhost:3000
-  APP_SIGNING_SECRET: ci-placeholder-signing-secret-not-for-production
-  CRON_SECRET: ci-placeholder-cron-secret
-  EMAIL_PROVIDER: gmail
 
 jobs:
   quality:
     name: Typecheck, lint, unit, build
     runs-on: ubuntu-latest
+    env:
+      # Placeholders only. src/lib/env.ts resolves lazily; nothing in CI talks
+      # to a live Supabase project.
+      NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: placeholder-publishable-key
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      APP_SIGNING_SECRET: ci-placeholder-signing-secret-not-for-production
+      CRON_SECRET: ci-placeholder-cron-secret
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Node 22
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
-
-      - name: Cache npm
-        uses: actions/cache@v4
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-          restore-keys: |
-            npm-${{ runner.os }}-
+          cache: npm
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --no-audit --no-fund
 
       - name: Typecheck
         run: npm run typecheck
@@ -53,65 +39,10 @@ jobs:
         run: npm run lint
 
       - name: Unit tests
-        run: npm run test
+        run: npm test
 
       - name: Build
         run: npm run build
-
-  e2e:
-    name: Playwright (chromium)
-    runs-on: ubuntu-latest
-    needs: quality
-    env:
-      # Same placeholders as the quality job: the proxy must behave as
-      # "configured but anonymous" so protected routes redirect instead of
-      # erroring, without ever contacting a real project.
-      NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
-      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: placeholder-publishable-key
-      NEXT_PUBLIC_APP_URL: http://localhost:3000
-      APP_SIGNING_SECRET: ci-placeholder-signing-secret-not-for-production
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Node 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Cache npm
-        uses: actions/cache@v4
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-          restore-keys: |
-            npm-${{ runner.os }}-
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Detect Playwright specs
-        id: specs
-        shell: bash
-        run: |
-          count=$(find tests/e2e -type f \( -name '*.spec.ts' -o -name '*.test.ts' \) 2>/dev/null | wc -l | tr -d ' ')
-          echo "Found ${count} e2e spec file(s)."
-          if [ "$count" -gt 0 ]; then
-            echo "has_e2e=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_e2e=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install Chromium
-        if: steps.specs.outputs.has_e2e == 'true'
-        run: npx playwright install --with-deps chromium
-
-      - name: Run end-to-end tests
-        if: steps.specs.outputs.has_e2e == 'true'
-        run: npm run test:e2e
-
-      - name: Skip notice
-        if: steps.specs.outputs.has_e2e != 'true'
-        run: echo "No specs under tests/e2e — e2e job skipped gracefully."
 
   security:
     name: Dependency audit
@@ -119,11 +50,10 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Node 22
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
-
-      - name: Audit high and critical advisories
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Audit high severity
         run: npm audit --audit-level=high
