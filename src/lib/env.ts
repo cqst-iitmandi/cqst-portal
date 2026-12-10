@@ -63,6 +63,32 @@ export const env = {
   get gmailAppPassword() {
     return read('GMAIL_APP_PASSWORD')?.replace(/\s+/g, '')
   },
+  /** OAuth2 alternative when App Passwords are unavailable on the account. */
+  get gmailOauthClientId() {
+    return read('GMAIL_OAUTH_CLIENT_ID')
+  },
+  get gmailOauthClientSecret() {
+    return read('GMAIL_OAUTH_CLIENT_SECRET')
+  },
+  get gmailOauthRefreshToken() {
+    return read('GMAIL_OAUTH_REFRESH_TOKEN')
+  },
+  /** Generic SMTP (institute relay, Brevo, Mailgun, Postmark SMTP). */
+  get smtpHost() {
+    return read('SMTP_HOST')
+  },
+  get smtpPort() {
+    return Number(read('SMTP_PORT') ?? '587')
+  },
+  get smtpSecure() {
+    return read('SMTP_SECURE') === 'true'
+  },
+  get smtpUser() {
+    return read('SMTP_USER')
+  },
+  get smtpPassword() {
+    return read('SMTP_PASS')
+  },
   get gmailInboundLabel() {
     return read('GMAIL_INBOUND_LABEL') ?? 'CQST'
   },

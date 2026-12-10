@@ -14,7 +14,11 @@ export const dynamic = 'force-dynamic'
 export async function GET(): Promise<Response> {
   const checks: Record<string, boolean> = {
     configured: Boolean(env.supabaseUrl && env.supabaseAnonKey),
-    mail: Boolean(env.gmailUser && env.gmailAppPassword),
+    mail: Boolean(
+      (env.gmailUser && env.gmailAppPassword) ||
+        (env.gmailUser && env.gmailOauthClientId && env.gmailOauthRefreshToken) ||
+        (env.smtpHost && env.smtpUser && env.smtpPassword),
+    ),
     signing: Boolean(env.signingSecret),
   }
 

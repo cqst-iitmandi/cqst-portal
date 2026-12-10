@@ -126,17 +126,42 @@ export class GmailSmtpProvider implements EmailProvider {
   private getTransporter(): Transporter | null {
     const user = env.gmailUser
     const pass = env.gmailAppPassword
-    if (!user || !pass) return null
+
+    if (!user) return null
+
+    /*
+     * Two ways to authenticate. App Passwords require 2-Step Verification and
+     * are unavailable on some managed accounts; OAuth2 works where the App
+     * Password page refuses. OAuth2 is used when its three values are present.
+     */
+    const clientId = process.env.GMAIL_OAUTH_CLIENT_ID
+    const clientSecret = process.env.GMAIL_OAUTH_CLIENT_SECRET
+    const refreshToken = process.env.GMAIL_OAUTH_REFRESH_TOKEN
+
+    const auth =
+      clientId && clientSecret && refreshToken
+        ? {
+            type: 'OAuth2' as const,
+            user,
+            clientId,
+            clientSecret,
+            refreshToken,
+          }
+        : pass
+          ? { user, pass }
+          : null
+
+    if (!auth) return null
 
     if (!this.transporter) {
       // `pool` is intentionally off: each cron invocation is short-lived and a
-      // pooled socket would outlive the serverless function. The app password
-      // is never logged — the transport has no logger configured.
+      // pooled socket would outlive the serverless function. Credentials are
+      // never logged — the transport has no logger configured.
       this.transporter = createTransport({
         host: SMTP_HOST,
         port: SMTP_PORT,
         secure: true,
-        auth: { user, pass },
+        auth,
       })
     }
     return this.transporter

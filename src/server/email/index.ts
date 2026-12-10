@@ -3,6 +3,7 @@ import 'server-only'
 import { env } from '@/lib/env'
 
 import { GmailImapProvider, GmailSmtpProvider } from './gmail'
+import { SmtpProvider } from './smtp'
 import type { EmailProvider, InboundProvider } from './types'
 
 export type {
@@ -49,13 +50,15 @@ export function getEmailProvider(): EmailProvider {
       return smtpProvider
     case 'resend':
     case 'postmark':
-    case 'smtp':
       throw new NotConfiguredError(env.emailProvider)
+    case 'smtp':
+      smtpProvider ??= new SmtpProvider()
+      return smtpProvider
     default:
       // EMAIL_PROVIDER is env input, so the union above cannot be trusted at
       // runtime; fail loudly instead of returning undefined to the dispatcher.
       throw new Error(
-        `Unknown EMAIL_PROVIDER "${String(env.emailProvider)}". Supported values: gmail.`,
+        `Unknown EMAIL_PROVIDER "${String(env.emailProvider)}". Supported values: gmail, smtp.`,
       )
   }
 }
