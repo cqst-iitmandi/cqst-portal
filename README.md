@@ -1,3 +1,5 @@
+> **Deployment:** this portal runs on-premise at `http://172.18.72.31:3000` (PM2 + local Supabase). See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md). Any Vercel or hosted-Supabase instructions below are historical.
+
 # CQST Portal
 
 Invitation-only portal for the Centre for Quantum Science and Technologies, IIT Mandi — leave, events, academic travel and institutional communication in one verifiable system.

@@ -118,3 +118,5 @@ docker exec -i supabase_db_cqst-portal pg_restore -U postgres -d postgres --clea
 | Emails not sent | `GMAIL_APP_PASSWORD` in `deploy/.env`; Gmail requires 2-step verification |
 | Health reports `storage: false` | `supabase_storage_cqst-portal` not running |
 | Backup "storage volume not found" | `docker volume ls` and set `STORAGE_VOLUME` |
+
+> **As deployed:** the live portal uses PM2 (`cqst-nextjs`) and the local Supabase stack on 172.18.72.31, not the Docker Compose file below. The Compose file remains a valid alternative. Authoritative steps: [../docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md).

@@ -189,3 +189,12 @@ Report suspected vulnerabilities privately to the CQST office at `cqst.internal@
 - [ ] Backup restore drill passed and hash chain re-verified after restore.
 - [ ] Retention purge dry-run reviewed; legal-hold exception tested.
 - [ ] Incident contacts printed and stored with the runbook.
+
+---
+
+## On-premise notes (current)
+
+- Hosted at 172.18.72.31 over LAN HTTP; no TLS. Add a reverse proxy before exposing beyond the centre network.
+- Postgres, auth, REST and storage bind to the host; restrict 54321/54322 to loopback if the network is untrusted.
+- MFA is enabled in GoTrue but not yet enforced by the application (see AS-BUILT.md).
+- Rotate the SSH password and Gmail App Password; both have appeared in chat.

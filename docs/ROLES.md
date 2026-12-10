@@ -207,3 +207,17 @@ This page follows the shipped permission set in `src/lib/rbac.ts` and the task r
 - [Operations runbook](./RUNBOOK.md)
 - [Security model](./SECURITY.md)
 - [Role guides](./guides/README.md)
+
+---
+
+## Access, MFA and environment (current)
+
+- The portal is served at `http://172.18.72.31:3000` on the IIT Mandi network.
+- Accounts are invitation-only; public sign-up is disabled in GoTrue.
+- Invitations are limited to `iitmandi.ac.in` and `students.iitmandi.ac.in`.
+- GoTrue has TOTP enabled. Policy requires MFA for **super_admin**, **chair** and **prof**.
+- **Enforcement status:** the application does not yet require an AAL2 session. A privileged
+  user can currently sign in with a password alone. This is a known gap, recorded in
+  [AS-BUILT.md](./AS-BUILT.md).
+- The first account, `cqst.internal@gmail.com`, is the super administrator and should have
+  its password rotated at first sign-in.
