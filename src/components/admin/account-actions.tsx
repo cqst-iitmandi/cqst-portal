@@ -1,8 +1,10 @@
 'use client'
 
 import { useState } from 'react'
+import Link from 'next/link'
+import { Copy, Mail, UserRound } from 'lucide-react'
 
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import {
   grantRole,
   revokeRole,
@@ -11,7 +13,7 @@ import {
 } from '@/server/actions/admin'
 import type { RoleKey } from '@/types/database'
 import type { AccountCapabilities, AdminActionResult } from './types'
-import { resetAccountPassword } from '@/server/actions/accounts'
+import { resendWelcomeEmail, resetAccountPassword } from '@/server/actions/accounts'
 import { adminCopy } from './copy'
 import { hasAccountActions } from './permissions'
 import { ReasonDialog } from './reason-dialog'
@@ -22,6 +24,7 @@ type DialogState = 'hold' | 'block' | 'transfer' | 'roles' | null
 export interface AccountActionsProps {
   accountId: string
   accountName: string
+  accountEmail: string
   heldRoles: readonly RoleKey[]
   capabilities: AccountCapabilities
   status?: string
@@ -36,6 +39,7 @@ export interface AccountActionsProps {
 export function AccountActions({
   accountId,
   accountName,
+  accountEmail,
   heldRoles,
   capabilities,
   status,
@@ -50,6 +54,9 @@ export function AccountActions({
   const isRow = layout === 'row'
   const showRoles =
     capabilities.grantableRoles.length > 0 || capabilities.revocableRoles.length > 0
+  // Credential mail stays with the same roles that may hold or block: the
+  // action re-checks super_admin / chair / office on the server.
+  const canManageCredentials = !isSelf && (capabilities.canBlock || capabilities.canHold)
   const buttonClass = isRow ? undefined : 'w-full justify-start'
 
   function open(next: DialogState) {
@@ -84,12 +91,31 @@ export function AccountActions({
     }
   }
 
-  if (!hasAccountActions(capabilities)) {
-    return (
-      <p className="text-[11px] leading-relaxed text-ink-400">
-        {isSelf ? adminCopy.actions.selfProtected : adminCopy.common.noActions}
-      </p>
-    )
+  async function copyEmail() {
+    setError(null)
+    setNotice(null)
+
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(accountEmail)
+      } else {
+        // The clipboard API needs a secure context; the LAN address is HTTP, so
+        // keep a fallback for the office machines that use it.
+        const field = document.createElement('textarea')
+        field.value = accountEmail
+        field.setAttribute('readonly', '')
+        field.style.position = 'fixed'
+        field.style.opacity = '0'
+        document.body.appendChild(field)
+        field.select()
+        const copied = document.execCommand('copy')
+        document.body.removeChild(field)
+        if (!copied) throw new Error('Clipboard copy failed.')
+      }
+      setNotice(`Copied ${accountEmail}.`)
+    } catch {
+      setError(`Could not copy the address. It is ${accountEmail}.`)
+    }
   }
 
   return (
@@ -97,6 +123,17 @@ export function AccountActions({
       <div
         className={isRow ? 'flex flex-wrap items-center gap-1.5' : 'flex flex-col gap-2'}
       >
+        {isRow ? (
+          <Link
+            href={`/admin/users/${accountId}`}
+            className={buttonVariants({ variant: 'ghost', size: 'sm', className: buttonClass })}
+            aria-label={`View the profile of ${accountName}`}
+          >
+            <UserRound aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
+            View profile
+          </Link>
+        ) : null}
+
         {capabilities.canActivate && status !== 'active' ? (
           <Button
             type="button"
@@ -126,7 +163,7 @@ export function AccountActions({
           </Button>
         ) : null}
 
-        {!isSelf && (capabilities.canBlock || capabilities.canHold) ? (
+        {canManageCredentials ? (
           <Button
             type="button"
             variant="ghost"
@@ -140,6 +177,35 @@ export function AccountActions({
             Reset password
           </Button>
         ) : null}
+
+        {canManageCredentials ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={buttonClass}
+            loading={busy === 'welcome'}
+            disabled={busy !== null && busy !== 'welcome'}
+            onClick={() => run('welcome', () => resendWelcomeEmail(accountId))}
+            aria-label={`Resend the welcome email to ${accountName}`}
+          >
+            <Mail aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
+            Resend welcome
+          </Button>
+        ) : null}
+
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className={buttonClass}
+          disabled={busy !== null}
+          onClick={() => void copyEmail()}
+          aria-label={`Copy the email address of ${accountName}`}
+        >
+          <Copy aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
+          Copy email
+        </Button>
 
         {capabilities.canBlock ? (
           <Button
@@ -200,6 +266,12 @@ export function AccountActions({
       {error && dialog === null ? (
         <p role="alert" className="text-[11px] leading-relaxed text-danger">
           {error}
+        </p>
+      ) : null}
+
+      {isSelf && !hasAccountActions(capabilities) ? (
+        <p className="text-[11px] leading-relaxed text-ink-400">
+          {adminCopy.actions.selfProtected}
         </p>
       ) : null}
 

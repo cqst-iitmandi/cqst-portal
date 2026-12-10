@@ -5,6 +5,7 @@ import { Download, Plus, ReceiptIndianRupee } from 'lucide-react'
 import { buttonVariants } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
+import { routeSummary } from '@/components/claims/routing'
 import {
   canDecideClaims,
   canRaiseFor as canRaiseForRole,
@@ -84,7 +85,9 @@ export default async function ClaimsPage({
 
   let query = supabase
     .from('claims')
-    .select('id, ref, kind, scheme, title, incurred_on, total_amount, status, created_at')
+    .select(
+      'id, ref, kind, scheme, title, incurred_on, total_amount, status, stage, route, created_at',
+    )
 
   if (kindFilter !== 'all') {
     query = query.eq('kind', kindFilter)
@@ -106,7 +109,8 @@ export default async function ClaimsPage({
           <h1 className="mt-2 font-display text-3xl leading-tight text-ink">Claims</h1>
           <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-ink-500">
             Submit a bill or a contingency claim with a receipt for each line item.
-            The office reviews and approves the claim.
+            Bills are decided by the office; a contingency claim goes to your guide,
+            and scholars&rsquo; claims then to the Chairperson.
           </p>
         </div>
 
@@ -218,6 +222,11 @@ export default async function ClaimsPage({
                     {row.kind === 'contingency' && row.scheme ? (
                       <p className="mt-0.5 max-w-[12rem] truncate text-[11px] text-ink-400">
                         {row.scheme}
+                      </p>
+                    ) : null}
+                    {row.kind === 'contingency' ? (
+                      <p className="mt-0.5 text-[11px] text-ink-400">
+                        {routeSummary(row.route, row.stage)}
                       </p>
                     ) : null}
                   </td>

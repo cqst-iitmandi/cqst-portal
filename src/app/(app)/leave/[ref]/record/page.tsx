@@ -8,6 +8,7 @@ import { requirePageAccess } from '@/server/auth/guard'
 import { ReportSheet } from '@/server/reports/sheet'
 
 import { loadLeaveRecordReport } from './_data'
+import { PrintButton } from './print-button'
 
 export const metadata: Metadata = {
   title: 'Leave Form — Official Record',
@@ -35,11 +36,12 @@ export default async function LeaveRecordPrintPage({
             Back to request
           </Link>
           <span className="text-[12px] text-ink-400">
-            Print with Ctrl+P / ⌘P, or download the A4 PDF.
+            Print this page, or download the A4 PDF.
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <PrintButton />
           <a
             href={`/leave/${bundle.tail}/record/pdf`}
             className={buttonVariants({ variant: 'primary', size: 'sm' })}

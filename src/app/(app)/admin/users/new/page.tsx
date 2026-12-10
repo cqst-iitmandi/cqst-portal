@@ -3,14 +3,15 @@ import Link from 'next/link'
 import { ArrowLeft } from 'lucide-react'
 
 import { CreateAccountForm } from '@/components/admin/create-account-form'
+import { creatableRoles } from '@/components/admin/permissions'
 import { requirePageAccess } from '@/server/auth/guard'
 
 export const metadata: Metadata = { title: 'New account' }
 
 export default async function NewAccountPage() {
   const session = await requirePageAccess('/admin/users/new')
-  const canCreateSuper = session.roles.includes('super_admin')
-  const canCreateChair = canCreateSuper || session.roles.includes('office')
+  const canCreateSuperAdmin = session.roles.includes('super_admin')
+  const allowedRoles = creatableRoles(session.roles)
 
   return (
     <div className="space-y-7">
@@ -36,7 +37,10 @@ export default async function NewAccountPage() {
           Your account is not active, so new accounts cannot be created.
         </p>
       ) : (
-        <CreateAccountForm canCreateSuper={canCreateSuper} canCreateChair={canCreateChair} />
+        <CreateAccountForm
+          creatableRoles={allowedRoles}
+          canCreateSuperAdmin={canCreateSuperAdmin}
+        />
       )}
     </div>
   )

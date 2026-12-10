@@ -5,7 +5,8 @@ import { z } from 'zod'
 
 import { env, isEmailDomainAllowed } from '@/lib/env'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
-import { isPrivileged, isRoleKey, ROLE_KEYS, ROLES, type RoleKey } from '@/lib/rbac'
+import { isPrivileged, isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
+import { canCreateRole } from '@/components/admin/permissions'
 import { getEmailProvider } from '@/server/email'
 import { portalAccessHtml, portalAccessText, PORTAL_URL } from '@/server/email/access-hint'
 import { requirePageAccess } from '@/server/auth/guard'
@@ -22,7 +23,6 @@ import type { SessionUser } from '@/server/auth/session'
 export type ActionResult = { ok: true; message?: string } | { ok: false; message: string }
 
 const ADMIN_ROLES: RoleKey[] = ['super_admin', 'office', 'chair']
-const CHAIR_CREATABLE_ROLES: RoleKey[] = ['prof', 'office', 'phd', 'mtech', 'project_staff']
 
 type SessionWithMfa = SessionUser & {
   aal?: 'aal1' | 'aal2' | null
@@ -39,23 +39,6 @@ async function hasRequiredAal(session: SessionWithMfa): Promise<boolean> {
   return data?.currentLevel === 'aal2'
 }
 
-function creatableRolesFor(actorRoles: readonly RoleKey[]): Set<RoleKey> {
-  const allowed = new Set<RoleKey>()
-  if (actorRoles.includes('super_admin')) {
-    for (const r of ROLE_KEYS) allowed.add(r)
-    return allowed
-  }
-  if (actorRoles.includes('office')) {
-    for (const r of ROLE_KEYS) {
-      if (r !== 'super_admin') allowed.add(r)
-    }
-  }
-  if (actorRoles.includes('chair')) {
-    for (const r of CHAIR_CREATABLE_ROLES) allowed.add(r)
-  }
-  return allowed
-}
-
 function randomPassword(): string {
   // 18 bytes → 24 base64url characters; uppercase + symbol added for policy.
   return `${randomBytes(18).toString('base64url')}Aa1!`
@@ -66,6 +49,8 @@ const createSchema = z.object({
   fullName: z.string().trim().min(2).max(160),
   role: z.string(),
   department: z.string().trim().max(120).optional(),
+  /** Explicit acknowledgement for the one role that is not strictly below anyone. */
+  confirmSuperAdmin: z.boolean().optional(),
 })
 
 export async function createAccount(input: unknown): Promise<ActionResult> {
@@ -96,15 +81,24 @@ export async function createAccount(input: unknown): Promise<ActionResult> {
   }
 
   const role = parsed.data.role
-  const allowedRoles = creatableRolesFor(session.roles)
 
-  if (!allowedRoles.has(role)) {
+  // Strict hierarchy: the new role must sit strictly below the actor's highest
+  // role. `super_admin` is the one exception and needs an explicit confirmation,
+  // because a second super administrator is never implied by rank.
+  if (role === 'super_admin') {
+    if (!session.roles.includes('super_admin')) {
+      return { ok: false, message: 'Only a super administrator may create another one.' }
+    }
+    if (parsed.data.confirmSuperAdmin !== true) {
+      return {
+        ok: false,
+        message: 'Confirm that you intend to create another super administrator.',
+      }
+    }
+  } else if (!canCreateRole(session.roles, role)) {
     return {
       ok: false,
-      message:
-        role === 'super_admin'
-          ? 'Only a super administrator may create another one.'
-          : 'Your role cannot create an account with that role.',
+      message: 'Your role cannot create an account with that role. Accounts are created below your own rank.',
     }
   }
 
@@ -376,16 +370,48 @@ export async function assignAdvisor(input: unknown): Promise<ActionResult> {
   return { ok: true, message: 'Advisor assigned.' }
 }
 
-const resetSchema = z.object({ userId: z.uuid() })
+const recoverySchema = z.object({ userId: z.uuid() })
 
-export async function resetAccountPassword(userId: string): Promise<ActionResult> {
+type AccountAdministrator =
+  | { ok: true; session: SessionUser }
+  | { ok: false; message: string }
+
+/**
+ * Shared gate for credential actions. Reset and resend are limited to the
+ * super administrator, the chair and the office — never the wider admin surface.
+ */
+async function loadAccountAdministrator(): Promise<AccountAdministrator> {
   const session = await requirePageAccess('/admin')
 
-  if (!session.roles.some((role) => ADMIN_ROLES.includes(role))) {
-    return { ok: false, message: 'You cannot reset passwords.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Your account is not active.' }
   }
 
-  const parsed = resetSchema.safeParse({ userId })
+  if (!session.roles.some((role) => ADMIN_ROLES.includes(role))) {
+    return { ok: false, message: 'You cannot manage account credentials.' }
+  }
+
+  if (isPrivileged(session.roles) && !(await hasRequiredAal(session))) {
+    return {
+      ok: false,
+      message: 'Complete two-factor authentication (AAL2) before managing account credentials.',
+    }
+  }
+
+  return { ok: true, session }
+}
+
+type RecoveryPurpose = 'reset' | 'welcome'
+
+/**
+ * Issues a single-use recovery link and emails it. No password is ever
+ * generated, stored or returned to the caller: the person chooses their own.
+ */
+async function sendRecoveryEmail(
+  userId: string,
+  purpose: RecoveryPurpose,
+): Promise<ActionResult> {
+  const parsed = recoverySchema.safeParse({ userId })
   if (!parsed.success) {
     return { ok: false, message: 'Unknown account.' }
   }
@@ -393,7 +419,7 @@ export async function resetAccountPassword(userId: string): Promise<ActionResult
   const admin = createAdminClient()
   const { data: profile } = await admin
     .from('profiles')
-    .select('email')
+    .select('email, full_name')
     .eq('id', parsed.data.userId)
     .maybeSingle()
 
@@ -402,31 +428,70 @@ export async function resetAccountPassword(userId: string): Promise<ActionResult
   const { data, error } = await admin.auth.admin.generateLink({
     type: 'recovery',
     email: profile.email,
-    options: { redirectTo: 'http://172.18.72.31:3000/auth/callback?next=/reset-password' },
+    options: { redirectTo: `${env.appUrl}/auth/callback?next=/reset-password` },
   })
 
   const link = data?.properties?.action_link
 
   if (error || !link) {
-    return { ok: false, message: error?.message ?? 'Could not create a reset link.' }
+    return { ok: false, message: error?.message ?? 'Could not create a recovery link.' }
   }
+
+  const name = profile.full_name?.trim() || profile.email
+  const isWelcome = purpose === 'welcome'
 
   try {
     await getEmailProvider().send({
-      to: [{ email: profile.email }],
-      subject: 'Reset your CQST Portal password',
-      text:
-        `A password reset was requested for your CQST Portal account.\n\n` +
-        `Open this single-use link to choose a new password:\n${link}\n\n` +
-        `If you did not ask for this, ignore the message; your password is unchanged.`,
-      html:
-        `<p>A password reset was requested for your <strong>CQST Portal</strong> account.</p>` +
-        `<p><a href="${link}">Choose a new password</a> (single use).</p>` +
-        `<p>If you did not ask for this, ignore the message; your password is unchanged.</p>`,
+      to: [{ email: profile.email, name: profile.full_name }],
+      subject: isWelcome
+        ? 'Your CQST Portal account is ready'
+        : 'Reset your CQST Portal password',
+      text: isWelcome
+        ? `Hello ${name},\n\n` +
+          `Your CQST Portal account is ready. Choose a password with this single-use link:\n` +
+          `${link}\n\n` +
+          `If you were not expecting this account, contact the CQST office.\n\n` +
+          portalAccessText()
+        : `A password reset was requested for your CQST Portal account.\n\n` +
+          `Open this single-use link to choose a new password:\n${link}\n\n` +
+          `If you did not ask for this, ignore the message; your password is unchanged.`,
+      html: isWelcome
+        ? `<p>Hello ${name},</p>` +
+          `<p>Your <strong>CQST Portal</strong> account is ready. ` +
+          `<a href="${link}">Choose a password</a> with this single-use link.</p>` +
+          `<p>If you were not expecting this account, contact the CQST office.</p>` +
+          portalAccessHtml()
+        : `<p>A password reset was requested for your <strong>CQST Portal</strong> account.</p>` +
+          `<p><a href="${link}">Choose a new password</a> (single use).</p>` +
+          `<p>If you did not ask for this, ignore the message; your password is unchanged.</p>`,
     })
   } catch {
-    return { ok: false, message: 'Reset link created, but the email could not be sent.' }
+    return {
+      ok: false,
+      message: isWelcome
+        ? 'Welcome link created, but the email could not be sent.'
+        : 'Reset link created, but the email could not be sent.',
+    }
   }
 
-  return { ok: true, message: `Reset link emailed to ${profile.email}.` }
+  return {
+    ok: true,
+    message: isWelcome
+      ? `Welcome email sent to ${profile.email}.`
+      : `Reset link emailed to ${profile.email}.`,
+  }
+}
+
+/** Super admin, chair or office: emails a single-use password reset link. */
+export async function resetAccountPassword(userId: string): Promise<ActionResult> {
+  const guard = await loadAccountAdministrator()
+  if (!guard.ok) return { ok: false, message: guard.message }
+  return sendRecoveryEmail(userId, 'reset')
+}
+
+/** Super admin, chair or office: re-sends the welcome prompt as a recovery link. */
+export async function resendWelcomeEmail(userId: string): Promise<ActionResult> {
+  const guard = await loadAccountAdministrator()
+  if (!guard.ok) return { ok: false, message: guard.message }
+  return sendRecoveryEmail(userId, 'welcome')
 }

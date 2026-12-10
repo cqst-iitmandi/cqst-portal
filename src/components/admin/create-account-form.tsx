@@ -7,29 +7,35 @@ import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { ROLES, type RoleKey } from '@/lib/rbac'
 import { createAccount } from '@/server/actions/accounts'
 
-const ROLES = [
-  { value: 'phd', label: 'PhD Scholar' },
-  { value: 'mtech', label: 'M.Tech (Research) Scholar' },
-  { value: 'project_staff', label: 'Project Staff' },
-  { value: 'prof', label: 'Professor / Advisor' },
-  { value: 'office', label: 'Office Staff' },
-  { value: 'chair', label: 'Chairperson' },
-  { value: 'super_admin', label: 'Super Administrator' },
-] as const
+export interface CreateAccountFormProps {
+  /** Roles strictly below the actor's own rank, highest first. */
+  creatableRoles: readonly RoleKey[]
+  /** A super administrator may create another one only with an explicit confirmation. */
+  canCreateSuperAdmin: boolean
+}
+
+function defaultRole(options: readonly RoleKey[]): RoleKey {
+  // Scholars are the common case; fall back to the highest option offered.
+  return options.includes('phd') ? 'phd' : (options[0] ?? 'phd')
+}
 
 export function CreateAccountForm({
-  canCreateSuper,
-  canCreateChair = false,
-}: {
-  canCreateSuper: boolean
-  canCreateChair?: boolean
-}) {
+  creatableRoles,
+  canCreateSuperAdmin,
+}: CreateAccountFormProps) {
+  const options: RoleKey[] = [
+    ...creatableRoles,
+    ...(canCreateSuperAdmin ? (['super_admin'] as const) : []),
+  ]
+
   const [email, setEmail] = useState('')
   const [fullName, setFullName] = useState('')
-  const [role, setRole] = useState('phd')
+  const [role, setRole] = useState<RoleKey>(() => defaultRole(options))
   const [department, setDepartment] = useState('')
+  const [confirmSuperAdmin, setConfirmSuperAdmin] = useState(false)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
 
@@ -43,12 +49,15 @@ export function CreateAccountForm({
         fullName,
         role,
         department: department || undefined,
+        confirmSuperAdmin: role === 'super_admin' ? confirmSuperAdmin : undefined,
       })
       setNotice({ ok: result.ok, text: result.message ?? (result.ok ? 'Created.' : 'Failed.') })
       if (result.ok) {
         setEmail('')
         setFullName('')
         setDepartment('')
+        setConfirmSuperAdmin(false)
+        setRole(defaultRole(options))
       }
     } finally {
       setBusy(false)
@@ -60,7 +69,7 @@ export function CreateAccountForm({
       <p className="text-stamp text-ink-400">Create an account</p>
       <p className="text-[12px] leading-relaxed text-ink-500">
         A random temporary password is generated and emailed to the person. They must change it
-        at first sign-in.
+        at first sign-in. You may create only roles ranked below your own.
       </p>
 
       <div className="grid gap-4 sm:grid-cols-2">
@@ -82,15 +91,25 @@ export function CreateAccountForm({
             required
           />
         </Field>
-        <Field id="newRole" label="Role" required>
-          <Select id="newRole" value={role} onChange={(event) => setRole(event.target.value)}>
-            {ROLES.filter((item) => {
-              if (item.value === 'super_admin') return canCreateSuper
-              if (item.value === 'chair') return canCreateSuper || canCreateChair
-              return true
-            }).map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
+        <Field
+          id="newRole"
+          label="Role"
+          required
+          hint={options.length === 0 ? 'No role is below your own.' : undefined}
+        >
+          <Select
+            id="newRole"
+            value={role}
+            onChange={(event) => {
+              const next = event.target.value as RoleKey
+              setRole(next)
+              if (next !== 'super_admin') setConfirmSuperAdmin(false)
+            }}
+            disabled={options.length === 0}
+          >
+            {options.map((item) => (
+              <option key={item} value={item}>
+                {ROLES[item].label}
               </option>
             ))}
           </Select>
@@ -103,6 +122,21 @@ export function CreateAccountForm({
           />
         </Field>
       </div>
+
+      {role === 'super_admin' ? (
+        <label className="flex items-start gap-2.5 border-l-2 border-gold bg-gold-50/60 px-3 py-2.5 text-[12px] leading-relaxed text-ink-600">
+          <input
+            type="checkbox"
+            checked={confirmSuperAdmin}
+            onChange={(event) => setConfirmSuperAdmin(event.target.checked)}
+            className="mt-0.5 size-3.5 accent-ink"
+          />
+          <span>
+            I understand this creates another super administrator, who can grant any role and
+            change every setting.
+          </span>
+        </label>
+      ) : null}
 
       {notice ? (
         <p
@@ -118,7 +152,16 @@ export function CreateAccountForm({
         </p>
       ) : null}
 
-      <Button type="submit" variant="primary" loading={busy}>
+      <Button
+        type="submit"
+        variant="primary"
+        loading={busy}
+        disabled={
+          options.length === 0 ||
+          busy ||
+          (role === 'super_admin' && !confirmSuperAdmin)
+        }
+      >
         Create account and email password
       </Button>
     </form>

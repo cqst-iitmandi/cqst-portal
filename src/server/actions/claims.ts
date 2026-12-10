@@ -6,9 +6,12 @@ import { z } from 'zod'
 
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { sha256Hex } from '@/lib/crypto'
-import { canDecideClaims, canRaiseFor, canSubmitClaims } from '@/lib/access'
+import { canRaiseFor, canSubmitClaims } from '@/lib/access'
 import type { RoleKey } from '@/lib/rbac'
+import { claimRouteFor, isFinalStage, awaitingLabel } from '@/components/claims/routing'
+import { canDecideClaim } from '@/components/claims/data'
 import { getSession } from '@/server/auth/session'
+import type { ClaimStatus, TablesUpdate } from '@/types/database'
 
 /**
  * Bill submission and decisioning.
@@ -80,7 +83,11 @@ export type ClaimResult =
   | { ok: true; id: string; ref: string }
   | { ok: false; message: string }
 
-export type ClaimDecisionResult = { ok: true } | { ok: false; message: string }
+export type ClaimDecision = 'approve' | 'reject' | 'return'
+
+export type ClaimDecisionResult =
+  | { ok: true; status: ClaimStatus }
+  | { ok: false; message: string }
 
 /** Magic-byte check: an extension is not evidence of a file's type. */
 function sniffMime(bytes: Uint8Array): string | null {
@@ -249,6 +256,10 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
       kind: header.data.kind,
       scheme:
         header.data.kind === 'contingency' ? (header.data.scheme ?? null) : null,
+      // Routing (migration 0022) is derived from the claimant's primary role, not
+      // the raiser's, so a proxy claim follows the person it belongs to.
+      route: claimRouteFor(header.data.kind, claimantRoles),
+      stage: 1,
       status: 'submitted',
       submitted_at: new Date().toISOString(),
     })
@@ -312,19 +323,29 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
   }
 
   revalidatePath('/claims')
+  revalidatePath('/approvals')
   return { ok: true, id: claim.id, ref: claim.ref ?? claim.id }
 }
 
 const decideSchema = z.object({
   claimId: z.string().regex(UUID, 'Choose a valid claim.'),
-  decision: z.enum(['under_review', 'approved', 'rejected']),
-  note: z.string().trim().max(2000).optional(),
+  decision: z.enum(['approve', 'reject', 'return']),
+  comments: z.string().trim().max(2000).default(''),
 })
 
-export async function decideClaimAction(
+/**
+ * Record the signed-in approver's decision at the claim's current stage
+ * (migration 0022).
+ *
+ * The stage and the approver are never taken from the request: the claim is read
+ * back, the caller must be the office, the claimant's accepted guide or the
+ * chair for that stage, and the update is guarded on the same stage it read so a
+ * stale page cannot decide twice.
+ */
+export async function decideClaim(
   claimId: string,
-  decision: 'under_review' | 'approved' | 'rejected',
-  note?: string,
+  decision: ClaimDecision,
+  comments: string,
 ): Promise<ClaimDecisionResult> {
   const session = await getSession()
   if (!session) {
@@ -333,25 +354,27 @@ export async function decideClaimAction(
   if (session.status !== 'active') {
     return { ok: false, message: 'Your account is not active.' }
   }
-  if (!canDecideClaims(session.roles)) {
-    return { ok: false, message: 'Only office staff, the chair or an administrator can decide bills.' }
-  }
 
-  const parsed = decideSchema.safeParse({ claimId, decision, note })
+  const parsed = decideSchema.safeParse({ claimId, decision, comments })
   if (!parsed.success) {
     return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the decision.' }
   }
 
-  const trimmedNote = parsed.data.note?.trim() ?? ''
-  if (parsed.data.decision === 'rejected' && trimmedNote.length < 5) {
-    return { ok: false, message: 'Add a short note explaining why the claim is rejected.' }
+  const input = parsed.data
+
+  if (input.decision !== 'approve' && input.comments.length < 5) {
+    return {
+      ok: false,
+      message: 'Give a short reason so the claimant knows what to correct.',
+    }
   }
 
   const supabase = await createClient()
+
   const { data: claim } = await supabase
     .from('claims')
-    .select('id, claimant_id, status')
-    .eq('id', parsed.data.claimId)
+    .select('id, claimant_id, status, stage, route')
+    .eq('id', input.claimId)
     .maybeSingle()
 
   if (!claim) {
@@ -361,29 +384,102 @@ export async function decideClaimAction(
     return { ok: false, message: 'You cannot decide your own claim.' }
   }
   if (claim.status !== 'submitted' && claim.status !== 'under_review') {
-    return { ok: false, message: 'This claim has already been decided.' }
+    return { ok: false, message: 'This claim is no longer awaiting a decision.' }
   }
 
-  const { data: updated, error } = await supabase
-    .from('claims')
-    .update({
-      status: parsed.data.decision,
-      decided_by: session.id,
-      decided_at: new Date().toISOString(),
-      decision_note: trimmedNote.length > 0 ? trimmedNote : null,
+  const stage = claim.stage
+  const allowed = await canDecideClaim(supabase, session, {
+    route: claim.route,
+    stage,
+    claimantId: claim.claimant_id,
+  })
+
+  if (!allowed) {
+    return {
+      ok: false,
+      message: `This claim is with ${awaitingLabel(claim.route, stage)}, not with you.`,
+    }
+  }
+
+  const decidedAt = new Date().toISOString()
+  const note = input.comments.length > 0 ? input.comments : null
+
+  const { data: approval, error: approvalError } = await supabase
+    .from('claim_approvals')
+    .insert({
+      claim_id: claim.id,
+      stage,
+      approver_id: session.id,
+      decision: input.decision,
+      comments: note,
+      decided_at: decidedAt,
     })
-    .eq('id', claim.id)
-    .in('status', ['submitted', 'under_review'])
     .select('id')
+    .single()
 
-  if (error) {
-    return { ok: false, message: error.message }
+  if (approvalError || !approval) {
+    return {
+      ok: false,
+      message:
+        approvalError?.code === '23505'
+          ? 'A decision has already been recorded at this stage. Reload the claim.'
+          : (approvalError?.message ?? 'The decision could not be recorded.'),
+    }
   }
-  if (!updated || updated.length === 0) {
-    return { ok: false, message: 'This claim changed while you were reviewing it.' }
+
+  let advance: TablesUpdate<'claims'>
+
+  if (input.decision === 'approve') {
+    advance = isFinalStage(claim.route, stage)
+      ? {
+          status: 'approved',
+          decided_by: session.id,
+          decided_at: decidedAt,
+          decision_note: note,
+        }
+      : { status: 'under_review', stage: stage + 1 }
+  } else if (input.decision === 'return') {
+    // Back to the claimant, who corrects it. `claim_approvals` is unique per
+    // (claim, stage), so a resubmission has to be re-routed rather than decided
+    // again at the same stage; that flow is outside migration 0022.
+    advance = { status: 'submitted', decision_note: note }
+  } else {
+    advance = {
+      status: 'rejected',
+      decided_by: session.id,
+      decided_at: decidedAt,
+      decision_note: note,
+    }
+  }
+
+  const { data: updated, error: updateError } = await supabase
+    .from('claims')
+    .update(advance)
+    .eq('id', claim.id)
+    .eq('stage', stage)
+    .in('status', ['submitted', 'under_review'])
+    .select('id, status')
+    .maybeSingle()
+
+  if (updateError || !updated) {
+    // The trail row must not survive a claim that did not move.
+    try {
+      const admin = createAdminClient()
+      await admin.from('claim_approvals').delete().eq('id', approval.id)
+    } catch {
+      // The message below is still accurate: the claim did not move.
+    }
+
+    return {
+      ok: false,
+      message:
+        updateError?.message ?? 'The claim could not be moved. Reload and try again.',
+    }
   }
 
   revalidatePath('/claims')
   revalidatePath(`/claims/${claim.id}`)
-  return { ok: true }
+  revalidatePath('/approvals')
+
+  return { ok: true, status: updated.status }
 }

@@ -3,6 +3,9 @@ import Link from 'next/link'
 import { Inbox } from 'lucide-react'
 
 import { ApprovalCard } from '@/components/dashboard/approval-card'
+import { CLAIM_COPY } from '@/components/claims/copy'
+import { loadClaimQueue } from '@/components/claims/data'
+import { inr } from '@/components/claims/format'
 import {
   daysLabel,
   formatMoment,
@@ -13,6 +16,7 @@ import {
 } from '@/components/leave/copy'
 import { loadLeaveQueue, type QueueItem } from '@/components/leave/data'
 import { DecisionForm } from '@/components/leave/decision-form'
+import { buttonVariants } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp } from '@/components/ui/stamp'
 import { hasAnyRole } from '@/lib/rbac'
@@ -53,6 +57,7 @@ export default async function ApprovalsPage() {
   const supabase = await createClient()
 
   const { decidable, readOnly } = await loadLeaveQueue(supabase, session)
+  const claimQueue = await loadClaimQueue(supabase, session)
 
   const isChair = hasAnyRole(session.roles, ['chair', 'super_admin'])
   const isOffice = hasAnyRole(session.roles, ['office', 'super_admin'])
@@ -219,6 +224,75 @@ export default async function ApprovalsPage() {
           </p>
         </section>
       ) : null}
+
+      <section aria-labelledby="claims-heading">
+        <div className="flex items-end justify-between gap-4">
+          <div>
+            <h2
+              id="claims-heading"
+              className="font-display text-xl leading-tight text-ink"
+            >
+              {CLAIM_COPY.claimsSection}
+            </h2>
+            <p className="mt-1 max-w-2xl text-[12px] text-ink-500">
+              Bills waiting for the office, and contingency claims at the guide and
+              chair stages.
+            </p>
+          </div>
+          <StatusStamp variant="pending">
+            {claimQueue.length} {claimQueue.length === 1 ? 'item' : 'items'}
+          </StatusStamp>
+        </div>
+
+        {claimQueue.length === 0 ? (
+          <p className="mt-4 text-[12px] text-ink-400">{CLAIM_COPY.claimsSectionEmpty}</p>
+        ) : (
+          <div className="mt-4 space-y-3">
+            {claimQueue.map((item) => (
+              <article
+                key={item.id}
+                className="hairline rounded-sm bg-surface px-4 py-3.5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="font-mono text-[11px] tracking-wide text-ink-400">
+                      {item.ref ?? item.id.slice(0, 8)}
+                    </p>
+                    <h3 className="mt-1 truncate font-display text-base leading-snug text-ink">
+                      {item.title}
+                    </h3>
+                    <p className="mt-1 text-[12px] text-ink-500">
+                      {item.claimantName}
+                      <span aria-hidden="true" className="mx-1.5 text-ink-300">
+                        ·
+                      </span>
+                      {item.claimantTitle ?? 'Member'}
+                      <span aria-hidden="true" className="mx-1.5 text-ink-300">
+                        ·
+                      </span>
+                      {item.kind === 'contingency' ? 'Contingency' : 'Bill'}
+                      {item.kind === 'contingency' && item.scheme
+                        ? ` · ${item.scheme}`
+                        : ''}
+                    </p>
+                    <p className="mt-1 tnum text-[11px] text-ink-400">
+                      {item.summary} · {inr(item.totalAmount)} · submitted{' '}
+                      {relative(item.submittedAt)}
+                    </p>
+                  </div>
+
+                  <Link
+                    href={`/claims/${item.id}`}
+                    className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                  >
+                    Review claim
+                  </Link>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   )
 }

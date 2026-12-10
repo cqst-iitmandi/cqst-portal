@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { Search, Users } from 'lucide-react'
+import { Download, Search, Users } from 'lucide-react'
 
 import { AccountActions } from '@/components/admin/account-actions'
 import { adminCopy } from '@/components/admin/copy'
@@ -47,6 +47,14 @@ export default async function AdminUsersPage({
   const canReadRoles =
     session.roles.includes('super_admin') || session.roles.includes('chair')
 
+  // The export must be the current view, not the unfiltered table.
+  const exportParams = new URLSearchParams()
+  if (q.length > 0) exportParams.set('q', q)
+  if (status) exportParams.set('status', status)
+  const exportQuery = exportParams.toString()
+  const exportHref =
+    exportQuery.length > 0 ? `/admin/users/export?${exportQuery}` : '/admin/users/export'
+
   // The office can list profiles under RLS but not another person's grants.
   const accounts = await listAccounts({ query: q, status, canReadRoles })
   const actor = { id: session.id, roles: session.roles }
@@ -64,9 +72,15 @@ export default async function AdminUsersPage({
           </p>
         </div>
 
-        <Link href="/admin" className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
-          {adminCopy.common.backToAdmin}
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <a href={exportHref} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+            <Download aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
+            Export CSV
+          </a>
+          <Link href="/admin" className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+            {adminCopy.common.backToAdmin}
+          </Link>
+        </div>
       </header>
 
       <form
@@ -234,6 +248,7 @@ export default async function AdminUsersPage({
                       <AccountActions
                         accountId={account.id}
                         accountName={account.fullName}
+                        accountEmail={account.email}
                         heldRoles={account.roles}
                         capabilities={capabilities}
                         status={account.status}

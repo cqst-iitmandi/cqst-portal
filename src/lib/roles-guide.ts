@@ -8,6 +8,8 @@ import type { RoleKey } from '@/lib/rbac'
 export interface RoleGuide {
   key: RoleKey
   title: string
+  /** One line, used where the full card would be noise (other roles). */
+  summary: string
   purpose: string
   landsAt: string
   can: string[]
@@ -18,6 +20,7 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
   {
     key: 'super_admin',
     title: 'Super Administrator',
+    summary: 'Technical owner: roles, policy, integrations and the audit log.',
     purpose:
       'Technical owner of the portal. Controls roles, policy, integrations and the audit log. Not a day-to-day approver.',
     landsAt: 'Dashboard',
@@ -37,6 +40,7 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
   {
     key: 'chair',
     title: 'Chairperson, CQST',
+    summary: 'Final authority on leave and centre-wide communication.',
     purpose:
       'Final authority on leave and centre-wide communication. Decides every leave request after the advisor recommends it.',
     landsAt: 'Approvals',
@@ -56,6 +60,7 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
   {
     key: 'prof',
     title: 'Professor / Faculty Advisor',
+    summary: 'First leave stage for advisees; owns projects and project staff.',
     purpose:
       'First stage of every leave request for their advisees, and owner of their own projects and project staff.',
     landsAt: 'Approvals',
@@ -77,6 +82,7 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
   {
     key: 'phd',
     title: 'PhD Scholar',
+    summary: 'Raises leave and bills, and follows the centre calendar.',
     purpose:
       'Raises leave requests and bills, and sees the centre calendar and announcements.',
     landsAt: 'Dashboard',
@@ -96,6 +102,7 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
   {
     key: 'mtech',
     title: 'M.Tech (Research) Scholar',
+    summary: 'Research scholar with the same access as a PhD scholar.',
     purpose:
       'M.Tech by research scholar. Raises leave requests and bills, and sees the centre calendar and announcements.',
     landsAt: 'Dashboard',
@@ -113,10 +120,30 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
     ],
   },
   {
+    key: 'postdoc',
+    title: 'Postdoctoral Fellow',
+    summary: 'Fellow with scholar-level access to leave, claims and bookings.',
+    purpose:
+      'Postdoctoral researcher. Raises leave and bills, books the hall, and sees the centre calendar and announcements.',
+    landsAt: 'Dashboard',
+    can: [
+      'Submit a leave request with a reason and dates',
+      'Track the advisor and chair stages of their own request',
+      'Submit bills with a receipt for each line',
+      'Book the common hall for centre work',
+      'RSVP to meeting invitations',
+    ],
+    cannot: [
+      'Approve any request, including their own',
+      'See another scholar’s leave or bills',
+      'Change their own role or account status',
+    ],
+  },
+  {
     key: 'office',
     title: 'Office Staff',
-    purpose:
-      'Runs the centre day to day: accounts, records, receipts and the calendar.',
+    summary: 'Runs the centre day to day: accounts, records, bills and the calendar.',
+    purpose: 'Runs the centre day to day: accounts, records, receipts and the calendar.',
     landsAt: 'Dashboard',
     can: [
       'Create and edit accounts for scholars, faculty and the chair',
@@ -139,6 +166,7 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
   {
     key: 'project_staff',
     title: 'Project Staff (JRF / SRF / RA)',
+    summary: 'Project member with scholar-level access to their own records.',
     purpose:
       'Members of a funded project. Same day-to-day access as a scholar, scoped to their own records.',
     landsAt: 'Dashboard',
@@ -147,10 +175,7 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
       'Submit bills with receipts',
       'Book the hall and RSVP to meetings',
     ],
-    cannot: [
-      'Approve any request',
-      'See records outside their own',
-    ],
+    cannot: ['Approve any request', 'See records outside their own'],
   },
 ]
 
@@ -175,7 +200,7 @@ export const CAPABILITIES: readonly Capability[] = [
   {
     area: 'Leave',
     capability: 'Submit a leave request',
-    roles: ['phd', 'mtech', 'project_staff', 'prof'],
+    roles: ['phd', 'mtech', 'postdoc', 'project_staff', 'prof'],
   },
   {
     area: 'Leave',
@@ -192,7 +217,11 @@ export const CAPABILITIES: readonly Capability[] = [
     capability: 'Decide at the chair stage',
     roles: ['chair', 'super_admin'],
   },
-  { area: 'Leave', capability: 'View own requests', roles: ['phd', 'mtech', 'project_staff', 'prof'] },
+  {
+    area: 'Leave',
+    capability: 'View own requests',
+    roles: ['phd', 'mtech', 'postdoc', 'project_staff', 'prof'],
+  },
   {
     area: 'Leave',
     capability: 'View every request across the centre',
@@ -201,20 +230,28 @@ export const CAPABILITIES: readonly Capability[] = [
   {
     area: 'Bills',
     capability: 'Submit bills with receipts',
-    roles: ['phd', 'mtech', 'project_staff', 'prof'],
+    roles: ['phd', 'mtech', 'postdoc', 'project_staff', 'prof'],
   },
   {
     area: 'Bills',
     capability: 'Raise a bill on behalf of a user (with a note)',
     roles: ['office', 'super_admin'],
   },
-  { area: 'Bills', capability: 'Approve or reject claims', roles: ['office', 'chair', 'super_admin'] },
+  {
+    area: 'Bills',
+    capability: 'Approve or reject claims',
+    roles: ['office', 'chair', 'super_admin'],
+  },
   {
     area: 'Hall',
     capability: 'Book the common hall',
     roles: ALL,
   },
-  { area: 'Hall', capability: 'Confirm bookings and block the room', roles: ['office', 'super_admin'] },
+  {
+    area: 'Hall',
+    capability: 'Confirm bookings and block the room',
+    roles: ['office', 'super_admin'],
+  },
   {
     area: 'Meetings',
     capability: 'Call a meeting',
@@ -226,7 +263,11 @@ export const CAPABILITIES: readonly Capability[] = [
     capability: 'Publish an announcement',
     roles: ['prof', 'chair', 'office', 'super_admin'],
   },
-  { area: 'Comms', capability: 'Broadcast to the whole centre', roles: ['chair', 'super_admin'] },
+  {
+    area: 'Comms',
+    capability: 'Broadcast to the whole centre',
+    roles: ['chair', 'super_admin'],
+  },
   {
     area: 'Accounts',
     capability: 'Create and edit accounts (incl. chair)',
@@ -242,7 +283,11 @@ export const CAPABILITIES: readonly Capability[] = [
     capability: 'Transfer the chair role',
     roles: ['office', 'super_admin'],
   },
-  { area: 'Accounts', capability: 'Grant roles below chair', roles: ['chair', 'super_admin'] },
+  {
+    area: 'Accounts',
+    capability: 'Grant roles below chair',
+    roles: ['chair', 'super_admin'],
+  },
   { area: 'Accounts', capability: 'Grant super administrator', roles: ['super_admin'] },
   {
     area: 'Projects',
@@ -254,7 +299,11 @@ export const CAPABILITIES: readonly Capability[] = [
     capability: 'Print and certify a decision record',
     roles: ['office', 'chair', 'super_admin'],
   },
-  { area: 'System', capability: 'Change policy, settings and templates', roles: ['super_admin'] },
+  {
+    area: 'System',
+    capability: 'Change policy, settings and templates',
+    roles: ['super_admin'],
+  },
   { area: 'System', capability: 'Read the full audit log', roles: ['super_admin'] },
 ]
 

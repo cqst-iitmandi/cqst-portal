@@ -328,6 +328,7 @@ export default async function AdminAccountPage({
               <AccountActions
                 accountId={account.id}
                 accountName={account.fullName}
+                accountEmail={account.email}
                 heldRoles={account.roles}
                 capabilities={capabilities}
                 status={account.status}

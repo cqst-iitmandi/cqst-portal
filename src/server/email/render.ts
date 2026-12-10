@@ -1,4 +1,3 @@
-import 'server-only'
 import { createRequire } from 'node:module'
 import type { ReactElement } from 'react'
 

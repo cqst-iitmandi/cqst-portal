@@ -784,12 +784,24 @@ export type ClaimRow = {
   decision_note: string | null
   kind: 'bill' | 'contingency'
   scheme: string | null
+  stage: number
+  route: 'office' | 'guide' | 'guide_chair'
   created_at: string
   updated_at: string
 }
 
-/** `public.claim_items` — one bill line with its receipt. */
-export type ClaimItemRow = {
+/** `public.claim_approvals` — one decision per stage. */
+export type ClaimApprovalRow = {
+  id: string
+  claim_id: string
+  stage: number
+  approver_id: string
+  decision: 'approve' | 'reject' | 'return'
+  comments: string | null
+  decided_at: string
+}
+
+/** `public.claim_items` — one bill line with its receipt. */export type ClaimItemRow = {
   id: string
   claim_id: string
   description: string
@@ -1233,6 +1245,12 @@ export type Database = {
         Row: ClaimItemRow
         Insert: InsertShape<ClaimItemRow, 'claim_id' | 'description' | 'amount'>
         Update: Partial<ClaimItemRow>
+        Relationships: []
+      }
+      claim_approvals: {
+        Row: ClaimApprovalRow
+        Insert: InsertShape<ClaimApprovalRow, 'claim_id' | 'stage' | 'approver_id' | 'decision'>
+        Update: Partial<ClaimApprovalRow>
         Relationships: []
       }
       rooms: {

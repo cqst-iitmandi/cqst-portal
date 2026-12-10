@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import Link from 'next/link'
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { StatusStamp } from '@/components/ui/stamp'
@@ -12,11 +13,39 @@ import {
 } from '@/lib/roles-guide'
 import { requirePageAccess } from '@/server/auth/guard'
 import { cn } from '@/lib/utils'
+import type { RoleKey } from '@/lib/rbac'
 
 export const metadata: Metadata = { title: 'Roles & guide' }
 
-export default async function GuidePage() {
+const guideByKey = new Map(ROLE_GUIDES.map((guide) => [guide.key, guide]))
+
+function guidesFor(roles: readonly RoleKey[]) {
+  return roles.flatMap((role) => {
+    const guide = guideByKey.get(role)
+    return guide ? [guide] : []
+  })
+}
+
+export default async function GuidePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ view?: string }>
+}) {
   const session = await requirePageAccess('/guide')
+  const { view } = await searchParams
+
+  // The full reference is a super-admin view; everyone else is scoped to their
+  // own grants. Holding several roles shows the union, never someone else's card.
+  const isSuperAdmin = session.roles.includes('super_admin')
+  const showAll = isSuperAdmin && view === 'all'
+
+  const heldRoles = ROLE_ORDER.filter((role) => session.roles.includes(role))
+  const focusRoles = showAll ? [...ROLE_ORDER] : heldRoles
+  const cards = guidesFor(focusRoles)
+
+  const matrix = showAll
+    ? CAPABILITIES
+    : CAPABILITIES.filter((row) => row.roles.some((role) => focusRoles.includes(role)))
 
   return (
     <div className="space-y-9">
@@ -26,90 +55,127 @@ export default async function GuidePage() {
           Roles and access
         </h1>
         <p className="mt-1.5 max-w-2xl text-[13px] leading-relaxed text-ink-500">
-          Who can do what, and where each task happens. Access is enforced on the
-          server; a hidden button is not a permission.
+          Who can do what, and where each task happens. Access is enforced on the server;
+          a hidden button is not a permission.
         </p>
       </header>
 
-      <section aria-labelledby="your-role">
-        <div className="flex items-center gap-3">
-          <h2 id="your-role" className="font-display text-xl text-ink">
-            Your role
-          </h2>
-          <StatusStamp variant="info">
-            {session.roles.length > 0
-              ? session.roles.map((role) => ROLE_SHORT[role]).join(' · ')
-              : 'No role assigned'}
-          </StatusStamp>
-        </div>
-        <p className="mt-1.5 text-[12px] text-ink-500">
-          You are signed in as{' '}
-          <span className="font-mono text-ink">{session.roleLabel}</span>. Roles
-          are additive: you receive the union of all held roles.
-        </p>
-      </section>
+      <section aria-labelledby="your-role" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <h2 id="your-role" className="font-display text-xl text-ink">
+              {heldRoles.length > 1 ? 'Your roles' : 'Your role'}
+            </h2>
+            <StatusStamp variant="info">
+              {session.roles.length > 0
+                ? session.roles.map((role) => ROLE_SHORT[role]).join(' · ')
+                : 'No role assigned'}
+            </StatusStamp>
+          </div>
 
-      <section aria-labelledby="roles" className="space-y-4">
-        <h2 id="roles" className="font-display text-xl text-ink">
-          The seven roles
-        </h2>
-
-        <div className="grid gap-4 md:grid-cols-2">
-          {ROLE_ORDER.map((key) => {
-            const guide = ROLE_GUIDES.find((entry) => entry.key === key)
-            if (!guide) return null
-            const isMine = session.roles.includes(key)
-
-            return (
-              <Card
-                key={key}
-                className={cn(isMine && 'border-gold/60 bg-gold-50/30')}
+          {isSuperAdmin ? (
+            <nav
+              aria-label="Guide scope"
+              className="inline-flex items-center gap-1 rounded-sm border border-line bg-surface p-1"
+            >
+              <Link
+                href="/guide"
+                aria-current={showAll ? undefined : 'page'}
+                className={cn(
+                  'rounded-xs px-2.5 py-1 text-[11px] font-medium transition-colors duration-150',
+                  showAll ? 'text-ink-500 hover:text-ink' : 'bg-ink text-paper',
+                )}
               >
-                <CardHeader className="flex-row items-start justify-between gap-3">
-                  <div>
-                    <CardTitle className="text-base">{guide.title}</CardTitle>
-                    <p className="mt-1 text-[11px] text-ink-400">
-                      Lands on {guide.landsAt}
-                    </p>
-                  </div>
-                  {isMine ? <StatusStamp variant="pending">You</StatusStamp> : null}
-                </CardHeader>
-
-                <CardContent className="space-y-3">
-                  <p className="text-[12px] leading-relaxed text-ink-600">
-                    {guide.purpose}
-                  </p>
-
-                  <div>
-                    <p className="text-stamp text-ink-400">Can</p>
-                    <ul className="mt-1.5 space-y-1 text-[12px] leading-relaxed text-ink-600">
-                      {guide.can.map((item) => (
-                        <li key={item} className="flex gap-2">
-                          <span aria-hidden="true" className="text-success">
-                            +
-                          </span>
-                          {item}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <div>
-                    <p className="text-stamp text-ink-400">Cannot</p>
-                    <ul className="mt-1.5 space-y-1 text-[12px] leading-relaxed text-ink-400">
-                      {guide.cannot.map((item) => (
-                        <li key={item} className="flex gap-2">
-                          <span aria-hidden="true">−</span>
-                          {item}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                </CardContent>
-              </Card>
-            )
-          })}
+                Your roles
+              </Link>
+              <Link
+                href="/guide?view=all"
+                aria-current={showAll ? 'page' : undefined}
+                className={cn(
+                  'rounded-xs px-2.5 py-1 text-[11px] font-medium transition-colors duration-150',
+                  showAll ? 'bg-ink text-paper' : 'text-ink-500 hover:text-ink',
+                )}
+              >
+                All roles
+              </Link>
+            </nav>
+          ) : null}
         </div>
+
+        <p className="text-[12px] text-ink-500">
+          You are signed in as{' '}
+          <span className="font-mono text-ink">{session.roleLabel}</span>. Roles are
+          additive: you receive the union of all held roles.
+          {showAll
+            ? ' This is the complete reference, shown because you are a super administrator.'
+            : isSuperAdmin
+              ? ' Switch to All roles for the complete reference.'
+              : null}
+        </p>
+
+        {cards.length === 0 ? (
+          <div className="rounded-sm border border-line bg-surface">
+            <p className="px-5 py-6 text-[13px] leading-relaxed text-ink-500">
+              No role is granted to this account yet. Once a role is assigned, its guide
+              appears here.
+            </p>
+          </div>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2">
+            {cards.map((guide) => {
+              const isMine = session.roles.includes(guide.key)
+
+              return (
+                <Card
+                  key={guide.key}
+                  className={cn(isMine && 'border-gold/60 bg-gold-50/30')}
+                >
+                  <CardHeader className="flex-row items-start justify-between gap-3">
+                    <div>
+                      <CardTitle className="text-base">{guide.title}</CardTitle>
+                      <p className="mt-1 text-[11px] text-ink-400">
+                        Lands on {guide.landsAt}
+                      </p>
+                    </div>
+                    {isMine ? <StatusStamp variant="pending">You</StatusStamp> : null}
+                  </CardHeader>
+
+                  <CardContent className="space-y-3">
+                    <p className="text-[12px] leading-relaxed text-ink-600">
+                      {guide.purpose}
+                    </p>
+
+                    <div>
+                      <p className="text-stamp text-ink-400">Can</p>
+                      <ul className="mt-1.5 space-y-1 text-[12px] leading-relaxed text-ink-600">
+                        {guide.can.map((item) => (
+                          <li key={item} className="flex gap-2">
+                            <span aria-hidden="true" className="text-success">
+                              +
+                            </span>
+                            {item}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div>
+                      <p className="text-stamp text-ink-400">Cannot</p>
+                      <ul className="mt-1.5 space-y-1 text-[12px] leading-relaxed text-ink-400">
+                        {guide.cannot.map((item) => (
+                          <li key={item} className="flex gap-2">
+                            <span aria-hidden="true">−</span>
+                            {item}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </CardContent>
+                </Card>
+              )
+            })}
+          </div>
+        )}
       </section>
 
       <section aria-labelledby="matrix">
@@ -117,59 +183,135 @@ export default async function GuidePage() {
           Capability matrix
         </h2>
         <p className="mt-1 text-[12px] text-ink-500">
-          A dot means the role holds that capability. Scope is still enforced per
-          record.
+          {showAll
+            ? 'A dot means the role holds that capability. Scope is still enforced per record.'
+            : 'Filtered to the roles you hold. A dot means that role holds the capability; scope is still enforced per record.'}
         </p>
 
-        <div className="mt-3 overflow-x-auto rounded-sm border border-line bg-surface">
-          <table className="w-full min-w-[720px] border-collapse text-left">
-            <thead>
-              <tr className="border-b border-line bg-paper">
-                <th scope="col" className="px-3 py-2.5 text-stamp font-normal text-ink-400">
-                  Capability
-                </th>
-                {ROLE_ORDER.map((role) => (
+        {focusRoles.length === 0 ? (
+          <div className="mt-3 rounded-sm border border-line bg-surface">
+            <p className="px-5 py-6 text-[13px] leading-relaxed text-ink-500">
+              There is no capability to show until a role is granted.
+            </p>
+          </div>
+        ) : (
+          <div className="mt-3 overflow-x-auto rounded-sm border border-line bg-surface">
+            <table className="w-full min-w-[36rem] border-collapse text-left">
+              <thead>
+                <tr className="border-b border-line bg-paper">
                   <th
-                    key={role}
                     scope="col"
-                    className="px-2 py-2.5 text-center text-stamp font-normal text-ink-400"
+                    className="text-stamp px-3 py-2.5 font-normal text-ink-400"
                   >
-                    {ROLE_SHORT[role]}
+                    Capability
                   </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {CAPABILITIES.map((row) => (
-                <tr key={`${row.area}-${row.capability}`} className="border-b border-line last:border-0">
-                  <td className="px-3 py-2.5">
-                    <span className="font-mono text-[10px] uppercase tracking-wide text-ink-300">
-                      {row.area}
-                    </span>
-                    <span className="block text-[12px] text-ink-700">{row.capability}</span>
-                  </td>
-                  {ROLE_ORDER.map((role) => (
-                    <td key={role} className="px-2 py-2.5 text-center">
-                      {row.roles.includes(role) ? (
-                        <span
-                          className="text-success"
-                          aria-label={`${ROLE_SHORT[role]} allowed`}
-                        >
-                          ●
-                        </span>
-                      ) : (
-                        <span className="text-line-strong" aria-hidden="true">
-                          ·
-                        </span>
-                      )}
-                    </td>
+                  {focusRoles.map((role) => (
+                    <th
+                      key={role}
+                      scope="col"
+                      className="text-stamp px-2 py-2.5 text-center font-normal text-ink-400"
+                    >
+                      {ROLE_SHORT[role]}
+                    </th>
                   ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {matrix.map((row) => (
+                  <tr
+                    key={`${row.area}-${row.capability}`}
+                    className="border-b border-line last:border-0"
+                  >
+                    <td className="px-3 py-2.5">
+                      <span className="font-mono text-[10px] tracking-wide text-ink-300 uppercase">
+                        {row.area}
+                      </span>
+                      <span className="block text-[12px] text-ink-700">
+                        {row.capability}
+                      </span>
+                    </td>
+                    {focusRoles.map((role) => (
+                      <td key={role} className="px-2 py-2.5 text-center">
+                        {row.roles.includes(role) ? (
+                          <span
+                            className="text-success"
+                            aria-label={`${ROLE_SHORT[role]} allowed`}
+                          >
+                            ●
+                          </span>
+                        ) : (
+                          <span className="text-line-strong" aria-hidden="true">
+                            ·
+                          </span>
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
+
+      {showAll ? null : (
+        <section aria-labelledby="other-roles">
+          <h2 id="other-roles" className="font-display text-xl text-ink">
+            All roles at a glance
+          </h2>
+          <p className="mt-1 text-[12px] text-ink-500">
+            One line per role. Open a role&apos;s full guide only if you hold it.
+          </p>
+
+          <div className="mt-3 overflow-x-auto rounded-sm border border-line bg-surface">
+            <table className="w-full min-w-[34rem] border-collapse text-left">
+              <thead>
+                <tr className="border-b border-line bg-paper">
+                  <th
+                    scope="col"
+                    className="text-stamp px-3 py-2.5 font-normal text-ink-400"
+                  >
+                    Role
+                  </th>
+                  <th
+                    scope="col"
+                    className="text-stamp px-3 py-2.5 font-normal text-ink-400"
+                  >
+                    What it is
+                  </th>
+                  <th
+                    scope="col"
+                    className="text-stamp px-3 py-2.5 font-normal text-ink-400"
+                  >
+                    <span className="sr-only">Granted to you</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {ROLE_ORDER.map((role) => {
+                  const guide = guideByKey.get(role)
+                  if (!guide) return null
+                  const isMine = session.roles.includes(role)
+
+                  return (
+                    <tr key={role} className="border-b border-line last:border-0">
+                      <td className="px-3 py-2.5 text-[12px] whitespace-nowrap text-ink">
+                        {ROLE_SHORT[role]}
+                      </td>
+                      <td className="px-3 py-2.5 text-[12px] leading-relaxed text-ink-500">
+                        {guide.summary}
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        {isMine ? <StatusStamp variant="pending">You</StatusStamp> : null}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       <section aria-labelledby="use-cases">
         <h2 id="use-cases" className="font-display text-xl text-ink">
@@ -180,7 +322,7 @@ export default async function GuidePage() {
             <Card key={useCase.title}>
               <CardHeader>
                 <CardTitle className="text-[15px]">{useCase.title}</CardTitle>
-                <p className="mt-1 font-mono text-[10px] uppercase tracking-wide text-gold-700">
+                <p className="mt-1 font-mono text-[10px] tracking-wide text-gold-700 uppercase">
                   {useCase.actor}
                 </p>
               </CardHeader>

@@ -15,6 +15,11 @@ import { getSession, type SessionUser } from '@/server/auth/session'
  * 'pending'`) and the named professor accepts or declines it. Only an accepted
  * assignment closes the scholar's previous guide.
  *
+ * A guide and a group move together: accepting a guide ensures the professor
+ * has their group and places the scholar in it, and creating a group backfills
+ * the accepted advisees who are still unplaced. Both paths are idempotent so a
+ * retry never duplicates a group or writes a second audit row.
+ *
  * Postgres remains the authority. Two writes cannot be expressed by the current
  * policies and go through the service-role client after an explicit check:
  *
@@ -28,8 +33,7 @@ import { getSession, type SessionUser } from '@/server/auth/session'
  */
 
 export type GroupActionResult =
-  | { ok: true; message: string; id?: string }
-  | { ok: false; message: string }
+  { ok: true; message: string; id?: string } | { ok: false; message: string }
 
 const CENTRE_ROLES = ['super_admin', 'chair', 'office'] as const
 const FACULTY_ROLES = ['prof', 'chair'] as const
@@ -130,6 +134,168 @@ async function loadGroup(supabase: Client, groupId: string) {
   return data
 }
 
+// ── Guide ↔ group sync ──────────────────────────────────────────────────────
+
+type PlaceOutcome = { ok: true; moved: boolean } | { ok: false }
+
+function defaultGroupName(fullName: string): string {
+  const base = `${fullName.trim() || 'Professor'} Research Group`
+  return base.length > 120 ? base.slice(0, 120).trimEnd() : base
+}
+
+/**
+ * `prof_groups.name` is unique, so a second professor with the same name would
+ * collide on the derived name. The advisor id disambiguates the retry.
+ */
+function groupNameCandidates(fullName: string, advisorId: string): string[] {
+  const base = defaultGroupName(fullName)
+  const suffixed = `${base} (${advisorId.slice(0, 8)})`.slice(0, 120)
+  return suffixed === base ? [base] : [base, suffixed]
+}
+
+/**
+ * The professor's group, created on demand as "<full name> Research Group".
+ *
+ * The service client is used because `prof_groups_write` shelves account
+ * visibility behind roles this path has already asserted (the advisor themself,
+ * or centre staff in `syncAdviseeGroup`). A unique violation is not an error
+ * here: it means a concurrent accept or a name held by another professor, and
+ * either is resolved by re-reading the advisor's row.
+ */
+async function ensureAdvisorGroup(
+  actor: SessionUser,
+  advisor: { id: string; fullName: string },
+): Promise<string | null> {
+  const admin = createAdminClient()
+
+  const { data: existing } = await admin
+    .from('prof_groups')
+    .select('id')
+    .eq('advisor_id', advisor.id)
+    .maybeSingle()
+
+  if (existing) return existing.id
+
+  for (const name of groupNameCandidates(advisor.fullName, advisor.id)) {
+    const { data: created, error } = await admin
+      .from('prof_groups')
+      .insert({ name, advisor_id: advisor.id })
+      .select('id')
+      .single()
+
+    if (created) {
+      await writeAudit(actor, 'group.auto_create', advisor.id, null, {
+        group_id: created.id,
+        name,
+      })
+      // Accepted advisees follow the guide, not only the scholar who triggered
+      // the create (the acceptance itself was still pending at this point).
+      await backfillAcceptedScholars(actor, advisor.id, created.id)
+      return created.id
+    }
+
+    const { data: raced } = await admin
+      .from('prof_groups')
+      .select('id')
+      .eq('advisor_id', advisor.id)
+      .maybeSingle()
+
+    if (raced) return raced.id
+    if (error?.code !== '23505') {
+      console.error('prof_groups auto create failed:', error?.message)
+      return null
+    }
+  }
+
+  return null
+}
+
+/**
+ * Put a scholar in a group, moving them out of any other group first.
+ * Returns `moved: false` when the scholar was already there, so callers can
+ * stay idempotent and skip the audit write.
+ */
+async function placeScholarInGroup(
+  actor: SessionUser,
+  studentId: string,
+  groupId: string,
+): Promise<PlaceOutcome> {
+  const admin = createAdminClient()
+
+  const { data: current, error: readError } = await admin
+    .from('profiles')
+    .select('group_id')
+    .eq('id', studentId)
+    .maybeSingle()
+
+  if (readError || !current) {
+    if (readError) console.error('scholar group read failed:', readError.message)
+    return { ok: false }
+  }
+
+  if (current.group_id === groupId) return { ok: true, moved: false }
+
+  const { error } = await admin
+    .from('profiles')
+    .update({ group_id: groupId })
+    .eq('id', studentId)
+
+  if (error) {
+    console.error('scholar group update failed:', error.message)
+    return { ok: false }
+  }
+
+  await writeAudit(
+    actor,
+    'group.member.sync',
+    studentId,
+    {
+      group_id: current.group_id,
+    },
+    {
+      group_id: groupId,
+    },
+  )
+
+  return { ok: true, moved: true }
+}
+
+/** Accepted primary advisees of an advisor, as ids only. */
+async function acceptedAdviseeIds(advisorId: string): Promise<string[]> {
+  const admin = createAdminClient()
+  const { data } = await admin
+    .from('advisor_assignments')
+    .select('student_id')
+    .eq('advisor_id', advisorId)
+    .eq('is_primary', true)
+    .eq('status', 'accepted')
+    .is('effective_to', null)
+
+  return [...new Set((data ?? []).map((row) => row.student_id))]
+}
+
+/**
+ * A newly created group adopts the advisor's accepted advisees. This matters
+ * for the office flow, where a guide may have been accepted before the
+ * professor had a group.
+ */
+async function backfillAcceptedScholars(
+  actor: SessionUser,
+  advisorId: string,
+  groupId: string,
+): Promise<number> {
+  const studentIds = await acceptedAdviseeIds(advisorId)
+  if (studentIds.length === 0) return 0
+
+  let moved = 0
+  for (const studentId of studentIds) {
+    if (studentId === advisorId) continue
+    const outcome = await placeScholarInGroup(actor, studentId, groupId)
+    if (outcome.ok && outcome.moved) moved += 1
+  }
+  return moved
+}
+
 // ── Groups ──────────────────────────────────────────────────────────────────
 
 const createGroupSchema = z.object({
@@ -146,7 +312,10 @@ export async function createGroup(input: unknown): Promise<GroupActionResult> {
     return { ok: false, message: 'Only an active account can create a group.' }
   }
   if (mfaPending(session)) {
-    return { ok: false, message: 'Complete two-factor authentication before creating a group.' }
+    return {
+      ok: false,
+      message: 'Complete two-factor authentication before creating a group.',
+    }
   }
 
   const parsed = createGroupSchema.safeParse(input)
@@ -159,15 +328,25 @@ export async function createGroup(input: unknown): Promise<GroupActionResult> {
   const advisorId = data.advisorId ?? session.id
 
   if (advisorId !== session.id && !centre) {
-    return { ok: false, message: 'Only the office, the chair or an administrator may create a group for someone else.' }
+    return {
+      ok: false,
+      message:
+        'Only the office, the chair or an administrator may create a group for someone else.',
+    }
   }
   if (advisorId === session.id && !isFaculty(session.roles)) {
-    return { ok: false, message: 'A group belongs to a professor. Ask the office to create one.' }
+    return {
+      ok: false,
+      message: 'A group belongs to a professor. Ask the office to create one.',
+    }
   }
 
   const advisorRoles = await liveRolesOf(advisorId)
   if (!isFaculty(advisorRoles)) {
-    return { ok: false, message: 'The group advisor must hold an active professor or chair role.' }
+    return {
+      ok: false,
+      message: 'The group advisor must hold an active professor or chair role.',
+    }
   }
 
   const supabase = await createClient()
@@ -187,7 +366,8 @@ export async function createGroup(input: unknown): Promise<GroupActionResult> {
     .insert({
       name: data.name,
       advisor_id: advisorId,
-      description: data.description && data.description.length > 0 ? data.description : null,
+      description:
+        data.description && data.description.length > 0 ? data.description : null,
     })
     .select('id')
     .single()
@@ -201,9 +381,18 @@ export async function createGroup(input: unknown): Promise<GroupActionResult> {
     name: data.name,
   })
 
+  // An already-accepted advisee follows their guide into the new group.
+  const moved = await backfillAcceptedScholars(session, advisorId, created.id)
+  const baseMessage =
+    centre && advisorId !== session.id ? 'Group created.' : 'Your group was created.'
+  const movedMessage =
+    moved > 0
+      ? ` ${moved} ${moved === 1 ? 'scholar was' : 'scholars were'} moved into it.`
+      : ''
+
   return {
     ok: true,
-    message: centre && advisorId !== session.id ? 'Group created.' : 'Your group was created.',
+    message: `${baseMessage}${movedMessage}`,
     id: created.id,
   }
 }
@@ -217,9 +406,13 @@ const updateGroupSchema = z.object({
 export async function updateGroup(input: unknown): Promise<GroupActionResult> {
   const session = await getSession()
   if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
-  if (session.status !== 'active') return { ok: false, message: 'Your account is not active.' }
+  if (session.status !== 'active')
+    return { ok: false, message: 'Your account is not active.' }
   if (mfaPending(session)) {
-    return { ok: false, message: 'Complete two-factor authentication before editing a group.' }
+    return {
+      ok: false,
+      message: 'Complete two-factor authentication before editing a group.',
+    }
   }
 
   const parsed = updateGroupSchema.safeParse(input)
@@ -232,7 +425,10 @@ export async function updateGroup(input: unknown): Promise<GroupActionResult> {
   if (!group) return { ok: false, message: 'That group is not available to you.' }
 
   if (group.advisor_id !== session.id && !isCentre(session.roles)) {
-    return { ok: false, message: 'Only the group advisor, the office or the chair may edit this group.' }
+    return {
+      ok: false,
+      message: 'Only the group advisor, the office or the chair may edit this group.',
+    }
   }
 
   const { error } = await supabase
@@ -246,12 +442,19 @@ export async function updateGroup(input: unknown): Promise<GroupActionResult> {
     })
     .eq('id', group.id)
 
-  if (error) return { ok: false, message: databaseMessage(error, 'Could not save the group.') }
+  if (error)
+    return { ok: false, message: databaseMessage(error, 'Could not save the group.') }
 
-  await writeAudit(session, 'group.update', group.advisor_id, { name: group.name }, {
-    group_id: group.id,
-    name: parsed.data.name,
-  })
+  await writeAudit(
+    session,
+    'group.update',
+    group.advisor_id,
+    { name: group.name },
+    {
+      group_id: group.id,
+      name: parsed.data.name,
+    },
+  )
 
   return { ok: true, message: 'Group updated.' }
 }
@@ -266,9 +469,13 @@ const memberSchema = z.object({
 export async function assignScholarToGroup(input: unknown): Promise<GroupActionResult> {
   const session = await getSession()
   if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
-  if (session.status !== 'active') return { ok: false, message: 'Your account is not active.' }
+  if (session.status !== 'active')
+    return { ok: false, message: 'Your account is not active.' }
   if (mfaPending(session)) {
-    return { ok: false, message: 'Complete two-factor authentication before changing group membership.' }
+    return {
+      ok: false,
+      message: 'Complete two-factor authentication before changing group membership.',
+    }
   }
 
   const parsed = memberSchema.safeParse(input)
@@ -281,11 +488,17 @@ export async function assignScholarToGroup(input: unknown): Promise<GroupActionR
   if (!group) return { ok: false, message: 'That group is not available to you.' }
 
   if (group.advisor_id !== session.id && !isCentre(session.roles)) {
-    return { ok: false, message: 'Only the group advisor, the office or the chair may add members.' }
+    return {
+      ok: false,
+      message: 'Only the group advisor, the office or the chair may add members.',
+    }
   }
 
   if (parsed.data.studentId === group.advisor_id) {
-    return { ok: false, message: 'The group advisor cannot also be a member of their own group.' }
+    return {
+      ok: false,
+      message: 'The group advisor cannot also be a member of their own group.',
+    }
   }
 
   const { data: scholar } = await supabase
@@ -312,16 +525,26 @@ export async function assignScholarToGroup(input: unknown): Promise<GroupActionR
     .eq('id', parsed.data.studentId)
     .select('id')
 
-  if (error) return { ok: false, message: databaseMessage(error, 'Could not add the scholar.') }
+  if (error)
+    return { ok: false, message: databaseMessage(error, 'Could not add the scholar.') }
   if (!updated || updated.length === 0) {
-    return { ok: false, message: 'That scholar could not be updated. Refresh and try again.' }
+    return {
+      ok: false,
+      message: 'That scholar could not be updated. Refresh and try again.',
+    }
   }
 
-  await writeAudit(session, 'group.member.add', parsed.data.studentId, {
-    group_id: scholar.group_id,
-  }, {
-    group_id: group.id,
-  })
+  await writeAudit(
+    session,
+    'group.member.add',
+    parsed.data.studentId,
+    {
+      group_id: scholar.group_id,
+    },
+    {
+      group_id: group.id,
+    },
+  )
 
   return { ok: true, message: 'Scholar added to the group.' }
 }
@@ -334,7 +557,8 @@ const removeMemberSchema = z.object({
 export async function removeScholarFromGroup(input: unknown): Promise<GroupActionResult> {
   const session = await getSession()
   if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
-  if (session.status !== 'active') return { ok: false, message: 'Your account is not active.' }
+  if (session.status !== 'active')
+    return { ok: false, message: 'Your account is not active.' }
 
   const parsed = removeMemberSchema.safeParse(input)
   if (!parsed.success) {
@@ -346,7 +570,10 @@ export async function removeScholarFromGroup(input: unknown): Promise<GroupActio
   if (!group) return { ok: false, message: 'That group is not available to you.' }
 
   if (group.advisor_id !== session.id && !isCentre(session.roles)) {
-    return { ok: false, message: 'Only the group advisor, the office or the chair may remove members.' }
+    return {
+      ok: false,
+      message: 'Only the group advisor, the office or the chair may remove members.',
+    }
   }
 
   const admin = createAdminClient()
@@ -357,16 +584,23 @@ export async function removeScholarFromGroup(input: unknown): Promise<GroupActio
     .eq('group_id', group.id)
     .select('id')
 
-  if (error) return { ok: false, message: databaseMessage(error, 'Could not remove the scholar.') }
+  if (error)
+    return { ok: false, message: databaseMessage(error, 'Could not remove the scholar.') }
   if (!updated || updated.length === 0) {
     return { ok: false, message: 'That scholar is no longer in this group.' }
   }
 
-  await writeAudit(session, 'group.member.remove', parsed.data.studentId, {
-    group_id: group.id,
-  }, {
-    group_id: null,
-  })
+  await writeAudit(
+    session,
+    'group.member.remove',
+    parsed.data.studentId,
+    {
+      group_id: group.id,
+    },
+    {
+      group_id: null,
+    },
+  )
 
   return { ok: true, message: 'Scholar removed from the group.' }
 }
@@ -388,12 +622,19 @@ const requestGuideSchema = z.object({
 export async function requestGuide(input: unknown): Promise<GroupActionResult> {
   const session = await getSession()
   if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
-  if (session.status !== 'active') return { ok: false, message: 'Your account is not active.' }
+  if (session.status !== 'active')
+    return { ok: false, message: 'Your account is not active.' }
   if (!isCentre(session.roles)) {
-    return { ok: false, message: 'Only the office, the chair or an administrator may allocate a guide.' }
+    return {
+      ok: false,
+      message: 'Only the office, the chair or an administrator may allocate a guide.',
+    }
   }
   if (mfaPending(session)) {
-    return { ok: false, message: 'Complete two-factor authentication before allocating a guide.' }
+    return {
+      ok: false,
+      message: 'Complete two-factor authentication before allocating a guide.',
+    }
   }
 
   const parsed = requestGuideSchema.safeParse(input)
@@ -409,8 +650,16 @@ export async function requestGuide(input: unknown): Promise<GroupActionResult> {
   const supabase = await createClient()
 
   const [{ data: student }, { data: advisor }] = await Promise.all([
-    supabase.from('profiles').select('id, full_name, status').eq('id', data.studentId).maybeSingle(),
-    supabase.from('profiles').select('id, full_name, status').eq('id', data.advisorId).maybeSingle(),
+    supabase
+      .from('profiles')
+      .select('id, full_name, status')
+      .eq('id', data.studentId)
+      .maybeSingle(),
+    supabase
+      .from('profiles')
+      .select('id, full_name, status')
+      .eq('id', data.advisorId)
+      .maybeSingle(),
   ])
 
   if (!student || student.status !== 'active') {
@@ -426,10 +675,16 @@ export async function requestGuide(input: unknown): Promise<GroupActionResult> {
   ])
 
   if (!isScholar(studentRoles)) {
-    return { ok: false, message: 'Guide allocation applies to PhD, M.Tech or project staff accounts.' }
+    return {
+      ok: false,
+      message: 'Guide allocation applies to PhD, M.Tech or project staff accounts.',
+    }
   }
   if (!isFaculty(advisorRoles)) {
-    return { ok: false, message: 'The guide must hold an active professor or chair role.' }
+    return {
+      ok: false,
+      message: 'The guide must hold an active professor or chair role.',
+    }
   }
 
   const { data: pending } = await supabase
@@ -441,7 +696,10 @@ export async function requestGuide(input: unknown): Promise<GroupActionResult> {
     .maybeSingle()
 
   if (pending) {
-    return { ok: false, message: `A request to ${advisor.full_name} is already awaiting a response.` }
+    return {
+      ok: false,
+      message: `A request to ${advisor.full_name} is already awaiting a response.`,
+    }
   }
 
   const today = todayISO()
@@ -455,7 +713,10 @@ export async function requestGuide(input: unknown): Promise<GroupActionResult> {
     .is('effective_to', null)
 
   if (closeError) {
-    return { ok: false, message: databaseMessage(closeError, 'Could not close the existing guide record.') }
+    return {
+      ok: false,
+      message: databaseMessage(closeError, 'Could not close the existing guide record.'),
+    }
   }
 
   const { data: created, error: insertError } = await supabase
@@ -473,7 +734,10 @@ export async function requestGuide(input: unknown): Promise<GroupActionResult> {
     .single()
 
   if (insertError || !created) {
-    return { ok: false, message: databaseMessage(insertError, 'Could not file the guide request.') }
+    return {
+      ok: false,
+      message: databaseMessage(insertError, 'Could not file the guide request.'),
+    }
   }
 
   await writeAudit(session, 'guide.request', data.studentId, null, {
@@ -498,7 +762,8 @@ const respondGuideSchema = z.object({
 export async function respondToGuideRequest(input: unknown): Promise<GroupActionResult> {
   const session = await getSession()
   if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
-  if (session.status !== 'active') return { ok: false, message: 'Your account is not active.' }
+  if (session.status !== 'active')
+    return { ok: false, message: 'Your account is not active.' }
 
   const parsed = respondGuideSchema.safeParse(input)
   if (!parsed.success) {
@@ -529,6 +794,23 @@ export async function respondToGuideRequest(input: unknown): Promise<GroupAction
   // and `status = 'pending'` is part of the filter, so a double answer is safe.
   const admin = createAdminClient()
 
+  // Acceptance also joins the professor's research group. The group is prepared
+  // first so a failed create cannot leave an accepted guide without one.
+  let groupId: string | null = null
+  if (parsed.data.decision === 'accept' && assignment.student_id !== session.id) {
+    groupId = await ensureAdvisorGroup(session, {
+      id: session.id,
+      fullName: session.fullName,
+    })
+    if (!groupId) {
+      return {
+        ok: false,
+        message:
+          'Your research group could not be prepared. Try again, or ask the office.',
+      }
+    }
+  }
+
   if (parsed.data.decision === 'accept') {
     const { error: closeError } = await admin
       .from('advisor_assignments')
@@ -540,7 +822,10 @@ export async function respondToGuideRequest(input: unknown): Promise<GroupAction
       .neq('id', assignment.id)
 
     if (closeError) {
-      return { ok: false, message: databaseMessage(closeError, 'Could not close the previous guide.') }
+      return {
+        ok: false,
+        message: databaseMessage(closeError, 'Could not close the previous guide.'),
+      }
     }
   }
 
@@ -565,7 +850,10 @@ export async function respondToGuideRequest(input: unknown): Promise<GroupAction
     .select('id')
 
   if (error) {
-    return { ok: false, message: databaseMessage(error, 'Could not record your response.') }
+    return {
+      ok: false,
+      message: databaseMessage(error, 'Could not record your response.'),
+    }
   }
   if (!updated || updated.length === 0) {
     return { ok: false, message: 'That request changed while you were looking. Refresh.' }
@@ -579,8 +867,111 @@ export async function respondToGuideRequest(input: unknown): Promise<GroupAction
     { assignment_id: assignment.id, advisor_id: session.id },
   )
 
+  if (groupId) {
+    const placed = await placeScholarInGroup(session, assignment.student_id, groupId)
+    if (!placed.ok) {
+      return {
+        ok: false,
+        message:
+          'Guide accepted, but the scholar could not join your group. Add them from Research groups.',
+      }
+    }
+  }
+
   return {
     ok: true,
-    message: parsed.data.decision === 'accept' ? 'Guide request accepted.' : 'Guide request declined.',
+    message:
+      parsed.data.decision === 'accept'
+        ? 'Guide request accepted.'
+        : 'Guide request declined.',
+  }
+}
+
+const syncAdviseeSchema = z.object({
+  studentId: z.uuid('Choose a valid scholar.'),
+})
+
+/**
+ * Office confirmation of an accepted assignment.
+ *
+ * Acceptance normally joins the group by itself; this action exists for
+ * assignments accepted before the two were wired together, and for an office
+ * that needs to repair one. Idempotent: a scholar already in the guide's group
+ * is reported unchanged and no audit row is written.
+ */
+export async function syncAdviseeGroup(input: unknown): Promise<GroupActionResult> {
+  const session = await getSession()
+  if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
+  if (session.status !== 'active')
+    return { ok: false, message: 'Your account is not active.' }
+  if (!isCentre(session.roles)) {
+    return {
+      ok: false,
+      message:
+        'Only the office, the chair or an administrator may confirm a guide group.',
+    }
+  }
+  if (mfaPending(session)) {
+    return {
+      ok: false,
+      message: 'Complete two-factor authentication before placing a scholar.',
+    }
+  }
+
+  const parsed = syncAdviseeSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the request.' }
+  }
+
+  const admin = createAdminClient()
+  const { data: assignment } = await admin
+    .from('advisor_assignments')
+    .select('advisor_id, effective_from')
+    .eq('student_id', parsed.data.studentId)
+    .eq('is_primary', true)
+    .eq('status', 'accepted')
+    .is('effective_to', null)
+    .order('effective_from', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  if (!assignment) {
+    return { ok: false, message: 'That scholar has no accepted guide.' }
+  }
+  if (assignment.advisor_id === parsed.data.studentId) {
+    return { ok: false, message: 'A guide cannot be a member of their own group.' }
+  }
+
+  const { data: advisor } = await admin
+    .from('profiles')
+    .select('full_name, status')
+    .eq('id', assignment.advisor_id)
+    .maybeSingle()
+
+  if (!advisor || advisor.status !== 'active') {
+    return { ok: false, message: 'The guide account is not active.' }
+  }
+
+  const groupId = await ensureAdvisorGroup(session, {
+    id: assignment.advisor_id,
+    fullName: advisor.full_name,
+  })
+  if (!groupId) {
+    return { ok: false, message: "The guide's group could not be created. Try again." }
+  }
+
+  const placed = await placeScholarInGroup(session, parsed.data.studentId, groupId)
+  if (!placed.ok) {
+    return {
+      ok: false,
+      message: 'Could not place the scholar in the group. Refresh and try again.',
+    }
+  }
+
+  return {
+    ok: true,
+    message: placed.moved
+      ? `Scholar placed in ${advisor.full_name}'s research group.`
+      : `That scholar is in ${advisor.full_name}'s research group.`,
   }
 }

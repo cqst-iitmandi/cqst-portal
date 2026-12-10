@@ -1,10 +1,25 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { ArrowLeft, FileText } from 'lucide-react'
+import { ArrowLeft, FileText, Route } from 'lucide-react'
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
+import { ClaimDecisionForm } from '@/components/claims/claim-decision-form'
+import { CLAIM_COPY } from '@/components/claims/copy'
+import {
+  canDecideClaim,
+  claimPeople,
+  listClaimApprovals,
+} from '@/components/claims/data'
+import { day, inr, moment } from '@/components/claims/format'
+import {
+  awaitingLabel,
+  isFinalStage,
+  routeLabel,
+  stageCount,
+  stageLabel,
+} from '@/components/claims/routing'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
 import type { ClaimStatus } from '@/types/database'
@@ -30,19 +45,13 @@ function stamp(status: ClaimStatus): StampVariant {
   return 'pending'
 }
 
-function inr(value: number) {
-  return new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    maximumFractionDigits: 2,
-  }).format(value)
-}
-
-function day(iso: string) {
-  const date = new Date(iso)
-  return Number.isNaN(date.getTime())
-    ? iso
-    : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+function decisionLabel(
+  decision: 'approve' | 'reject' | 'return',
+  final: boolean,
+): string {
+  if (decision === 'approve') return final ? 'Approved' : 'Recommended'
+  if (decision === 'return') return 'Returned'
+  return 'Rejected'
 }
 
 export default async function ClaimDetailPage({
@@ -50,7 +59,7 @@ export default async function ClaimDetailPage({
 }: {
   params: Promise<{ id: string }>
 }) {
-  await requirePageAccess('/claims')
+  const session = await requirePageAccess('/claims')
   const { id } = await params
   if (!UUID.test(id)) notFound()
   const supabase = await createClient()
@@ -58,7 +67,7 @@ export default async function ClaimDetailPage({
   const { data: claim } = await supabase
     .from('claims')
     .select(
-      'id, ref, kind, scheme, title, purpose, incurred_on, total_amount, status, submitted_at, decision_note, claimant_id, raised_by, on_behalf_of, raised_by_note',
+      'id, ref, kind, scheme, title, purpose, incurred_on, total_amount, status, submitted_at, decision_note, claimant_id, raised_by, on_behalf_of, raised_by_note, stage, route',
     )
     .eq('id', id)
     .maybeSingle()
@@ -67,19 +76,30 @@ export default async function ClaimDetailPage({
 
   const isProxy = claim.raised_by !== claim.claimant_id
 
-  let raiserName: string | null = null
-  let subjectName: string | null = null
+  const [people, approvals] = await Promise.all([
+    claimPeople(
+      supabase,
+      [claim.claimant_id, claim.raised_by].filter(
+        (personId): personId is string => typeof personId === 'string',
+      ),
+    ),
+    listClaimApprovals(supabase, claim.id),
+  ])
 
-  if (isProxy) {
-    const { data: people } = await supabase
-      .from('profiles')
-      .select('id, full_name')
-      .in('id', [claim.raised_by, claim.claimant_id])
+  const claimant = people.get(claim.claimant_id)
+  const raiser = people.get(claim.raised_by)
 
-    raiserName = people?.find((p) => p.id === claim.raised_by)?.full_name ?? null
-    subjectName =
-      people?.find((p) => p.id === claim.claimant_id)?.full_name ?? null
-  }
+  const live = claim.status === 'submitted' || claim.status === 'under_review'
+  const canDecide = live
+    ? await canDecideClaim(supabase, session, {
+        route: claim.route,
+        stage: claim.stage,
+        claimantId: claim.claimant_id,
+      })
+    : false
+
+  const finalStage = isFinalStage(claim.route, claim.stage)
+  const stageTotal = stageCount(claim.route)
 
   const { data: items } = await supabase
     .from('claim_items')
@@ -97,6 +117,9 @@ export default async function ClaimDetailPage({
 
   const urlFor = (path: string | null) =>
     signed?.find((entry) => entry.path === path)?.signedUrl ?? null
+
+  const byStage = new Map(approvals.map((approval) => [approval.stage, approval]))
+  const trailStages = Array.from({ length: stageTotal }, (_, index) => index + 1)
 
   return (
     <div className="space-y-7">
@@ -131,15 +154,30 @@ export default async function ClaimDetailPage({
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-sm border border-line bg-surface px-4 py-3">
+        <p className="flex items-center gap-2 text-[12px] text-ink-600">
+          <Route aria-hidden="true" strokeWidth={1.75} className="size-3.5 text-ink-300" />
+          <span className="text-stamp text-ink-400">Route</span>
+          {routeLabel(claim.route)}
+        </p>
+        <p className="text-[12px] text-ink-600">
+          <span className="text-stamp mr-2 text-ink-400">Stage</span>
+          {live
+            ? `${claim.stage} of ${stageTotal} · awaiting ${awaitingLabel(claim.route, claim.stage)}`
+            : `${claim.stage} of ${stageTotal}`}
+        </p>
+        <p className="text-[12px] text-ink-600">
+          <span className="text-stamp mr-2 text-ink-400">Claimant</span>
+          {claimant?.fullName ?? 'Unknown member'}
+        </p>
+      </div>
+
       {isProxy ? (
-        <div
-          role="note"
-          className="border-l-2 border-gold bg-gold-50/50 px-4 py-3"
-        >
+        <div role="note" className="border-l-2 border-gold bg-gold-50/50 px-4 py-3">
           <p className="text-stamp text-gold-700">Raised on behalf</p>
           <p className="mt-1 text-[12px] leading-relaxed text-ink-600">
-            Entered by <strong>{raiserName ?? 'the office'}</strong> for{' '}
-            <strong>{subjectName ?? 'the applicant'}</strong>.
+            Entered by <strong>{raiser?.fullName ?? 'the office'}</strong> for{' '}
+            <strong>{claimant?.fullName ?? 'the applicant'}</strong>.
           </p>
           {claim.raised_by_note ? (
             <p className="mt-1 text-[12px] italic leading-relaxed text-ink-500">
@@ -147,6 +185,29 @@ export default async function ClaimDetailPage({
             </p>
           ) : null}
         </div>
+      ) : null}
+
+      {canDecide ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">{CLAIM_COPY.decisionHeading}</CardTitle>
+            <p className="text-[12px] text-ink-500">
+              {finalStage
+                ? CLAIM_COPY.decisionHintFinal
+                : claim.route === 'guide_chair'
+                  ? CLAIM_COPY.decisionHintGuide
+                  : CLAIM_COPY.decisionHintStage1}
+            </p>
+          </CardHeader>
+          <CardContent>
+            <ClaimDecisionForm
+              claimId={claim.id}
+              reference={claim.ref ?? claim.id}
+              finalStage={finalStage}
+              approveLabel={finalStage ? undefined : CLAIM_COPY.approveGuide}
+            />
+          </CardContent>
+        </Card>
       ) : null}
 
       {claim.purpose ? (
@@ -228,6 +289,93 @@ export default async function ClaimDetailPage({
           )
         })}
       </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">{CLAIM_COPY.trailHeading}</CardTitle>
+          <p className="text-[12px] text-ink-500">
+            {routeLabel(claim.route)} · {stageTotal === 1 ? 'single stage' : `${stageTotal} stages`}
+          </p>
+        </CardHeader>
+        <CardContent className="p-0">
+          {approvals.length === 0 ? (
+            <p className="px-4 py-4 text-[12px] text-ink-400">{CLAIM_COPY.trailEmpty}</p>
+          ) : null}
+
+          <table className="w-full border-collapse text-left">
+            <thead>
+              <tr className="border-b border-line bg-paper">
+                {['Stage', 'Approver', 'Decision', 'Date', 'Comments'].map((heading) => (
+                  <th
+                    key={heading}
+                    scope="col"
+                    className="px-4 py-2.5 text-stamp font-normal text-ink-400"
+                  >
+                    {heading}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {trailStages.map((stage) => {
+                const approval = byStage.get(stage)
+                const notReached =
+                  !approval && live && claim.stage < stage
+
+                return (
+                  <tr key={stage} className="border-b border-line last:border-0">
+                    <td className="px-4 py-3 text-[12px] text-ink">
+                      {stageLabel(claim.route, stage)}
+                      {stageTotal > 1 ? (
+                        <span className="ml-1 text-[10px] text-ink-400">
+                          {stage}/{stageTotal}
+                        </span>
+                      ) : null}
+                    </td>
+                    <td className="px-4 py-3 text-[12px] text-ink-600">
+                      {approval ? approval.approverName : '—'}
+                      {approval?.approverTitle ? (
+                        <span className="block text-[10px] text-ink-400">
+                          {approval.approverTitle}
+                        </span>
+                      ) : null}
+                    </td>
+                    <td className="px-4 py-3">
+                      {approval ? (
+                        <StatusStamp
+                          variant={
+                            approval.decision === 'reject'
+                              ? 'rejected'
+                              : approval.decision === 'return'
+                                ? 'pending'
+                                : 'approved'
+                          }
+                        >
+                          {decisionLabel(approval.decision, stage >= stageTotal)}
+                        </StatusStamp>
+                      ) : (
+                        <span className="text-[11px] text-ink-400">
+                          {notReached
+                            ? 'Not reached'
+                            : live && claim.stage === stage
+                              ? 'Awaiting decision'
+                              : '—'}
+                        </span>
+                      )}
+                    </td>
+                    <td className="tnum px-4 py-3 text-[12px] text-ink-500">
+                      {approval ? moment(approval.decidedAt) : '—'}
+                    </td>
+                    <td className="max-w-[20rem] px-4 py-3 text-[12px] leading-relaxed text-ink-500">
+                      {approval?.comments ?? '—'}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </CardContent>
+      </Card>
 
       {claim.decision_note ? (
         <Card>
