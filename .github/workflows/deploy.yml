@@ -15,12 +15,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Package source
+      - name: Check deployment secrets
+        id: gate
+        env:
+          HOST: ${{ secrets.SSH_HOST }}
         run: |
+          if [ -z "$HOST" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::SSH_HOST secret is not set — skipping deploy."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package source
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          # Write outside the tree: archiving into "." changes its mtime and
+          # makes tar abort with "file changed as we read it".
           tar --exclude=.git --exclude=node_modules --exclude=.next \
-              --exclude=.env --exclude=.env.local -czf app.tgz .
+              --exclude=.env --exclude=.env.local -czf "$RUNNER_TEMP/app.tgz" .
+          cp "$RUNNER_TEMP/app.tgz" app.tgz
 
       - name: Upload to server
+        if: steps.gate.outputs.skip != 'true'
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.SSH_HOST }}
@@ -31,6 +48,7 @@ jobs:
           overwrite: true
 
       - name: Build and restart
+        if: steps.gate.outputs.skip != 'true'
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.SSH_HOST }}
