@@ -60,6 +60,7 @@ jobs:
             mkdir -p /opt/cqst-services/cqst-portal
             tar xzf /home/cqst_server/app.tgz -C /opt/cqst-services/cqst-portal
             cd /opt/cqst-services/cqst-portal
+            rm -rf tests/e2e playwright.config.ts
             npm ci --no-audit --no-fund
             npm run build
             pm2 restart cqst-nextjs || pm2 start npm --name cqst-nextjs -- start
