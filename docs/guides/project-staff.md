@@ -46,10 +46,10 @@ You do not manage your own project record and you do not see the Projects screen
 ### 1. Request leave
 
 1. **Open Leave** and choose **New request**.
-2. Pick the type. Each type has a per-instance limit; the binding rule is the 30-day annual total.
-3. Set **From** and **To**, and tick half-day if it applies. The form checks clashes and balance as you type.
+2. Pick the type. Under IIT Mandi Ordinance `4706-13` (AY 1 August – 31 July), Personal Leave has a 30-day annual quota and a 21-day continuous stretch cap per semester, and non-emergency requests require **10 days advance notice**; Medical, Maternity, Paternity, Duty and Research Visit do not deduct from Personal Leave.
+3. Set **From** and **To**, and tick half-day if it applies. Different leave types cannot be clubbed across strictly adjacent calendar days.
 4. Write the reason with enough context for your advisor to decide: what, where, and how the project is covered while you are away.
-5. Add your destination and a contact number. These are for emergencies and are not placed in the email body.
+5. Complete station-leave fields (destination and contact number if leaving campus) and acknowledge the prior-sanction rule.
 6. Check the summary: days requested, available now, balance after. Submit.
 7. You get a reference such as `CQST/LV/2026/0041`. Your advisor receives one email; after their recommendation, the chair receives the next.
 8. Follow the status under **Leave**. Do not email the office to expedite it; the office cannot decide leave.

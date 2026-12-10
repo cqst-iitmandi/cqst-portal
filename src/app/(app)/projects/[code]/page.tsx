@@ -81,13 +81,16 @@ export default async function ProjectDetailPage({
       member.status === 'active' &&
       (member.member_role === 'pi' || member.member_role === 'co_pi'),
   )
-  const canManage = isCentre || isPi || isCoPi
+  const isActive = session.status === 'active'
+  const canManage = isActive && (isCentre || isPi || isCoPi)
+  const canApproveMembers =
+    isActive && (hasAnyRole(session.roles, ['super_admin', 'chair']) || isPi || isCoPi)
 
   const activeCount = memberRows.filter((member) => member.status === 'active').length
   const pendingCount = memberRows.filter((member) => member.status === 'pending').length
 
   // The office nominates and the lead approves; a lead's appointment is final.
-  const finalApproval = !isCentre
+  const finalApproval = !isCentre || hasAnyRole(session.roles, ['super_admin', 'chair'])
 
   let candidates: MemberCandidate[] = []
   if (canManage) {
@@ -264,7 +267,7 @@ export default async function ProjectDetailPage({
                           memberId={member.id}
                           memberName={person?.full_name ?? 'this person'}
                           status={member.status}
-                          canManage={canManage}
+                          canManage={canApproveMembers}
                         />
                       </td>
                     </tr>

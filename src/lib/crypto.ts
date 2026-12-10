@@ -124,6 +124,80 @@ export function verifyToken(token: string, secret: string): TokenVerification {
   return { ok: true, payload: parsed }
 }
 
+export type SecretSource =
+  | string
+  | readonly string[]
+  | Readonly<Record<number, string>>
+
+/**
+ * Verify a signed action token against a single secret, an ordered list of
+ * candidate secrets (for zero-downtime rotation), or a versioned key map.
+ *
+ * Signature verification always runs before payload decoding or expiry checks.
+ */
+export function verifyTokenWithSecrets(
+  token: string,
+  secrets: SecretSource,
+): TokenVerification {
+  if (typeof secrets === 'string') {
+    return verifyToken(token, secrets)
+  }
+
+  const parts = token.split('.')
+  if (parts.length !== 2) return { ok: false, reason: 'malformed' }
+  const payloadPart = parts[0]
+  const signaturePart = parts[1]
+  if (!payloadPart || !signaturePart) return { ok: false, reason: 'malformed' }
+
+  const entries: Array<[number | undefined, string]> = Array.isArray(secrets)
+    ? (secrets as readonly string[]).map((secret) => [undefined, secret])
+    : Object.entries(secrets as Readonly<Record<number, string>>).map(([ver, secret]) => [
+        Number(ver),
+        secret,
+      ])
+
+  let matchedVersion: number | undefined
+  let matched = false
+
+  for (const [ver, secret] of entries) {
+    if (!secret) continue
+    const expected = hmacBase64Url(secret, payloadPart)
+    if (constantTimeEqual(expected, signaturePart)) {
+      matched = true
+      matchedVersion = ver
+      break
+    }
+  }
+
+  if (!matched) {
+    return { ok: false, reason: 'bad_signature' }
+  }
+
+  const rawPayload = decodeBase64Url(payloadPart)
+  if (!rawPayload) return { ok: false, reason: 'malformed' }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawPayload.toString('utf8'))
+  } catch {
+    return { ok: false, reason: 'malformed' }
+  }
+
+  if (!isActionTokenPayload(parsed)) return { ok: false, reason: 'malformed' }
+
+  if (
+    matchedVersion !== undefined &&
+    parsed.v !== undefined &&
+    parsed.v !== matchedVersion
+  ) {
+    return { ok: false, reason: 'bad_signature' }
+  }
+
+  if (parsed.e * 1000 <= Date.now()) return { ok: false, reason: 'expired' }
+
+  return { ok: true, payload: parsed }
+}
+
 export function sha256Hex(input: string | Buffer): string {
   return createHash('sha256').update(input).digest('hex')
 }

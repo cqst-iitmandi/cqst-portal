@@ -59,6 +59,12 @@ export const ROLES = {
     rank: 20,
     description: 'Raises leave and conference requests; reads only their own records.',
   },
+  mtech: {
+    key: 'mtech',
+    label: 'M.Tech (Research) Scholar',
+    rank: 20,
+    description: 'M.Tech by research; scholar-level access, same as a PhD scholar.',
+  },
   project_staff: {
     key: 'project_staff',
     label: 'Project Staff (JRF/SRF/RA)',
@@ -74,6 +80,7 @@ export const ROLE_KEYS = [
   'prof',
   'office',
   'phd',
+  'mtech',
   'project_staff',
 ] as const satisfies readonly RoleKey[]
 
@@ -292,6 +299,20 @@ export const ROLE_PERMISSIONS: Record<RoleKey, readonly PermissionKey[]> = {
     'reimbursements.submit',
     'reports.export',
   ],
+  mtech: [
+    'profile.update',
+    'profile.view.directory',
+    'leave.request',
+    'leave.cancel.own',
+    'leave.view.own',
+    'email.view.thread',
+    'records.print',
+    'records.verify',
+    'events.register',
+    'conferences.request',
+    'reimbursements.submit',
+    'reports.export',
+  ],
   project_staff: [
     'profile.update',
     'profile.view.directory',
@@ -377,7 +398,7 @@ export function canGrantRole(grantorRoles: RoleList, targetRole: RoleKey): boole
 
   if (grantor.includes('super_admin')) return true
   if (targetRole === 'super_admin' || targetRole === 'chair') return false
-  if (!grantor.includes('chair') && !grantor.includes('prof')) return false
+  if (!grantor.includes('chair')) return false
 
   return ROLES[targetRole].rank < highestRank(grantor)
 }

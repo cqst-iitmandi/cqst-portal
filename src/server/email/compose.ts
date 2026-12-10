@@ -18,9 +18,10 @@ import type { EmailAddress, OutboundMessage } from './types'
  * byte-identical HTML, which is what the evidence hash is taken over. The
  * caller queues the result in `email_outbox` and the dispatcher sends it.
  *
- * Everything here goes into an inbox, so no diagnosis, medical note, document
- * or percentage is ever placed in a body — only the reference, dates, days,
- * balance and an authenticated link (PLAN §4.2.5).
+ * Everything here goes into an inbox, so no diagnosis, medical note, document,
+ * or outstation contact/address is ever placed in a body — only the reference,
+ * dates, days, authority, boolean indicators, balance and an authenticated link
+ * (PLAN §4.2.5).
  */
 
 export interface LeaveEmailContext {
@@ -36,6 +37,10 @@ export interface LeaveEmailContext {
   endsOn: string
   totalDays: number
   reason?: string
+  sanctioningAuthority?: 'chair' | 'dean_academics'
+  leavingStation?: boolean
+  taDutyHeld?: boolean
+  recordUrl?: string
   balance: { entitled: number; used: number; pending: number; available: number }
   /** Signed confirmation URL — a GET renders a confirmation page, POST mutates. */
   actionUrl: string
@@ -130,6 +135,9 @@ export function buildLeaveSubmittedEmail(ctx: LeaveEmailContext): OutboundMessag
       endsOn: displayDate(ctx.endsOn),
       totalDays: ctx.totalDays,
       reason: ctx.reason,
+      sanctioningAuthority: ctx.sanctioningAuthority,
+      leavingStation: ctx.leavingStation,
+      taDutyHeld: ctx.taDutyHeld,
       balance: ctx.balance,
       actionUrl: ctx.actionUrl,
       portalUrl: ctx.portalUrl,
@@ -158,6 +166,9 @@ export function buildAdvisorApprovedEmail(ctx: LeaveEmailContext): OutboundMessa
       totalDays: ctx.totalDays,
       reason: ctx.reason,
       advisorComment: ctx.comments,
+      sanctioningAuthority: ctx.sanctioningAuthority,
+      leavingStation: ctx.leavingStation,
+      taDutyHeld: ctx.taDutyHeld,
       balance: ctx.balance,
       actionUrl: ctx.actionUrl,
       portalUrl: ctx.portalUrl,
@@ -187,7 +198,11 @@ export function buildChairApprovedEmail(ctx: LeaveEmailContext): OutboundMessage
       decidedBy: ctx.decidedBy ?? ctx.chairName,
       decidedAt: ctx.decidedAt,
       decisionNote: ctx.comments,
+      sanctioningAuthority: ctx.sanctioningAuthority,
+      leavingStation: ctx.leavingStation,
+      taDutyHeld: ctx.taDutyHeld,
       balance: ctx.balance,
+      recordUrl: ctx.recordUrl ?? `${ctx.portalUrl.replace(/\/+$/, '')}/record`,
       portalUrl: ctx.portalUrl,
     }),
   })
@@ -215,6 +230,9 @@ export function buildRejectedEmail(ctx: LeaveEmailContext): OutboundMessage {
       decidedBy: ctx.decidedBy ?? ctx.chairName,
       decidedAt: ctx.decidedAt,
       decisionNote: ctx.comments,
+      sanctioningAuthority: ctx.sanctioningAuthority,
+      leavingStation: ctx.leavingStation,
+      taDutyHeld: ctx.taDutyHeld,
       balance: ctx.balance,
       portalUrl: ctx.portalUrl,
     }),
@@ -239,6 +257,9 @@ export function buildReturnedEmail(ctx: LeaveEmailContext): OutboundMessage {
       decidedBy: ctx.decidedBy ?? ctx.advisorName,
       decidedAt: ctx.decidedAt,
       decisionNote: ctx.comments,
+      sanctioningAuthority: ctx.sanctioningAuthority,
+      leavingStation: ctx.leavingStation,
+      taDutyHeld: ctx.taDutyHeld,
       balance: ctx.balance,
       actionUrl: ctx.actionUrl,
       portalUrl: ctx.portalUrl,

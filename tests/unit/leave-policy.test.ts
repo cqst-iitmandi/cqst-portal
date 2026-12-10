@@ -2,14 +2,23 @@ import { describe, expect, it } from 'vitest'
 
 import {
   ANNUAL_QUOTA_DAYS,
+  academicHalfFor,
+  academicYearFor,
   approvalChainFor,
   availableDays,
   canTransition,
+  checkAdvanceNotice,
+  checkClubbing,
+  checkContinuousStretch,
   checkQuota,
   computeTotalDays,
   findOverlap,
   isFinal,
+  leaveRequestSchema,
+  leaveTypesForRoles,
   type LeaveWindow,
+  proratedEntitlement,
+  sanctioningAuthorityFor,
   validateLeaveRequest,
 } from '@/server/services/leave-policy'
 
@@ -18,7 +27,15 @@ const window = (
   startsOn: string,
   endsOn: string,
   status: LeaveWindow['status'] = 'approved',
-): LeaveWindow => ({ id, startsOn, endsOn, status, reference: `CQST/LV/2026/000${id}` })
+  extra: Partial<LeaveWindow> = {},
+): LeaveWindow => ({
+  id,
+  startsOn,
+  endsOn,
+  status,
+  reference: `CQST/LV/2026/000${id}`,
+  ...extra,
+})
 
 const balance = (used: number, pending = 0, entitled = ANNUAL_QUOTA_DAYS) => ({
   entitled,
@@ -96,6 +113,53 @@ describe('computeTotalDays', () => {
   it('refuses a malformed date', () => {
     const result = computeTotalDays({ startsOn: '18-12-2026', endsOn: '2026-12-20' })
     expect(result.ok).toBe(false)
+  })
+})
+
+describe('academic calendar (IIT Mandi Clause 3: 1 August – 31 July)', () => {
+  it('switches academic year on August 1 rather than July 1', () => {
+    expect(academicYearFor(new Date('2026-07-31T00:00:00Z'))).toBe('2025-26')
+    expect(academicYearFor(new Date('2026-08-01T00:00:00Z'))).toBe('2026-27')
+    expect(academicYearFor(new Date('2027-01-31T00:00:00Z'))).toBe('2026-27')
+    expect(academicYearFor(new Date('2027-07-31T00:00:00Z'))).toBe('2026-27')
+  })
+
+  it('splits the academic year into H1 (Aug–Jan) and H2 (Feb–Jul)', () => {
+    expect(academicHalfFor('2026-08-01')).toBe(1)
+    expect(academicHalfFor('2026-12-15')).toBe(1)
+    expect(academicHalfFor('2027-01-31')).toBe(1)
+    expect(academicHalfFor('2027-02-01')).toBe(2)
+    expect(academicHalfFor('2027-07-31')).toBe(2)
+  })
+
+  it('computes pro-rata entitlement across null, prior, mid-AY and post-AY dates', () => {
+    expect(proratedEntitlement(null, '2026-27')).toBe(30)
+    expect(proratedEntitlement('2025-09-01', '2026-27')).toBe(30)
+    expect(proratedEntitlement('2026-08-01', '2026-27')).toBe(30)
+    expect(proratedEntitlement('2027-08-05', '2026-27')).toBe(0)
+
+    const midYear = proratedEntitlement('2027-02-01', '2026-27')
+    expect(midYear).toBeGreaterThanOrEqual(14)
+    expect(midYear).toBeLessThanOrEqual(16)
+    expect((midYear * 2) % 1).toBe(0)
+  })
+})
+
+describe('sanctioningAuthorityFor (Clause 15)', () => {
+  it('assigns Chairperson for personal, casual, vacation and half_day', () => {
+    expect(sanctioningAuthorityFor('personal')).toBe('chair')
+    expect(sanctioningAuthorityFor('casual')).toBe('chair')
+    expect(sanctioningAuthorityFor('vacation')).toBe('chair')
+    expect(sanctioningAuthorityFor('half_day')).toBe('chair')
+  })
+
+  it('assigns Dean (Academics) for medical, maternity, paternity, special, duty and research', () => {
+    expect(sanctioningAuthorityFor('medical')).toBe('dean_academics')
+    expect(sanctioningAuthorityFor('maternity')).toBe('dean_academics')
+    expect(sanctioningAuthorityFor('paternity')).toBe('dean_academics')
+    expect(sanctioningAuthorityFor('special')).toBe('dean_academics')
+    expect(sanctioningAuthorityFor('duty')).toBe('dean_academics')
+    expect(sanctioningAuthorityFor('research')).toBe('dean_academics')
   })
 })
 
@@ -191,6 +255,174 @@ describe('findOverlap', () => {
   })
 })
 
+describe('checkAdvanceNotice (Clause 1: 10-day rule)', () => {
+  it('rejects planned leave applied fewer than 10 days before start', () => {
+    const res = checkAdvanceNotice(
+      { leaveType: 'personal', startsOn: '2026-12-10' },
+      '2026-12-01',
+    )
+    expect(res.ok).toBe(false)
+    if (!res.ok) expect(res.code).toBe('advance_notice')
+  })
+
+  it('accepts planned leave applied exactly 10 days in advance', () => {
+    expect(
+      checkAdvanceNotice({ leaveType: 'personal', startsOn: '2026-12-11' }, '2026-12-01').ok,
+    ).toBe(true)
+  })
+
+  it('allows emergency exception with a reason of at least 10 characters', () => {
+    const failShort = checkAdvanceNotice(
+      { leaveType: 'personal', startsOn: '2026-12-03' },
+      '2026-12-01',
+      { emergencyException: true, emergencyReason: 'short' },
+    )
+    expect(failShort.ok).toBe(false)
+    if (!failShort.ok) expect(failShort.code).toBe('emergency_reason_required')
+
+    const pass = checkAdvanceNotice(
+      { leaveType: 'personal', startsOn: '2026-12-03' },
+      '2026-12-01',
+      { emergencyException: true, emergencyReason: 'Urgent family hospitalisation' },
+    )
+    expect(pass.ok).toBe(true)
+  })
+
+  it('requires 0 days advance notice for medical, special, casual and half_day', () => {
+    for (const leaveType of ['medical', 'special', 'casual', 'half_day'] as const) {
+      expect(
+        checkAdvanceNotice({ leaveType, startsOn: '2026-12-01' }, '2026-12-01').ok,
+      ).toBe(true)
+    }
+  })
+})
+
+describe('checkContinuousStretch (Clause 4: 21-day Personal Leave stretch cap)', () => {
+  it('blocks adjacent Personal Leave stretches exceeding 21 days in the same semester half', () => {
+    const existing = [
+      window('1', '2026-09-01', '2026-09-12', 'approved', {
+        leaveType: 'personal',
+        totalDays: 12,
+      }),
+    ]
+    const fail = checkContinuousStretch(
+      existing,
+      {
+        startsOn: '2026-09-13',
+        endsOn: '2026-09-22',
+        leaveType: 'personal',
+        days: 10,
+      },
+      21,
+    )
+    expect(fail.ok).toBe(false)
+    if (!fail.ok) expect(fail.code).toBe('over_stretch_cap')
+
+    const pass = checkContinuousStretch(
+      existing,
+      {
+        startsOn: '2026-09-13',
+        endsOn: '2026-09-21',
+        leaveType: 'personal',
+        days: 9,
+      },
+      21,
+    )
+    expect(pass).toEqual({ ok: true, stretchDays: 21 })
+  })
+
+  it('allows non-adjacent Personal Leave windows in the same half if each stretch <= 21 d', () => {
+    const existing = [
+      window('1', '2026-09-01', '2026-09-15', 'approved', {
+        leaveType: 'personal',
+        totalDays: 15,
+      }),
+    ]
+    const res = checkContinuousStretch(
+      existing,
+      {
+        startsOn: '2026-09-17',
+        endsOn: '2026-09-28',
+        leaveType: 'personal',
+        days: 12,
+      },
+      21,
+    )
+    expect(res).toEqual({ ok: true, stretchDays: 12 })
+  })
+
+  it('does not merge Personal Leave windows across the H1/H2 boundary (Jan 31 -> Feb 1)', () => {
+    const existing = [
+      window('1', '2027-01-20', '2027-01-31', 'approved', {
+        leaveType: 'personal',
+        totalDays: 12,
+      }),
+    ]
+    const res = checkContinuousStretch(
+      existing,
+      {
+        startsOn: '2027-02-01',
+        endsOn: '2027-02-15',
+        leaveType: 'personal',
+        days: 15,
+      },
+      21,
+    )
+    expect(res).toEqual({ ok: true, stretchDays: 15 })
+  })
+})
+
+describe('checkClubbing (Clauses 10–11)', () => {
+  const existing = [
+    window('1', '2026-10-12', '2026-10-16', 'approved', { leaveType: 'personal' }),
+    window('2', '2026-11-01', '2026-11-02', 'cancelled', { leaveType: 'medical' }),
+  ]
+
+  it('rejects strictly adjacent requests of a different leave type (before or after)', () => {
+    const after = checkClubbing(existing, {
+      startsOn: '2026-10-17',
+      endsOn: '2026-10-18',
+      leaveType: 'medical',
+    })
+    expect(after.ok).toBe(false)
+    if (!after.ok) expect(after.code).toBe('clubbing_prohibited')
+
+    const before = checkClubbing(existing, {
+      startsOn: '2026-10-10',
+      endsOn: '2026-10-11',
+      leaveType: 'duty',
+    })
+    expect(before.ok).toBe(false)
+    if (!before.ok) expect(before.code).toBe('clubbing_prohibited')
+  })
+
+  it('allows different leave types separated by a weekend/holiday gap (Clause 10)', () => {
+    const res = checkClubbing(existing, {
+      startsOn: '2026-10-19',
+      endsOn: '2026-10-20',
+      leaveType: 'duty',
+    })
+    expect(res.ok).toBe(true)
+  })
+
+  it('allows adjacent windows of the same leave type and ignores cancelled windows', () => {
+    expect(
+      checkClubbing(existing, {
+        startsOn: '2026-10-17',
+        endsOn: '2026-10-18',
+        leaveType: 'personal',
+      }).ok,
+    ).toBe(true)
+    expect(
+      checkClubbing(existing, {
+        startsOn: '2026-11-03',
+        endsOn: '2026-11-04',
+        leaveType: 'personal',
+      }).ok,
+    ).toBe(true)
+  })
+})
+
 describe('validateLeaveRequest', () => {
   const base = {
     balance: balance(10, 0),
@@ -218,23 +450,143 @@ describe('validateLeaveRequest', () => {
     }
   })
 
-  it('requires a certificate for medical leave over two days', () => {
-    const result = validateLeaveRequest(
+  it('always requires clinical documentation for medical leave (IIT Mandi Clause 5)', () => {
+    const noDocOver2 = validateLeaveRequest(
       { leaveType: 'medical', startsOn: '2026-12-18', endsOn: '2026-12-21' },
       base,
     )
-    expect(result.ok).toBe(false)
-    if (!result.ok) {
-      expect(result.issues.some((i) => i.code === 'document_required')).toBe(true)
+    expect(noDocOver2.ok).toBe(false)
+    if (!noDocOver2.ok) {
+      expect(noDocOver2.issues.some((i) => i.code === 'document_required')).toBe(true)
     }
-  })
 
-  it('does not require a certificate for two days of medical leave', () => {
-    const result = validateLeaveRequest(
+    const noDocTwoDays = validateLeaveRequest(
       { leaveType: 'medical', startsOn: '2026-12-18', endsOn: '2026-12-19' },
       base,
     )
-    expect(result.ok).toBe(true)
+    expect(noDocTwoDays.ok).toBe(false)
+    if (!noDocTwoDays.ok) {
+      expect(noDocTwoDays.issues.some((i) => i.code === 'document_required')).toBe(true)
+    }
+
+    const withDoc = validateLeaveRequest(
+      { leaveType: 'medical', startsOn: '2026-12-18', endsOn: '2026-12-19' },
+      { ...base, hasDocument: true },
+    )
+    expect(withDoc.ok).toBe(true)
+  })
+
+  it('keeps non-quota types independent of the 30-day Personal Leave pool while enforcing sub-caps & once-per-tenure', () => {
+    const exhaustedPersonal = balance(30, 0)
+
+    for (const [leaveType, daysEnd] of [
+      ['medical', '2026-12-22'],
+      ['duty', '2026-12-22'],
+      ['research', '2026-12-27'],
+      ['maternity', '2027-03-15'],
+      ['paternity', '2026-12-30'],
+    ] as const) {
+      const res = validateLeaveRequest(
+        { leaveType, startsOn: '2026-12-18', endsOn: daysEnd },
+        {
+          balance: exhaustedPersonal,
+          existing: [],
+          hasDocument: true,
+          priorLifetimeUses: 0,
+        },
+      )
+      expect(res.ok).toBe(true)
+    }
+
+    const overMedSubCap = validateLeaveRequest(
+      { leaveType: 'medical', startsOn: '2026-12-18', endsOn: '2026-12-23' },
+      {
+        balance: exhaustedPersonal,
+        existing: [],
+        hasDocument: true,
+        typeUsedDays: 25,
+      },
+    )
+    expect(overMedSubCap.ok).toBe(false)
+    if (!overMedSubCap.ok) {
+      expect(overMedSubCap.issues.some((i) => i.code === 'over_sub_cap')).toBe(true)
+    }
+
+    const secondMaternity = validateLeaveRequest(
+      { leaveType: 'maternity', startsOn: '2026-12-18', endsOn: '2027-01-10' },
+      {
+        balance: exhaustedPersonal,
+        existing: [],
+        hasDocument: true,
+        priorLifetimeUses: 1,
+      },
+    )
+    expect(secondMaternity.ok).toBe(false)
+    if (!secondMaternity.ok) {
+      expect(secondMaternity.issues.some((i) => i.code === 'once_per_tenure')).toBe(true)
+    }
+  })
+
+  it('enforces applicableRoles when applicantRoles is supplied', () => {
+    const profPersonal = validateLeaveRequest(
+      { leaveType: 'personal', startsOn: '2026-12-18', endsOn: '2026-12-20' },
+      { ...base, applicantRoles: ['prof'] },
+    )
+    expect(profPersonal.ok).toBe(false)
+    if (!profPersonal.ok) {
+      expect(profPersonal.issues.some((i) => i.code === 'role_not_eligible')).toBe(true)
+    }
+
+    const mtechCasual = validateLeaveRequest(
+      { leaveType: 'casual', startsOn: '2026-12-18', endsOn: '2026-12-19' },
+      { ...base, applicantRoles: ['mtech'] },
+    )
+    expect(mtechCasual.ok).toBe(false)
+    if (!mtechCasual.ok) {
+      expect(mtechCasual.issues.some((i) => i.code === 'role_not_eligible')).toBe(true)
+    }
+
+    const mtechPersonal = validateLeaveRequest(
+      { leaveType: 'personal', startsOn: '2026-12-18', endsOn: '2026-12-20' },
+      { ...base, applicantRoles: ['mtech'] },
+    )
+    expect(mtechPersonal.ok).toBe(true)
+
+    expect(leaveTypesForRoles(['phd']).map((t) => t.key)).toEqual([
+      'personal',
+      'medical',
+      'duty',
+      'research',
+      'maternity',
+      'paternity',
+      'special',
+      'half_day',
+    ])
+    expect(leaveTypesForRoles(['prof']).map((t) => t.key)).toEqual([
+      'casual',
+      'medical',
+      'duty',
+      'vacation',
+      'special',
+      'half_day',
+    ])
+  })
+
+  it('skips 10-day advance notice when today is omitted and enforces it when today is supplied', () => {
+    const noClock = validateLeaveRequest(
+      { leaveType: 'personal', startsOn: '2026-12-03', endsOn: '2026-12-04' },
+      { ...base, applicantRoles: ['phd'] },
+    )
+    expect(noClock.ok).toBe(true)
+
+    const withClock = validateLeaveRequest(
+      { leaveType: 'personal', startsOn: '2026-12-03', endsOn: '2026-12-04' },
+      { ...base, applicantRoles: ['phd'], today: '2026-12-01' },
+    )
+    expect(withClock.ok).toBe(false)
+    if (!withClock.ok) {
+      expect(withClock.issues.some((i) => i.code === 'advance_notice')).toBe(true)
+    }
   })
 
   it('rejects a half day that spans more than one date', () => {
@@ -273,11 +625,84 @@ describe('validateLeaveRequest', () => {
   it('enforces a per-type sub-cap when the caller supplies usage', () => {
     const result = validateLeaveRequest(
       { leaveType: 'casual', startsOn: '2026-12-18', endsOn: '2026-12-19' },
-      { ...base, typeUsedDays: 11 },
+      { ...base, typeUsedDays: 7 },
     )
     expect(result.ok).toBe(false)
     if (!result.ok) {
       expect(result.issues.some((i) => i.code === 'over_sub_cap')).toBe(true)
+    }
+  })
+})
+
+describe('leaveRequestSchema conditional validation', () => {
+  const validBase = {
+    leaveType: 'personal' as const,
+    startsOn: '2026-12-20',
+    endsOn: '2026-12-22',
+    reason: 'Attending a family event at home.',
+    priorSanctionAcknowledged: true,
+  }
+
+  it('requires destination and contactDuringLeave when leavingStation is true', () => {
+    const missing = leaveRequestSchema.safeParse({ ...validBase, leavingStation: true })
+    expect(missing.success).toBe(false)
+    if (!missing.success) {
+      const paths = missing.error.issues.map((i) => i.path[0])
+      expect(paths).toContain('destination')
+      expect(paths).toContain('contactDuringLeave')
+    }
+
+    const ok = leaveRequestSchema.safeParse({
+      ...validBase,
+      leavingStation: true,
+      destination: 'Jaipur',
+      contactDuringLeave: '+91-9876543210',
+    })
+    expect(ok.success).toBe(true)
+  })
+
+  it('requires taSupervisorName and taArrangement when taDutyHeld is true', () => {
+    const missing = leaveRequestSchema.safeParse({ ...validBase, taDutyHeld: true })
+    expect(missing.success).toBe(false)
+    if (!missing.success) {
+      const paths = missing.error.issues.map((i) => i.path[0])
+      expect(paths).toContain('taSupervisorName')
+      expect(paths).toContain('taArrangement')
+    }
+
+    const ok = leaveRequestSchema.safeParse({
+      ...validBase,
+      taDutyHeld: true,
+      taSupervisorName: 'Prof. A. Kumar',
+      taArrangement: 'Covered by fellow TA during lab hours',
+    })
+    expect(ok.success).toBe(true)
+  })
+
+  it('requires emergencyReason >= 10 chars when emergencyException is true', () => {
+    const missing = leaveRequestSchema.safeParse({
+      ...validBase,
+      emergencyException: true,
+      emergencyReason: 'urgent',
+    })
+    expect(missing.success).toBe(false)
+
+    const ok = leaveRequestSchema.safeParse({
+      ...validBase,
+      emergencyException: true,
+      emergencyReason: 'Sudden medical emergency in family',
+    })
+    expect(ok.success).toBe(true)
+  })
+
+  it('requires priorSanctionAcknowledged to be true', () => {
+    const res = leaveRequestSchema.safeParse({
+      ...validBase,
+      priorSanctionAcknowledged: false,
+    })
+    expect(res.success).toBe(false)
+    if (!res.success) {
+      expect(res.error.issues.map((i) => i.path[0])).toContain('priorSanctionAcknowledged')
     }
   })
 })
@@ -299,7 +724,8 @@ describe('approval chain', () => {
   })
 })
 
-describe('transitions', () => {  it('allows the documented forward path', () => {
+describe('transitions', () => {
+  it('allows the documented forward path', () => {
     expect(canTransition('draft', 'submitted')).toBe(true)
     expect(canTransition('submitted', 'advisor_review')).toBe(true)
     expect(canTransition('advisor_review', 'chair_review')).toBe(true)

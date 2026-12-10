@@ -11,7 +11,7 @@ import {
   canTransferChair,
 } from '@/components/admin/permissions'
 import type { AccountStatus, AdminActionResult } from '@/components/admin/types'
-import { hasAnyRole, isRoleKey, type RoleKey } from '@/lib/rbac'
+import { hasAnyRole, isPrivileged, isRoleKey, type RoleKey } from '@/lib/rbac'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { getSession, type SessionUser } from '@/server/auth/session'
 import type { Json, ProfileStatus } from '@/types/database'
@@ -20,13 +20,13 @@ import type { Json, ProfileStatus } from '@/types/database'
  * Administration console mutations.
  *
  * Business rules are enforced here, not only in the UI. The database is still
- * the authority: the hash-chained audit trigger, the last-super-admin guard and
- * the profile column guard all run regardless of the client used.
+ * the authority: the hash-chained audit trigger, the last-super-admin guard,
+ * `app.can_grant_role()`, `public.transfer_chair()` and the profile column
+ * guard all run regardless of the client used.
  *
- * The office is special. `profiles_update_admin` and `app.can_grant_role()`
- * intentionally exclude it, but PLAN §3.2 gives it account management below the
- * super administrator. Those writes therefore use the service-role client after
- * the explicit checks below. Chair and super-admin writes go through RLS.
+ * `office` retains status moderation (below `super_admin`) and `transferChair()`.
+ * Role grants and revokes are restricted to `chair` (< chair) and `super_admin`
+ * and run strictly through the RLS-scoped user client.
  */
 
 const ADMIN_ROLES = ['super_admin', 'chair', 'office'] as const
@@ -86,11 +86,41 @@ function databaseMessage(error: { message: string }): string {
   return adminCopy.common.actionFailed
 }
 
-async function loadActor(): Promise<SessionUser | null> {
+type SessionWithMfa = SessionUser & {
+  aal?: 'aal1' | 'aal2' | null
+  mfaRequired?: boolean
+}
+
+async function hasRequiredAal(session: SessionWithMfa): Promise<boolean> {
+  if (session.mfaRequired !== undefined) {
+    return !(session.mfaRequired && session.aal !== 'aal2')
+  }
+  if (!isPrivileged(session.roles)) return true
+  const supabase = await createClient()
+  const { data } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+  return data?.currentLevel === 'aal2'
+}
+
+type ActorLoadResult =
+  | { ok: true; actor: SessionUser }
+  | { ok: false; message: string }
+
+async function loadActor(): Promise<ActorLoadResult> {
   const session = await getSession()
-  if (!session || session.status !== 'active') return null
-  if (!hasAnyRole(session.roles, ADMIN_ROLES)) return null
-  return session
+  if (!session || session.status !== 'active') {
+    return { ok: false, message: 'Your session is not allowed to change accounts.' }
+  }
+  if (!hasAnyRole(session.roles, ADMIN_ROLES)) {
+    return { ok: false, message: 'Your session is not allowed to change accounts.' }
+  }
+  if (!(await hasRequiredAal(session))) {
+    return {
+      ok: false,
+      message:
+        'Complete two-factor authentication (AAL2) before performing administrative actions.',
+    }
+  }
+  return { ok: true, actor: session }
 }
 
 async function loadTarget(
@@ -235,8 +265,9 @@ export async function setAccountStatus(
     return fail(parsed.error.issues[0]?.message ?? 'Check the request.')
   }
 
-  const actor = await loadActor()
-  if (!actor) return fail('Your session is not allowed to change accounts.')
+  const actorResult = await loadActor()
+  if (!actorResult.ok) return fail(actorResult.message)
+  const actor = actorResult.actor
 
   const target = await loadTarget(parsed.data.userId, actor)
   if (!target) return fail('That account no longer exists.')
@@ -272,6 +303,14 @@ export async function setAccountStatus(
     return fail('The account could not be updated. Check your permission.')
   }
 
+  if (parsed.data.status === 'blocked') {
+    try {
+      await createAdminClient().auth.admin.signOut(target.id, 'global')
+    } catch (signOutError) {
+      console.error('global signOut after block failed:', signOutError)
+    }
+  }
+
   const audited = await writeAudit({
     actor,
     action: 'account.status.change',
@@ -299,8 +338,9 @@ export async function grantRole(
   if (!isRoleKey(parsed.data.roleKey)) return fail('Unknown role.')
 
   const role = parsed.data.roleKey
-  const actor = await loadActor()
-  if (!actor) return fail('Your session is not allowed to change roles.')
+  const actorResult = await loadActor()
+  if (!actorResult.ok) return fail(actorResult.message)
+  const actor = actorResult.actor
 
   const target = await loadTarget(parsed.data.userId, actor)
   if (!target) return fail('That account no longer exists.')
@@ -310,7 +350,8 @@ export async function grantRole(
     return fail('You cannot grant that role to this account.')
   }
 
-  const supabase = await writableClient(actor)
+  // Role grants are restricted to chair and super_admin; always enforce via RLS.
+  const supabase = await createClient()
 
   const { data: existing, error: existingError } = await supabase
     .from('user_roles')
@@ -390,8 +431,9 @@ export async function revokeRole(
   if (!isRoleKey(parsed.data.roleKey)) return fail('Unknown role.')
 
   const role = parsed.data.roleKey
-  const actor = await loadActor()
-  if (!actor) return fail('Your session is not allowed to change roles.')
+  const actorResult = await loadActor()
+  if (!actorResult.ok) return fail(actorResult.message)
+  const actor = actorResult.actor
 
   const target = await loadTarget(parsed.data.userId, actor)
   if (!target) return fail('That account no longer exists.')
@@ -409,7 +451,8 @@ export async function revokeRole(
     return fail('The last active super administrator cannot be demoted.')
   }
 
-  const supabase = await writableClient(actor)
+  // Role revokes are restricted to chair and super_admin; always enforce via RLS.
+  const supabase = await createClient()
 
   const { data: deleted, error } = await supabase
     .from('user_roles')
@@ -448,8 +491,9 @@ export async function transferChair(
     return fail(parsed.error.issues[0]?.message ?? 'Check the request.')
   }
 
-  const actor = await loadActor()
-  if (!actor) return fail('Your session is not allowed to transfer the chair role.')
+  const actorResult = await loadActor()
+  if (!actorResult.ok) return fail(actorResult.message)
+  const actor = actorResult.actor
 
   const target = await loadTarget(parsed.data.userId, actor)
   if (!target) return fail('That account no longer exists.')
@@ -459,15 +503,11 @@ export async function transferChair(
     return fail('You cannot transfer the chair role to this account.')
   }
 
-  const supabase = await writableClient(actor)
-
-  const { data: chairRows, error: readError } = await supabase
+  const admin = createAdminClient()
+  const { data: chairRows } = await admin
     .from('user_roles')
-    .select('id, user_id, scope, granted_at, expires_at')
+    .select('user_id, expires_at')
     .eq('role_key', 'chair')
-    .order('granted_at', { ascending: true })
-
-  if (readError) return fail(databaseMessage(readError))
 
   const previousHolders = [
     ...new Set(
@@ -475,79 +515,25 @@ export async function transferChair(
     ),
   ]
 
-  const targetRows = (chairRows ?? []).filter((row) => row.user_id === target.id)
-  const grantedAt = new Date().toISOString()
-  let keepId: string
-
-  const existing = targetRows.find((row) => isEmptyScope(row.scope))
-  if (existing) {
-    const { error } = await supabase
-      .from('user_roles')
-      .update({ granted_by: actor.id, granted_at: grantedAt, expires_at: null })
-      .eq('id', existing.id)
-
-    if (error) return fail(databaseMessage(error))
-    keepId = existing.id
-  } else {
-    const { data: inserted, error } = await supabase
-      .from('user_roles')
-      .insert({
-        user_id: target.id,
-        role_key: 'chair',
-        scope: {},
-        granted_by: actor.id,
-      })
-      .select('id')
-      .single()
-
-    if (error || !inserted) {
-      if (error?.code === '23505') {
-        return fail(
-          'The chair role changed while this was being saved. Reload and try again.',
-        )
-      }
-      return fail(databaseMessage(error ?? { message: 'insert failed' }))
-    }
-    keepId = inserted.id
-  }
-
-  // Insert-then-delete: at least one chair grant exists throughout, so a
-  // failure can never leave the centre without a chair.
-  const { error: deleteError } = await supabase
-    .from('user_roles')
-    .delete()
-    .eq('role_key', 'chair')
-    .neq('id', keepId)
-
-  if (deleteError) return fail(databaseMessage(deleteError))
-
-  const { data: remaining, error: verifyError } = await supabase
-    .from('user_roles')
-    .select('id, user_id, expires_at')
-    .eq('role_key', 'chair')
-
-  const liveChairs = (remaining ?? []).filter((row) => isLive(row.expires_at))
-
-  if (verifyError || liveChairs.length !== 1 || liveChairs[0]?.user_id !== target.id) {
-    return fail(
-      'The transfer could not be verified. Exactly one chair must remain; reload and check the account.',
-    )
-  }
-
-  const audited = await writeAudit({
-    actor,
-    action: 'account.chair.transfer',
-    entityId: target.id,
-    before: { chair_holders: previousHolders },
-    after: {
-      chair_holders: [target.id],
-      chair_user_id: target.id,
-      chair_user_name: target.fullName,
-      reason: parsed.data.reason,
-      target_email: target.email,
-    },
+  const supabase = await createClient()
+  const { error: rpcError } = await supabase.rpc('transfer_chair', {
+    p_target: target.id,
+    p_reason: parsed.data.reason,
   })
 
-  revalidateAccount(target.id)
-  return saved(audited)
+  if (rpcError) {
+    return fail(rpcError.message || databaseMessage(rpcError))
+  }
+
+  // Force session refresh for both outgoing and incoming chairs.
+  const affectedUsers = [...new Set([...previousHolders, target.id])]
+  await Promise.allSettled(
+    affectedUsers.map((uid) => admin.auth.admin.signOut(uid, 'global')),
+  )
+
+  for (const uid of affectedUsers) {
+    revalidateAccount(uid)
+  }
+
+  return { ok: true }
 }

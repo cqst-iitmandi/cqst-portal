@@ -45,13 +45,13 @@ export default async function GuidePage() {
         <p className="mt-1.5 text-[12px] text-ink-500">
           You are signed in as{' '}
           <span className="font-mono text-ink">{session.roleLabel}</span>. Roles
-          are additive: the highest one decides what the shell shows.
+          are additive: you receive the union of all held roles.
         </p>
       </section>
 
       <section aria-labelledby="roles" className="space-y-4">
         <h2 id="roles" className="font-display text-xl text-ink">
-          The six roles
+          The seven roles
         </h2>
 
         <div className="grid gap-4 md:grid-cols-2">

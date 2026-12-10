@@ -18,14 +18,17 @@ export interface LeaveChairReviewEmailProps {
   totalDays: number
   reason?: string
   advisorComment?: string
+  sanctioningAuthority?: 'chair' | 'dean_academics'
+  leavingStation?: boolean
+  taDutyHeld?: boolean
   balance: EmailBalance
   actionUrl: string
   portalUrl: string
 }
 
 /**
- * Advisor approved → chair. The chair's decision is final for every request,
- * with no duration shortcut (PLAN §4.2.1).
+ * Advisor approved → chair. The chair's decision/endorsement is required at
+ * Stage 2 for every request (PLAN §4.2.1).
  */
 export function LeaveChairReviewEmail({
   reference,
@@ -37,24 +40,38 @@ export function LeaveChairReviewEmail({
   totalDays,
   reason,
   advisorComment,
+  sanctioningAuthority,
+  leavingStation,
+  taDutyHeld,
   balance,
   actionUrl,
   portalUrl,
 }: LeaveChairReviewEmailProps) {
+  const isDeanForward = sanctioningAuthority === 'dean_academics'
+  const authorityLabel = isDeanForward
+    ? 'Dean (Academics) — endorse & forward via Chairperson'
+    : 'Chairperson, CQST'
+
   return (
     <EmailShell
       previewText={`${advisorName} recommended ${applicantName}'s ${leaveType} request. Your decision is required.`}
       eyebrow="Action required"
-      heading="Advisor recommendation recorded — chair decision required"
+      heading={
+        isDeanForward
+          ? 'Stage 1 recorded — chair endorsement required for Dean (Academics)'
+          : 'Advisor recommendation recorded — chair decision required'
+      }
       reference={reference}
       portalUrl={portalUrl}
     >
       <p style={emailStyles.paragraph}>Dear Chairperson,</p>
       <p style={emailStyles.paragraph}>
-        <strong style={emailStyles.strong}>{advisorName}</strong> has recommended the
-        leave request below from{' '}
-        <strong style={emailStyles.strong}>{applicantName}</strong>. As the deciding
-        authority, your confirmation is required.
+        <strong style={emailStyles.strong}>{advisorName}</strong> has recorded Stage 1
+        recommendation for the leave request below from{' '}
+        <strong style={emailStyles.strong}>{applicantName}</strong>.{' '}
+        {isDeanForward
+          ? 'Your endorsement is required before forwarding for Dean (Academics) sanction.'
+          : 'As the sanctioning authority, your confirmation is required.'}
       </p>
 
       <DataTable
@@ -63,6 +80,25 @@ export function LeaveChairReviewEmail({
           { label: 'From', value: startsOn },
           { label: 'To', value: endsOn },
           { label: 'Total days', value: String(totalDays), mono: true, emphasis: true },
+          ...(sanctioningAuthority
+            ? [{ label: 'Sanctioning authority', value: authorityLabel }]
+            : []),
+          ...(leavingStation !== undefined
+            ? [
+                {
+                  label: 'Campus / station',
+                  value: leavingStation ? 'Leaving station (details in portal)' : 'On campus',
+                },
+              ]
+            : []),
+          ...(taDutyHeld !== undefined
+            ? [
+                {
+                  label: 'TA duty',
+                  value: taDutyHeld ? 'Held — alternate arrangement in portal' : 'None',
+                },
+              ]
+            : []),
         ]}
       />
 
@@ -76,7 +112,10 @@ export function LeaveChairReviewEmail({
         <NoteBox label="Reason as stated by the applicant" text={reason} />
       ) : null}
 
-      <ActionButton href={actionUrl} label="Approve, return or reject" />
+      <ActionButton
+        href={actionUrl}
+        label={isDeanForward ? 'Endorse, return or reject' : 'Approve, return or reject'}
+      />
 
       <p style={emailStyles.paragraph}>
         Approval is only recorded after you confirm on the page the button opens. A reply
@@ -102,12 +141,15 @@ export const preview: LeaveChairReviewEmailProps = {
   reference: 'CQST/LV/2026/0042',
   applicantName: 'Ananya Sharma',
   advisorName: 'Prof. R. Venkatesan',
-  leaveType: 'Casual Leave',
+  leaveType: 'Personal Leave',
   startsOn: 'Mon 12 Jan 2027',
   endsOn: 'Wed 14 Jan 2027',
   totalDays: 3,
-  reason: 'Attending a family function in Kochi.',
+  reason: 'Attending a family function.',
   advisorComment: 'Recommended. Coursework is submitted and the group has been informed.',
+  sanctioningAuthority: 'chair',
+  leavingStation: true,
+  taDutyHeld: false,
   balance: { entitled: 30, used: 9, pending: 3, available: 18 },
   actionUrl: 'https://portal.example.edu/api/action?t=preview-token',
   portalUrl: 'https://portal.example.edu/leave/CQST-LV-2026-0042',

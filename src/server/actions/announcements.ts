@@ -26,6 +26,7 @@ import { getSession } from '@/server/auth/session'
  */
 
 const PUBLISHERS: readonly RoleKey[] = ['prof', 'chair', 'office', 'super_admin']
+const BROADCASTERS: readonly RoleKey[] = ['chair', 'office', 'super_admin']
 const PINNERS: readonly RoleKey[] = ['chair', 'super_admin']
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -109,11 +110,21 @@ function slugBase(title: string): string {
 
 /** The role named in `announcement_targets` for a single-role preset. */
 function roleTarget(preset: AudiencePreset): string | null {
-  return preset === 'phd' || preset === 'prof' || preset === 'office' ? preset : null
+  return preset === 'phd' ||
+    preset === 'mtech' ||
+    preset === 'prof' ||
+    preset === 'office' ||
+    preset === 'project_staff'
+    ? preset
+    : null
 }
 
 function canPublish(roles: readonly RoleKey[]): boolean {
   return roles.some((role) => PUBLISHERS.includes(role))
+}
+
+function canBroadcast(roles: readonly RoleKey[]): boolean {
+  return roles.some((role) => BROADCASTERS.includes(role))
 }
 
 function canPin(roles: readonly RoleKey[]): boolean {
@@ -127,6 +138,7 @@ function canOversee(roles: readonly RoleKey[]): boolean {
 async function replaceTargets(
   announcementId: string,
   preset: AudiencePreset,
+  actorId: string,
 ): Promise<string | null> {
   const supabase = await createClient()
 
@@ -136,6 +148,15 @@ async function replaceTargets(
     .eq('announcement_id', announcementId)
 
   if (clearError) return clearError.message
+
+  if (preset === 'advisees') {
+    const { error } = await supabase.from('announcement_targets').insert({
+      announcement_id: announcementId,
+      target_type: 'advisor_group',
+      target_value: actorId,
+    })
+    return error?.message ?? null
+  }
 
   const role = roleTarget(preset)
   if (!role) return null
@@ -156,6 +177,9 @@ export async function createAnnouncement(
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
   }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only active members can create announcements.' }
+  }
   if (!canPublish(session.roles)) {
     return {
       ok: false,
@@ -167,6 +191,21 @@ export async function createAnnouncement(
   if (!parsed.ok) return parsed
 
   const data = parsed.value
+  if (!canBroadcast(session.roles)) {
+    if (data.audience === 'all') {
+      return {
+        ok: false,
+        message: 'Professors cannot broadcast announcements to the whole centre.',
+      }
+    }
+    if (data.audience !== 'advisees') {
+      return {
+        ok: false,
+        message: 'Professors may only target announcements to their own advisees.',
+      }
+    }
+  }
+
   const published = data.state === 'published'
   const pinned = canPin(session.roles) ? data.pinned : false
   const base = slugBase(data.title)
@@ -192,7 +231,7 @@ export async function createAnnouncement(
       .single()
 
     if (!error && created) {
-      const targetError = await replaceTargets(created.id, data.audience)
+      const targetError = await replaceTargets(created.id, data.audience, session.id)
 
       if (targetError) {
         // A row without its targeting row is worse than no row: undo it.
@@ -224,6 +263,9 @@ export async function updateAnnouncement(
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
   }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Your account is not active.' }
+  }
   if (!UUID.test(id)) {
     return { ok: false, message: 'That announcement could not be found.' }
   }
@@ -247,6 +289,21 @@ export async function updateAnnouncement(
   }
 
   const data = parsed.value
+  if (!canBroadcast(session.roles)) {
+    if (data.audience === 'all') {
+      return {
+        ok: false,
+        message: 'Professors cannot broadcast announcements to the whole centre.',
+      }
+    }
+    if (data.audience !== 'advisees') {
+      return {
+        ok: false,
+        message: 'Professors may only target announcements to their own advisees.',
+      }
+    }
+  }
+
   const publishNow = existing.status === 'draft' && data.state === 'published'
 
   const { error } = await supabase
@@ -265,7 +322,7 @@ export async function updateAnnouncement(
 
   if (error) return { ok: false, message: error.message }
 
-  const targetError = await replaceTargets(existing.id, data.audience)
+  const targetError = await replaceTargets(existing.id, data.audience, session.id)
   if (targetError) return { ok: false, message: targetError }
 
   revalidatePath('/announcements')
@@ -280,6 +337,7 @@ export async function publishAnnouncement(formData: FormData): Promise<void> {
 
   const id = text(formData, 'id')
   if (!UUID.test(id)) redirect('/announcements?error=not-found')
+  if (session.status !== 'active') redirect(`/announcements/${id}?error=not-allowed`)
 
   const supabase = await createClient()
   const { data: announcement } = await supabase
@@ -319,6 +377,7 @@ export async function archiveAnnouncement(formData: FormData): Promise<void> {
 
   const id = text(formData, 'id')
   if (!UUID.test(id)) redirect('/announcements?error=not-found')
+  if (session.status !== 'active') redirect(`/announcements/${id}?error=not-allowed`)
 
   const supabase = await createClient()
   const { data: announcement } = await supabase

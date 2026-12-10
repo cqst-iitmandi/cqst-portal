@@ -6,7 +6,10 @@ import { ArrowLeft, FileText } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
 import { createClient } from '@/lib/supabase/server'
+import { requirePageAccess } from '@/server/auth/guard'
 import type { ClaimStatus } from '@/types/database'
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export const metadata: Metadata = { title: 'Claim' }
 
@@ -47,7 +50,9 @@ export default async function ClaimDetailPage({
 }: {
   params: Promise<{ id: string }>
 }) {
+  await requirePageAccess('/claims')
   const { id } = await params
+  if (!UUID.test(id)) notFound()
   const supabase = await createClient()
 
   const { data: claim } = await supabase

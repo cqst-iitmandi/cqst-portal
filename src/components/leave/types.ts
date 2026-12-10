@@ -1,3 +1,4 @@
+import type { RoleKey } from '@/lib/rbac'
 import type { Balance, LeaveWindow } from '@/server/services/leave-policy'
 
 /**
@@ -13,10 +14,20 @@ export type DecideLeaveResult =
 
 export type CancelLeaveResult = { ok: true } | { ok: false; message: string }
 
+export interface TypeUsage {
+  ayDays: number
+  lifetimeCount: number
+}
+
 /** What the live calculator needs for one possible applicant. */
 export interface ApplicantContext {
   balance: Balance
   existing: LeaveWindow[]
+  applicantRoles?: RoleKey[]
+  typeUsage?: Record<string, TypeUsage>
+  joinedOn?: string | null
+  fundingSource?: string | null
+  hasActivePrimaryAdvisor?: boolean
 }
 
 export type PreviewLeaveResult =

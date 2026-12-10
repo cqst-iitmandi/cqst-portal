@@ -23,6 +23,7 @@ const EVERYONE: readonly RoleKey[] = [
   'prof',
   'office',
   'phd',
+  'mtech',
   'project_staff',
 ]
 
@@ -32,14 +33,15 @@ const ACADEMIC_STAFF: readonly RoleKey[] = ['super_admin', 'chair', 'prof', 'off
 export const ROUTE_ACCESS: readonly RouteRule[] = [
   // Leave: anyone may view their own record. Scholars and project staff raise
   // their own; the office and professors may raise on another person's behalf.
-  { prefix: '/leave/new', roles: ['phd', 'project_staff', 'office', 'prof'] },
+  { prefix: '/leave/new', roles: ['phd', 'mtech', 'project_staff', 'office', 'prof'] },
   { prefix: '/leave', roles: EVERYONE },
 
   // Approvals: only people who can decide something.
   { prefix: '/approvals', roles: ['prof', 'chair', 'office', 'super_admin'] },
 
-  // Bills: scholars, project staff and faculty submit; office/chair/admin review.
-  { prefix: '/claims/new', roles: ['phd', 'project_staff', 'prof'] },
+  // Bills: scholars, project staff and faculty submit their own; office and
+  // super_admin may open /claims/new solely for proxy entry (`canRaiseFor`).
+  { prefix: '/claims/new', roles: ['phd', 'mtech', 'project_staff', 'prof', 'office', 'super_admin'] },
   { prefix: '/claims', roles: EVERYONE },
 
   // Meetings: staff call them; everyone sees the ones they are invited to.
@@ -58,6 +60,8 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
   { prefix: '/calendar', roles: EVERYONE },
   { prefix: '/directory', roles: EVERYONE },
   { prefix: '/guide', roles: EVERYONE },
+  { prefix: '/settings', roles: EVERYONE },
+  { prefix: '/mfa', roles: EVERYONE },
   { prefix: '/dashboard', roles: EVERYONE },
   { prefix: '/profile', roles: EVERYONE },
 
@@ -94,12 +98,12 @@ export function canAccessPath(roles: readonly RoleKey[], path: string): boolean 
   return roles.some((role) => rule.roles.includes(role))
 }
 
-/** The role that should submit bills. Kept here so UI and server agree. */
+/** Roles allowed to submit bills for themselves. Kept here so UI and server agree. */
 export const CLAIMANT_ROLES: readonly RoleKey[] = [
   'phd',
+  'mtech',
   'project_staff',
   'prof',
-  'office',
 ]
 
 /**

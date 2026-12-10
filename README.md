@@ -10,7 +10,7 @@ Email is the primary interface: approvals can be completed from an inbox, and ev
 
 | Module         | Capability                                                                                                  |
 | -------------- | ----------------------------------------------------------------------------------------------------------- |
-| Leave          | Request, advisor recommendation, chair decision, 30-day annual balance, calendar, printable decision record |
+| Leave          | IIT Mandi `4706-13` aligned: 1 Aug – 31 Jul AY, 10-day advance notice, 30 d Personal + separate 30 d Medical, advisor → chair workflow, printable decision record & `/verify/[ref]` |
 | Calendar       | Talks, seminars, defences, workshops and holidays; reminders, registrations, ICS feeds                      |
 | Conferences    | Travel requests, budget thresholds, approvals, itinerary, reimbursement                                     |
 | Announcements  | Targeted notices and digests with read receipts                                                             |
@@ -57,7 +57,7 @@ Every variable below is declared in [`.env.example`](./.env.example). Never comm
 | `SUPABASE_SECRET_KEY`          | Yes (server) | Privileged database access (`sb_secret_…`; legacy `service_role` accepted). Server-only.      |
 | `NEXT_PUBLIC_APP_URL`           | Yes          | Canonical app origin used in links and email tokens.                                           |
 | `APP_SIGNING_SECRET`            | Yes (server) | 32+ random bytes, base64url. Signs action tokens and session nonces.                           |
-| `ALLOWED_EMAIL_DOMAINS`         | Yes          | Comma-separated domains allowed to hold accounts, e.g. `iitmandi.ac.in`.                       |
+| `ALLOWED_EMAIL_DOMAINS`         | Yes          | Comma-separated domains allowed to hold accounts, e.g. `iitmandi.ac.in,students.iitmandi.ac.in`. |
 | `EMAIL_FROM_NAME`               | No           | Display name on outbound mail. Defaults to `CQST IIT Mandi`.                                   |
 | `GMAIL_USER`                    | Yes (email)  | Sending and polling mailbox, e.g. `cqst.internal@gmail.com`.                                      |
 | `GMAIL_APP_PASSWORD`            | Yes (email)  | 16-character Google App Password (2-step verification required). Spaces are stripped.          |

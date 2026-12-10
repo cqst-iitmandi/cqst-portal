@@ -3,11 +3,13 @@
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 
+import { env, isEmailDomainAllowed } from '@/lib/env'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
-import { isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
+import { isPrivileged, isRoleKey, ROLE_KEYS, ROLES, type RoleKey } from '@/lib/rbac'
 import { getEmailProvider } from '@/server/email'
 import { portalAccessHtml, portalAccessText, PORTAL_HOSTNAME } from '@/server/email/access-hint'
 import { requirePageAccess } from '@/server/auth/guard'
+import type { SessionUser } from '@/server/auth/session'
 
 /**
  * Account administration, own-profile editing and advisor assignment.
@@ -20,6 +22,39 @@ import { requirePageAccess } from '@/server/auth/guard'
 export type ActionResult = { ok: true; message?: string } | { ok: false; message: string }
 
 const ADMIN_ROLES: RoleKey[] = ['super_admin', 'office', 'chair']
+const CHAIR_CREATABLE_ROLES: RoleKey[] = ['prof', 'office', 'phd', 'mtech', 'project_staff']
+
+type SessionWithMfa = SessionUser & {
+  aal?: 'aal1' | 'aal2' | null
+  mfaRequired?: boolean
+}
+
+async function hasRequiredAal(session: SessionWithMfa): Promise<boolean> {
+  if (session.mfaRequired !== undefined) {
+    return !(session.mfaRequired && session.aal !== 'aal2')
+  }
+  if (!isPrivileged(session.roles)) return true
+  const supabase = await createClient()
+  const { data } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+  return data?.currentLevel === 'aal2'
+}
+
+function creatableRolesFor(actorRoles: readonly RoleKey[]): Set<RoleKey> {
+  const allowed = new Set<RoleKey>()
+  if (actorRoles.includes('super_admin')) {
+    for (const r of ROLE_KEYS) allowed.add(r)
+    return allowed
+  }
+  if (actorRoles.includes('office')) {
+    for (const r of ROLE_KEYS) {
+      if (r !== 'super_admin') allowed.add(r)
+    }
+  }
+  if (actorRoles.includes('chair')) {
+    for (const r of CHAIR_CREATABLE_ROLES) allowed.add(r)
+  }
+  return allowed
+}
 
 function randomPassword(): string {
   // 18 bytes → 24 base64url characters; uppercase + symbol added for policy.
@@ -34,10 +69,21 @@ const createSchema = z.object({
 })
 
 export async function createAccount(input: unknown): Promise<ActionResult> {
-  const session = await requirePageAccess('/admin')
+  const session = await requirePageAccess('/admin/users/new')
+
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Your account is not active.' }
+  }
 
   if (!session.roles.some((role) => ADMIN_ROLES.includes(role))) {
     return { ok: false, message: 'You cannot create accounts.' }
+  }
+
+  if (isPrivileged(session.roles) && !(await hasRequiredAal(session))) {
+    return {
+      ok: false,
+      message: 'Complete two-factor authentication (AAL2) before creating accounts.',
+    }
   }
 
   const parsed = createSchema.safeParse(input)
@@ -50,21 +96,22 @@ export async function createAccount(input: unknown): Promise<ActionResult> {
   }
 
   const role = parsed.data.role
+  const allowedRoles = creatableRolesFor(session.roles)
 
-  if (role === 'super_admin' && !session.roles.includes('super_admin')) {
-    return { ok: false, message: 'Only a super administrator may create another one.' }
-  }
-
-  if (ROLES[role].rank >= ROLES[session.primaryRole].rank && role !== 'chair') {
-    return { ok: false, message: 'You cannot create an account at or above your own rank.' }
-  }
-
-  const domain = parsed.data.email.split('@')[1] ?? ''
-  const allowed = ['iitmandi.ac.in', 'students.iitmandi.ac.in']
-  if (!allowed.includes(domain)) {
+  if (!allowedRoles.has(role)) {
     return {
       ok: false,
-      message: `Invitations are limited to ${allowed.join(' and ')}.`,
+      message:
+        role === 'super_admin'
+          ? 'Only a super administrator may create another one.'
+          : 'Your role cannot create an account with that role.',
+    }
+  }
+
+  if (!isEmailDomainAllowed(parsed.data.email)) {
+    return {
+      ok: false,
+      message: `Invitations are limited to ${env.allowedEmailDomains.join(', ')}.`,
     }
   }
 
@@ -109,8 +156,31 @@ export async function createAccount(input: unknown): Promise<ActionResult> {
   })
 
   if (roleError) {
+    await admin.auth.admin.deleteUser(userId).catch(() => {})
     return { ok: false, message: roleError.message }
   }
+
+  await admin
+    .from('audit_log')
+    .insert({
+      actor_id: session.id,
+      actor_role: session.primaryRole,
+      action: 'account.create',
+      entity_type: 'profile',
+      entity_id: userId,
+      before: null,
+      after: {
+        email: parsed.data.email,
+        full_name: parsed.data.fullName,
+        role_key: role,
+        department: parsed.data.department ?? null,
+      },
+    })
+    .then(({ error: auditError }) => {
+      if (auditError) {
+        console.error('account.create audit write failed:', auditError.message)
+      }
+    })
 
   // The temporary password is the only thing that must reach the person.
   try {
@@ -151,6 +221,9 @@ const profileSchema = z.object({
 
 export async function updateOwnProfile(input: unknown): Promise<ActionResult> {
   const session = await requirePageAccess('/profile')
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only active members can update their profile.' }
+  }
   const parsed = profileSchema.safeParse(input)
 
   if (!parsed.success) {
@@ -183,10 +256,21 @@ const advisorSchema = z.object({
  * assignment and inserts the new one, so exactly one guide is active.
  */
 export async function assignAdvisor(input: unknown): Promise<ActionResult> {
-  const session = await requirePageAccess('/admin')
+  const session = await requirePageAccess('/admin/advisees')
+
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Your account is not active.' }
+  }
 
   if (!session.roles.some((role) => ADMIN_ROLES.includes(role))) {
     return { ok: false, message: 'You cannot change advisor assignments.' }
+  }
+
+  if (isPrivileged(session.roles) && !(await hasRequiredAal(session))) {
+    return {
+      ok: false,
+      message: 'Complete two-factor authentication (AAL2) before changing advisor assignments.',
+    }
   }
 
   const parsed = advisorSchema.safeParse(input)
@@ -194,11 +278,65 @@ export async function assignAdvisor(input: unknown): Promise<ActionResult> {
     return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the form.' }
   }
 
+  if (parsed.data.studentId === parsed.data.advisorId) {
+    return { ok: false, message: 'A scholar cannot be assigned as their own advisor.' }
+  }
+
   const supabase = await createClient()
+  const admin = createAdminClient()
+
+  const [{ data: studentProfile }, { data: advisorProfile }, { data: advisorRoles }, { data: currentPrimary }] =
+    await Promise.all([
+      supabase
+        .from('profiles')
+        .select('id, status')
+        .eq('id', parsed.data.studentId)
+        .maybeSingle(),
+      supabase
+        .from('profiles')
+        .select('id, status')
+        .eq('id', parsed.data.advisorId)
+        .maybeSingle(),
+      admin
+        .from('user_roles')
+        .select('role_key, expires_at')
+        .eq('user_id', parsed.data.advisorId)
+        .in('role_key', ['prof', 'chair']),
+      supabase
+        .from('advisor_assignments')
+        .select('advisor_id')
+        .eq('student_id', parsed.data.studentId)
+        .eq('is_primary', true)
+        .is('effective_to', null)
+        .maybeSingle(),
+    ])
+
+  if (!studentProfile) {
+    return { ok: false, message: 'That scholar account could not be found.' }
+  }
+
+  if (!advisorProfile || advisorProfile.status !== 'active') {
+    return { ok: false, message: 'The selected advisor must be an active account.' }
+  }
+
+  const hasLiveFacultyRole = (advisorRoles ?? []).some((row) => {
+    if (!row.expires_at) return true
+    const ms = Date.parse(row.expires_at)
+    return Number.isNaN(ms) || ms > Date.now()
+  })
+
+  if (!hasLiveFacultyRole) {
+    return {
+      ok: false,
+      message: 'The selected advisor must hold an active Professor or Chair role.',
+    }
+  }
+
+  const today = new Date().toISOString().slice(0, 10)
 
   const { error: endError } = await supabase
     .from('advisor_assignments')
-    .update({ effective_to: new Date().toISOString().slice(0, 10) })
+    .update({ effective_to: today })
     .eq('student_id', parsed.data.studentId)
     .eq('is_primary', true)
     .is('effective_to', null)
@@ -209,10 +347,31 @@ export async function assignAdvisor(input: unknown): Promise<ActionResult> {
     student_id: parsed.data.studentId,
     advisor_id: parsed.data.advisorId,
     is_primary: true,
-    effective_from: new Date().toISOString().slice(0, 10),
+    effective_from: today,
+    created_by: session.id,
   })
 
   if (insertError) return { ok: false, message: insertError.message }
+
+  await admin
+    .from('audit_log')
+    .insert({
+      actor_id: session.id,
+      actor_role: session.primaryRole,
+      action: 'advisor.assign',
+      entity_type: 'profile',
+      entity_id: parsed.data.studentId,
+      before: { advisor_id: currentPrimary?.advisor_id ?? null },
+      after: {
+        advisor_id: parsed.data.advisorId,
+        reason: parsed.data.reason,
+      },
+    })
+    .then(({ error: auditError }) => {
+      if (auditError) {
+        console.error('advisor.assign audit write failed:', auditError.message)
+      }
+    })
 
   return { ok: true, message: 'Advisor assigned.' }
 }

@@ -110,13 +110,15 @@ export default async function ProjectsPage() {
           </p>
         </div>
 
-        <Link
-          href="/projects/new"
-          className={buttonVariants({ variant: 'primary', size: 'md' })}
-        >
-          <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
-          New project
-        </Link>
+        {session.status === 'active' ? (
+          <Link
+            href="/projects/new"
+            className={buttonVariants({ variant: 'primary', size: 'md' })}
+          >
+            <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
+            New project
+          </Link>
+        ) : null}
       </header>
 
       <p className="text-[11px] text-ink-400">
@@ -130,12 +132,14 @@ export default async function ProjectsPage() {
           title="No projects yet"
           description="Create the first sanctioned project, then appoint its members from the project page."
           action={
-            <Link
-              href="/projects/new"
-              className={buttonVariants({ variant: 'outline', size: 'sm' })}
-            >
-              New project
-            </Link>
+            session.status === 'active' ? (
+              <Link
+                href="/projects/new"
+                className={buttonVariants({ variant: 'outline', size: 'sm' })}
+              >
+                New project
+              </Link>
+            ) : undefined
           }
         />
       ) : (

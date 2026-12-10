@@ -5,9 +5,9 @@
  *   node --env-file=.env.production scripts/bulk-create-students.mjs
  *
  * Idempotent: an existing auth user is skipped, never reset. Each new account
- * gets a random temporary password, the `phd` role, a profile carrying the roll
- * number and programme, and one email containing the credentials and the
- * portal access instructions.
+ * gets a random temporary password, the `phd` or `mtech` role based on programme,
+ * a profile carrying the roll number and programme, and one email containing the
+ * credentials and the portal access instructions.
  */
 import { randomBytes } from 'node:crypto'
 import { createClient } from '@supabase/supabase-js'
@@ -151,9 +151,11 @@ for (const student of STUDENTS) {
     continue
   }
 
+  const roleKey = /m\.?tech/i.test(student.program) ? 'mtech' : 'phd'
+
   const { error: roleError } = await admin.from('user_roles').insert({
     user_id: id,
-    role_key: 'phd',
+    role_key: roleKey,
     granted_by: null,
   })
 

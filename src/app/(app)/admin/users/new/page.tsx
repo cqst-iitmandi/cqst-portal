@@ -8,7 +8,9 @@ import { requirePageAccess } from '@/server/auth/guard'
 export const metadata: Metadata = { title: 'New account' }
 
 export default async function NewAccountPage() {
-  const session = await requirePageAccess('/admin')
+  const session = await requirePageAccess('/admin/users/new')
+  const canCreateSuper = session.roles.includes('super_admin')
+  const canCreateChair = canCreateSuper || session.roles.includes('office')
 
   return (
     <div className="space-y-7">
@@ -26,7 +28,16 @@ export default async function NewAccountPage() {
         </p>
       </div>
 
-      <CreateAccountForm canCreateSuper={session.roles.includes('super_admin')} />
+      {session.status !== 'active' ? (
+        <p
+          role="alert"
+          className="border-l-2 border-warning bg-warning-soft/50 px-4 py-3 text-[12px] text-warning"
+        >
+          Your account is not active, so new accounts cannot be created.
+        </p>
+      ) : (
+        <CreateAccountForm canCreateSuper={canCreateSuper} canCreateChair={canCreateChair} />
+      )}
     </div>
   )
 }

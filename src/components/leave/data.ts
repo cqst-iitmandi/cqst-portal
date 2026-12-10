@@ -3,42 +3,35 @@ import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 
-import { hasAnyRole } from '@/lib/rbac'
+import { hasAnyRole, isRoleKey, type RoleKey } from '@/lib/rbac'
+import { createAdminClient } from '@/lib/supabase/server'
 import type { SessionUser } from '@/server/auth/session'
 import {
+  academicHalfFor,
+  academicYearFor,
   ANNUAL_QUOTA_DAYS,
   approvalChainFor,
   LIVE_STATUSES,
+  proratedEntitlement,
+  todayIST,
   type Balance,
   type LeaveStatus,
   type LeaveWindow,
+  type SanctioningAuthority,
 } from '@/server/services/leave-policy'
 import type { Database, LeaveStatus as DbLeaveStatus } from '@/types/database'
+import type { TypeUsage } from './types'
 
 /**
  * Leave reads.
  *
- * Lives beside the components because the leave and approvals routes are the
- * only consumers, and both are owned by the same module. Every query uses an
- * explicit column list and returns a narrow shape; nothing here composes HTML.
- *
- * `raised_by` / `on_behalf_of` / `raised_by_note` exist in the database
- * (migration 0009) but are missing from `LeaveRequestRow` in src/types. The
- * typed client therefore types any read that includes them as an error, so the
- * row shape is declared here and applied with `overrideTypes<>()`. That is the
- * only loosening in this module: the columns are selected by name and mapped
- * explicitly, never `select('*')`.
+ * Every query uses an explicit column list and returns a narrow shape; nothing
+ * here composes HTML. Uses `LeaveRequestRow` from `src/types/database.ts`.
  */
 
 export type LeaveClient = SupabaseClient<Database>
 
-// ── Calendar ────────────────────────────────────────────────────────────────
-
-/** Mirrors `app.academic_year_for()`: the year turns over on 1 July. */
-export function academicYearFor(date: Date = new Date()): string {
-  const year = date.getUTCMonth() >= 6 ? date.getUTCFullYear() : date.getUTCFullYear() - 1
-  return `${year}-${String((year + 1) % 100).padStart(2, '0')}`
-}
+export { academicHalfFor, academicYearFor, proratedEntitlement }
 
 export function defaultBalance(): Balance {
   return {
@@ -77,6 +70,17 @@ interface LeaveRequestCompatRow {
   raised_by: string | null
   on_behalf_of: string | null
   raised_by_note: string | null
+  leaving_station: boolean
+  ta_duty_held: boolean
+  ta_supervisor_name: string | null
+  ta_arrangement: string | null
+  apc_dc_note: string | null
+  medical_officer_verified: boolean
+  fitness_certificate_submitted: boolean
+  emergency_exception: boolean
+  emergency_reason: string | null
+  sanctioning_authority: SanctioningAuthority
+  prior_sanction_acknowledged: boolean
 }
 
 const LEAVE_COLUMNS =
@@ -84,7 +88,10 @@ const LEAVE_COLUMNS =
   'half_day_start, half_day_end, total_days, reason, destination, ' +
   'contact_during_leave, status, current_stage, submitted_at, decided_at, ' +
   'cancelled_at, cancellation_reason, attempt, created_at, updated_at, ' +
-  'raised_by, on_behalf_of, raised_by_note'
+  'raised_by, on_behalf_of, raised_by_note, leaving_station, ta_duty_held, ' +
+  'ta_supervisor_name, ta_arrangement, apc_dc_note, medical_officer_verified, ' +
+  'fitness_certificate_submitted, emergency_exception, emergency_reason, ' +
+  'sanctioning_authority, prior_sanction_acknowledged'
 
 export interface LeaveRecord {
   id: string
@@ -111,6 +118,17 @@ export interface LeaveRecord {
   raisedBy: string | null
   onBehalfOf: string | null
   raisedByNote: string | null
+  leavingStation: boolean
+  taDutyHeld: boolean
+  taSupervisorName: string | null
+  taArrangement: string | null
+  apcDcNote: string | null
+  medicalOfficerVerified: boolean
+  fitnessCertificateSubmitted: boolean
+  emergencyException: boolean
+  emergencyReason: string | null
+  sanctioningAuthority: SanctioningAuthority
+  priorSanctionAcknowledged: boolean
 }
 
 function mapLeaveRow(row: LeaveRequestCompatRow): LeaveRecord {
@@ -139,6 +157,18 @@ function mapLeaveRow(row: LeaveRequestCompatRow): LeaveRecord {
     raisedBy: row.raised_by,
     onBehalfOf: row.on_behalf_of,
     raisedByNote: row.raised_by_note,
+    leavingStation: Boolean(row.leaving_station),
+    taDutyHeld: Boolean(row.ta_duty_held),
+    taSupervisorName: row.ta_supervisor_name,
+    taArrangement: row.ta_arrangement,
+    apcDcNote: row.apc_dc_note,
+    medicalOfficerVerified: Boolean(row.medical_officer_verified),
+    fitnessCertificateSubmitted: Boolean(row.fitness_certificate_submitted),
+    emergencyException: Boolean(row.emergency_exception),
+    emergencyReason: row.emergency_reason,
+    sanctioningAuthority:
+      row.sanctioning_authority === 'dean_academics' ? 'dean_academics' : 'chair',
+    priorSanctionAcknowledged: row.prior_sanction_acknowledged ?? true,
   }
 }
 
@@ -151,7 +181,7 @@ export function isProxyRequest(record: LeaveRecord): boolean {
   )
 }
 
-// ── Balance ─────────────────────────────────────────────────────────────────
+// ── Balance & usage ─────────────────────────────────────────────────────────
 
 const balanceSummarySchema = z.object({
   entitled_days: z.coerce.number(),
@@ -163,8 +193,7 @@ const balanceSummarySchema = z.object({
 /**
  * One academic year of balance. The RPC materialises the default 30 days when
  * no row exists yet, and refuses another person's balance unless the caller is
- * their advisor, the office, the chair or the super admin — the same rule the
- * balances table enforces.
+ * their advisor, the office, the chair or the super admin.
  */
 export async function readBalance(
   client: LeaveClient,
@@ -187,6 +216,74 @@ export async function readBalance(
     pending: parsed.data.pending_days,
     carryForward: parsed.data.carry_forward_days,
   }
+}
+
+const USAGE_STATUSES: readonly DbLeaveStatus[] = [
+  'submitted',
+  'advisor_review',
+  'chair_review',
+  'approved',
+  'active',
+  'completed',
+]
+
+/**
+ * Days used/pending in `academicYear` and lifetime uses (for once-per-tenure
+ * checks like Maternity/Paternity) for one leave type.
+ */
+export async function readTypeUsage(
+  client: LeaveClient,
+  applicantId: string,
+  leaveType: string,
+  academicYear: string,
+): Promise<TypeUsage> {
+  const { data } = await client
+    .from('leave_requests')
+    .select('academic_year, total_days')
+    .eq('applicant_id', applicantId)
+    .eq('leave_type', leaveType)
+    .in('status', [...USAGE_STATUSES])
+
+  let ayDays = 0
+  let lifetimeCount = 0
+
+  for (const row of data ?? []) {
+    lifetimeCount += 1
+    if (row.academic_year === academicYear) {
+      ayDays += Number(row.total_days)
+    }
+  }
+
+  return {
+    ayDays: Math.round(ayDays * 2) / 2,
+    lifetimeCount,
+  }
+}
+
+/** Map of leaveType -> TypeUsage across all types for an applicant in one query. */
+export async function readAllTypeUsage(
+  client: LeaveClient,
+  applicantId: string,
+  academicYear: string,
+): Promise<Record<string, TypeUsage>> {
+  const { data } = await client
+    .from('leave_requests')
+    .select('leave_type, academic_year, total_days')
+    .eq('applicant_id', applicantId)
+    .in('status', [...USAGE_STATUSES])
+
+  const result: Record<string, TypeUsage> = {}
+
+  for (const row of data ?? []) {
+    const entry = result[row.leave_type] ?? { ayDays: 0, lifetimeCount: 0 }
+    entry.lifetimeCount += 1
+    if (row.academic_year === academicYear) {
+      entry.ayDays = Math.round((entry.ayDays + Number(row.total_days)) * 2) / 2
+    }
+    result[row.leave_type] = entry
+  }
+
+  return result
 }
 
 // ── Requests ────────────────────────────────────────────────────────────────
@@ -221,7 +318,7 @@ export async function listLeaveRequests(
   return data.map(mapLeaveRow)
 }
 
-/** Live windows for one applicant, used by the clash checker. */
+/** Live windows for one applicant, used by overlap, stretch & clubbing checks. */
 export async function readLiveWindows(
   client: LeaveClient,
   applicantId: string,
@@ -229,7 +326,7 @@ export async function readLiveWindows(
 ): Promise<LeaveWindow[]> {
   let query = client
     .from('leave_requests')
-    .select('id, ref, starts_on, ends_on, status')
+    .select('id, ref, leave_type, total_days, starts_on, ends_on, status')
     .eq('applicant_id', applicantId)
     .in('status', [...LIVE_STATUSES])
 
@@ -242,6 +339,8 @@ export async function readLiveWindows(
     endsOn: row.ends_on,
     status: row.status,
     reference: row.ref ?? undefined,
+    leaveType: row.leave_type,
+    totalDays: Number(row.total_days),
   }))
 }
 
@@ -262,8 +361,6 @@ export async function getLeaveByRef(
   } else if (value.includes('/')) {
     query = query.eq('ref', value)
   } else {
-    // The URL carries only the serial (`0042`); `%` and `_` are LIKE wildcards,
-    // so strip them rather than letting a crafted segment widen the match.
     const serial = value.replace(/[%_]/g, '')
     query = query.like('ref', `CQST/LV/%/${serial}`)
   }
@@ -275,7 +372,7 @@ export async function getLeaveByRef(
   return row ? mapLeaveRow(row) : null
 }
 
-// ── People ──────────────────────────────────────────────────────────────────
+// ── People & applicant metadata ─────────────────────────────────────────────
 
 export interface PersonRef {
   id: string
@@ -303,8 +400,7 @@ function personFrom(row: {
 
 /**
  * Names come from the `directory` view, not `profiles`: the view is readable by
- * every member and exposes only directory-safe columns, so a name never depends
- * on whether the viewer happens to be the person's advisor.
+ * every member and exposes only directory-safe columns.
  */
 export async function namesFor(
   client: LeaveClient,
@@ -336,18 +432,91 @@ export async function listActivePeople(
   return (data ?? []).map(personFrom)
 }
 
+/**
+ * Uses the `SECURITY DEFINER` RPC `leave_applicant_is_faculty` from migration 0015
+ * so `office` callers (who cannot query `user_roles` under RLS) get an accurate
+ * faculty/office determination.
+ */
 export async function isFacultyApplicant(
   client: LeaveClient,
   applicantId: string,
 ): Promise<boolean> {
-  const { data } = await client
-    .from('user_roles')
-    .select('role_key')
-    .eq('user_id', applicantId)
-    .eq('role_key', 'prof')
-    .maybeSingle()
+  const { data, error } = await client.rpc('leave_applicant_is_faculty', {
+    p_user: applicantId,
+  })
+  if (error) return false
+  return Boolean(data)
+}
 
-  return data !== null
+export interface ApplicantProfileMeta {
+  status: string
+  rollNumber: string | null
+  joinedOn: string | null
+  fundingSource: string | null
+  roles: RoleKey[]
+  hasActivePrimaryAdvisor: boolean
+  primaryAdvisorName: string | null
+}
+
+/**
+ * Reads an applicant's role/profile/advisor metadata for leave submission or
+ * official record rendering. Callers must already have authorized access to the
+ * applicant (self, advisor/office/chair/super_admin).
+ */
+export async function readApplicantMeta(
+  applicantId: string,
+): Promise<ApplicantProfileMeta> {
+  const admin = createAdminClient()
+  const today = todayIST()
+  const nowIso = new Date().toISOString()
+
+  const [{ data: profile }, { data: roleRows }, { data: advisorRows }] = await Promise.all([
+    admin
+      .from('profiles')
+      .select('status, roll_number, joined_on, funding_source')
+      .eq('id', applicantId)
+      .maybeSingle(),
+    admin
+      .from('user_roles')
+      .select('role_key, expires_at')
+      .eq('user_id', applicantId),
+    admin
+      .from('advisor_assignments')
+      .select('advisor_id, is_primary, effective_from, effective_to')
+      .eq('student_id', applicantId)
+      .lte('effective_from', today),
+  ])
+
+  const roles: RoleKey[] = (roleRows ?? [])
+    .filter((r) => r.expires_at === null || r.expires_at > nowIso)
+    .map((r) => r.role_key)
+    .filter(isRoleKey)
+
+  const activePrimary = (advisorRows ?? []).find(
+    (a) => a.is_primary && (a.effective_to === null || a.effective_to >= today),
+  )
+
+  let primaryAdvisorName: string | null = null
+  if (activePrimary) {
+    const { data: adv } = await admin
+      .from('profiles')
+      .select('full_name, display_name')
+      .eq('id', activePrimary.advisor_id)
+      .maybeSingle()
+    if (adv) {
+      primaryAdvisorName = adv.display_name ?? adv.full_name
+    }
+  }
+
+  return {
+    status: profile?.status ?? 'blocked',
+    rollNumber: profile?.roll_number ?? null,
+    joinedOn: profile?.joined_on ?? null,
+    fundingSource: profile?.funding_source ?? null,
+    roles,
+    hasActivePrimaryAdvisor: Boolean(activePrimary),
+    primaryAdvisorName,
+  }
 }
 
 // ── Approvals ───────────────────────────────────────────────────────────────
@@ -437,14 +606,18 @@ export interface AuthorityFacts {
   isAdvisee: boolean
   isDelegate: boolean
   isChairDelegate: boolean
+  /** Optional self-approval check (mirrors `v_applicant <> auth.uid()` in `0015`). */
+  isSelf?: boolean
 }
 
 /**
- * TypeScript mirror of `app.can_approve_leave()` (migration 0010). Postgres is
+ * TypeScript mirror of `app.can_approve_leave()` (migration 0015). Postgres is
  * the authority — this only decides what to show and lets an action fail with a
  * clear sentence before the insert is attempted.
  */
 export function mayDecide(facts: AuthorityFacts): boolean {
+  if (facts.isSelf) return false
+
   const isChair = hasAnyRole(facts.roles, ['chair', 'super_admin'])
   const isOffice = hasAnyRole(facts.roles, ['office', 'super_admin'])
   const isProf = hasAnyRole(facts.roles, ['prof'])
@@ -458,37 +631,37 @@ export function mayDecide(facts: AuthorityFacts): boolean {
   return isProf && facts.isAdvisee
 }
 
-async function hasActiveDelegation(
+interface ActiveDelegationRow {
+  delegator_id: string
+  scope: unknown
+  starts_on: string
+  ends_on: string | null
+}
+
+function delegationMatchesScope(scope: unknown, studentId: string): boolean {
+  if (scope === null || scope === undefined) return true
+  if (typeof scope !== 'object' || Array.isArray(scope)) return false
+  const record = scope as Record<string, unknown>
+  const keys = Object.keys(record)
+  if (keys.length === 0) return true
+  return record.advisor_group === studentId
+}
+
+async function listActiveDelegationsForUser(
   client: LeaveClient,
-  delegatorIds: readonly string[],
   delegateId: string,
   today: string,
-): Promise<boolean> {
-  if (delegatorIds.length === 0) return false
-
+): Promise<ActiveDelegationRow[]> {
   const { data } = await client
     .from('leave_delegations')
-    .select('delegator_id, starts_on, ends_on')
-    .in('delegator_id', [...delegatorIds])
+    .select('delegator_id, scope, starts_on, ends_on')
     .eq('delegate_id', delegateId)
     .is('revoked_at', null)
     .lte('starts_on', today)
 
-  return (data ?? []).some((row) => row.ends_on === null || row.ends_on >= today)
-}
-
-async function isChairDelegate(
-  client: LeaveClient,
-  userId: string,
-  today: string,
-): Promise<boolean> {
-  const { data: chairs } = await client
-    .from('user_roles')
-    .select('user_id')
-    .eq('role_key', 'chair')
-
-  const chairIds = (chairs ?? []).map((row) => row.user_id)
-  return hasActiveDelegation(client, chairIds, userId, today)
+  return (data ?? []).filter(
+    (row) => row.ends_on === null || row.ends_on >= today,
+  )
 }
 
 export interface ApplicantFacts {
@@ -504,30 +677,58 @@ export async function applicantFacts(
   applicantId: string,
   stage: number,
 ): Promise<ApplicantFacts> {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = todayIST()
+  const nowIso = new Date().toISOString()
 
-  const [faculty, advice, delegate, chairDelegate] = await Promise.all([
+  const [faculty, delegations] = await Promise.all([
     isFacultyApplicant(client, applicantId),
-    client
-      .from('advisor_assignments')
-      .select('id, effective_from, effective_to')
-      .eq('student_id', applicantId)
-      .eq('advisor_id', session.id)
-      .lte('effective_from', today),
-    hasActiveDelegation(client, [applicantId], session.id, today),
-    stage === 2 ? isChairDelegate(client, session.id, today) : Promise.resolve(false),
+    listActiveDelegationsForUser(client, session.id, today),
   ])
 
-  const adviceRows = advice.data ?? []
-  const isAdvisee = adviceRows.some(
-    (row) => row.effective_to === null || row.effective_to >= today,
+  const admin = createAdminClient()
+
+  // Direct advisor check via active advisor_assignments
+  const { data: advisorRows } = await admin
+    .from('advisor_assignments')
+    .select('advisor_id, effective_to')
+    .eq('student_id', applicantId)
+    .lte('effective_from', today)
+
+  const activeAdvisorIds = new Set(
+    (advisorRows ?? [])
+      .filter((row) => row.effective_to === null || row.effective_to >= today)
+      .map((row) => row.advisor_id),
   )
+
+  const isAdvisee = activeAdvisorIds.has(session.id)
+
+  // Advisor delegate: caller holds active delegation from one of applicant's active advisors
+  const isDelegate = delegations.some(
+    (d) =>
+      activeAdvisorIds.has(d.delegator_id) &&
+      delegationMatchesScope(d.scope, applicantId),
+  )
+
+  // Chair delegate: caller holds active delegation from an active chair holder
+  let isChairDelegate = false
+  if (stage === 2 && delegations.length > 0) {
+    const delegatorIds = [...new Set(delegations.map((d) => d.delegator_id))]
+    const { data: chairRows } = await admin
+      .from('user_roles')
+      .select('user_id, expires_at')
+      .eq('role_key', 'chair')
+      .in('user_id', delegatorIds)
+
+    isChairDelegate = (chairRows ?? []).some(
+      (r) => r.expires_at === null || r.expires_at > nowIso,
+    )
+  }
 
   return {
     applicantIsFaculty: faculty,
     isAdvisee,
-    isDelegate: delegate,
-    isChairDelegate: chairDelegate,
+    isDelegate,
+    isChairDelegate,
   }
 }
 
@@ -537,8 +738,14 @@ export async function canDecideNow(
   applicantId: string,
   stage: number,
 ): Promise<boolean> {
+  if (applicantId === session.id) return false
   const facts = await applicantFacts(client, session, applicantId, stage)
-  return mayDecide({ roles: session.roles, stage, ...facts })
+  return mayDecide({
+    roles: session.roles,
+    stage,
+    ...facts,
+    isSelf: applicantId === session.id,
+  })
 }
 
 export interface QueueItem extends LeaveRecord {
@@ -557,8 +764,7 @@ const QUEUE_STATUSES: readonly LeaveStatus[] = ['advisor_review', 'chair_review'
 
 /**
  * Everything in the chain that the caller can see, split into what they may
- * decide now and what is waiting on someone else. RLS already refuses requests
- * the caller has no business reading (an advisor only sees advisees).
+ * decide now and what is waiting on someone else.
  */
 export async function loadLeaveQueue(
   client: LeaveClient,
@@ -572,43 +778,79 @@ export async function loadLeaveQueue(
   const applicantIds = [...new Set(records.map((row) => row.applicantId))]
   if (applicantIds.length === 0) return { decidable: [], readOnly: [] }
 
-  const [names, faculty, advice] = await Promise.all([
+  const today = todayIST()
+  const nowIso = new Date().toISOString()
+
+  const [names, facultyRpc, advice, delegations] = await Promise.all([
     namesFor(client, applicantIds),
-    client
-      .from('user_roles')
-      .select('user_id')
-      .eq('role_key', 'prof')
-      .in('user_id', applicantIds),
+    client.rpc('leave_faculty_ids', { p_users: applicantIds }),
     client
       .from('advisor_assignments')
       .select('student_id, effective_to')
       .eq('advisor_id', session.id)
+      .lte('effective_from', today)
       .in('student_id', applicantIds),
+    listActiveDelegationsForUser(client, session.id, today),
   ])
 
-  const today = new Date().toISOString().slice(0, 10)
-  const facultyIds = new Set((faculty.data ?? []).map((row) => row.user_id))
+  const facultyIds = new Set(facultyRpc.data ?? [])
   const adviseeIds = new Set(
     (advice.data ?? [])
       .filter((row) => row.effective_to === null || row.effective_to >= today)
       .map((row) => row.student_id),
   )
 
+  // Resolve any active advisor/chair delegations held by `session.id`.
+  const delegatedStudentIds = new Set<string>()
+  let callerIsChairDelegate = false
+
+  if (delegations.length > 0) {
+    const admin = createAdminClient()
+    const delegatorIds = [...new Set(delegations.map((d) => d.delegator_id))]
+
+    const [{ data: advRows }, { data: chairRows }] = await Promise.all([
+      admin
+        .from('advisor_assignments')
+        .select('student_id, advisor_id, effective_to')
+        .in('advisor_id', delegatorIds)
+        .in('student_id', applicantIds)
+        .lte('effective_from', today),
+      admin
+        .from('user_roles')
+        .select('user_id, expires_at')
+        .eq('role_key', 'chair')
+        .in('user_id', delegatorIds),
+    ])
+
+    callerIsChairDelegate = (chairRows ?? []).some(
+      (r) => r.expires_at === null || r.expires_at > nowIso,
+    )
+
+    for (const row of advRows ?? []) {
+      if (row.effective_to !== null && row.effective_to < today) continue
+      const matching = delegations.some(
+        (d) =>
+          d.delegator_id === row.advisor_id &&
+          delegationMatchesScope(d.scope, row.student_id),
+      )
+      if (matching) delegatedStudentIds.add(row.student_id)
+    }
+  }
+
   const decidable: QueueItem[] = []
   const readOnly: QueueItem[] = []
 
   for (const record of records) {
     const applicantIsFaculty = facultyIds.has(record.applicantId)
+    const isSelf = record.applicantId === session.id
     const allowed = mayDecide({
       roles: session.roles,
       stage: record.currentStage,
       applicantIsFaculty,
       isAdvisee: adviseeIds.has(record.applicantId),
-      // Delegations are enforced by the policy; the letter of the queue does
-      // not expand for them, so a delegate still reaches the request from the
-      // record itself.
-      isDelegate: false,
-      isChairDelegate: false,
+      isDelegate: delegatedStudentIds.has(record.applicantId),
+      isChairDelegate: callerIsChairDelegate,
+      isSelf,
     })
 
     const person = names.get(record.applicantId)

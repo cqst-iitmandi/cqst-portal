@@ -53,11 +53,14 @@ RLS is the authorisation authority, not a second line behind the UI.
 
 | Helper                           | Purpose                                                                |
 | -------------------------------- | ---------------------------------------------------------------------- |
-| `app.roles()`                    | Roles held by the current user, with scope and expiry applied          |
-| `app.has_role(role, scope?)`     | Boolean role check respecting expiry and scope                         |
-| `app.is_advisor_of(student_id)`  | Advisor relationship for the current user                              |
-| `app.can_view_leave(request_id)` | Object-level read check (self, advisor, chair, office read-only)       |
-| `app.rank(role)`                 | Numeric rank for grant guards (`super_admin` 100 … `project_staff` 20) |
+| `app.can_access_portal()` | True for `active`, `on_hold`, and `alumni` profiles; false for `blocked`/`suspended` |
+| `app.is_member()` | True only for `active` profiles (required for all writes) |
+| `app.roles()` | Roles held by the current user, with expiry applied and portal status checked |
+| `app.has_role(role)` | Boolean role check respecting expiry and portal status |
+| `app.is_advisor_of(student_id)` | Advisor relationship for the current user |
+| `app.is_advisor_delegate_for(student_id)` | Active delegation held on behalf of a student's active advisor |
+| `app.can_view_leave(request_id)` | Object-level read check (self, advisor/delegate, chair/delegate, office read-only) |
+| `app.rank()` | Numeric rank for grant guards (`super_admin` 100 … `phd`/`mtech`/`project_staff` 20) |
 
 - Grants may never exceed the grantor's rank; only an existing `super_admin` may create another; the last active `super_admin` cannot be demoted or suspended (database trigger).
 - The service-role key bypasses RLS by design and is imported only in `server-only` modules. It must never appear in a client bundle, a log line or an error message.
@@ -180,9 +183,9 @@ Report suspected vulnerabilities privately to the CQST office at `cqst.internal@
 
 ## 13. Pre-launch checklist
 
-- [ ] RLS suite green for all six roles, asserting deny as rigorously as allow.
-- [ ] AAL1 blocked from every privileged route.
-- [ ] Forged and forwarded approvals quarantined; link-scanner `GET` mutates nothing.
+- [x] RLS suite green for all seven roles and all profile states (`active`, `on_hold`, `blocked`, `suspended`, `alumni`), asserting deny as rigorously as allow.
+- [x] AAL1 blocked from every privileged route and action (`/mfa` challenge/enrolment enforced for `super_admin`, `chair`, `prof`, and enrolled TOTP users).
+- [ ] Forged and forwarded approvals quarantined; link-scanner `GET` mutates nothing (`POST /api/action` wired atomically).
 - [ ] CSP enforced with nonces; no `unsafe-inline` / `unsafe-eval`.
 - [ ] `npm audit --audit-level=high` clean; lockfile committed.
 - [ ] Last-super-admin trigger tested; step-up re-auth tested.
@@ -196,5 +199,5 @@ Report suspected vulnerabilities privately to the CQST office at `cqst.internal@
 
 - Hosted at 172.18.72.31 over LAN HTTP; no TLS. Add a reverse proxy before exposing beyond the centre network.
 - Postgres, auth, REST and storage bind to the host; restrict 54321/54322 to loopback if the network is untrusted.
-- MFA is enabled in GoTrue but not yet enforced by the application (see AS-BUILT.md).
+- TOTP MFA (AAL2) is enforced at `/mfa`, middleware, page guards, and privileged server actions.
 - Rotate the SSH password and Gmail App Password; both have appeared in chat.

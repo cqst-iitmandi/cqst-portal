@@ -25,13 +25,40 @@ export type SignInHandler = (
 export interface LoginFormProps {
   /** The server action. Returns a neutral message on failure. */
   action?: SignInHandler
+  /** Optional query error flag (`blocked`, `suspended`, `link`). */
+  initialError?: string
 }
 
 type Notice = { tone: 'neutral' | 'error'; text: string }
 
-export function LoginForm({ action }: LoginFormProps) {
+function initialNoticeFor(errorCode?: string): Notice | null {
+  switch (errorCode) {
+    case 'blocked':
+      return {
+        tone: 'error',
+        text: 'This account has been blocked. Contact the CQST office.',
+      }
+    case 'suspended':
+      return {
+        tone: 'error',
+        text: 'This account is suspended. Contact the CQST office.',
+      }
+    case 'link':
+      return {
+        tone: 'error',
+        text: 'Your sign-in link has expired or is invalid. Request a new one or sign in with your password.',
+      }
+    default:
+      return null
+  }
+}
+
+export function LoginForm({ action, initialError }: LoginFormProps) {
   const [showPassword, setShowPassword] = useState(false)
-  const [notice, setNotice] = useState<Notice | null>(null)
+  const [notice, setNotice] = useState<Notice | null>(() =>
+    initialNoticeFor(initialError),
+  )
+  const [focusSequence, setFocusSequence] = useState(0)
   const noticeRef = useRef<HTMLDivElement>(null)
 
   const {
@@ -44,8 +71,10 @@ export function LoginForm({ action }: LoginFormProps) {
   })
 
   useEffect(() => {
-    if (notice) noticeRef.current?.focus()
-  }, [notice])
+    if (focusSequence > 0) {
+      noticeRef.current?.focus()
+    }
+  }, [focusSequence])
 
   async function onSubmit(values: SignInValues) {
     setNotice(null)
@@ -54,12 +83,14 @@ export function LoginForm({ action }: LoginFormProps) {
       const result = await action(values)
       if (!result.ok) {
         setNotice({ tone: 'error', text: result.message })
+        setFocusSequence((n) => n + 1)
       }
       return
     }
 
     await new Promise((resolve) => setTimeout(resolve, 900))
     setNotice({ tone: 'neutral', text: 'Authentication is not configured.' })
+    setFocusSequence((n) => n + 1)
   }
 
   return (

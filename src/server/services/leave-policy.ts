@@ -1,108 +1,284 @@
 import { z } from 'zod'
 
+import type { RoleKey } from '@/lib/rbac'
 import { inclusiveDays } from '@/lib/utils'
 
 /**
- * Leave domain logic.
+ * Leave domain logic — aligned with IIT Mandi Academic & Leave Ordinances
+ * (Ref. IITMandi/Acad/Notf./2022/4706-13 & Faculty/Staff/SRIC norms).
  *
- * Pure functions only — no database, no framework, no clock. Everything the
- * portal promises about leave is decided here and unit-tested in
- * `tests/unit/leave-policy.test.ts`, so the rules can be read and argued about
- * without reading a server action or a SQL policy.
- *
- * The database still enforces the same invariants (exclusion constraint,
- * balance check). This layer exists to give the user a precise answer *before*
- * they submit, and to keep the server action thin.
+ * Pure functions only — no database, no framework, no clock (unless `today` is
+ * explicitly passed). Everything the portal promises about leave is decided
+ * here and unit-tested in `tests/unit/leave-policy.test.ts`.
  */
 
 export const LEAVE_TYPES = [
+  'personal',
   'casual',
   'medical',
-  'vacation',
   'duty',
   'research',
+  'maternity',
+  'paternity',
+  'vacation',
   'special',
   'half_day',
 ] as const
 
 export type LeaveTypeKey = (typeof LEAVE_TYPES)[number]
 
+export type SanctioningAuthority = 'chair' | 'dean_academics'
+
 export interface LeaveTypeConfig {
   key: LeaveTypeKey
   label: string
   requiresDocument: boolean
+  /** Threshold above which a document is required (`0` means always required). */
+  documentRequiredAboveDays: number | null
   /** Largest single request of this type, in days. */
   maxDaysPerInstance: number
-  /** Optional per-type ceiling within the 30-day master quota. */
+  /** Maximum continuous stretch across adjacent live requests in a semester. */
+  continuousStretchCap: number | null
+  /** Optional per-type ceiling within an academic year. */
   subCapDays: number | null
   countsAgainstQuota: boolean
+  /** Minimum advance notice in calendar days (Clause 1 = 10 days). */
+  advanceNoticeDays: number
+  /** Once-per-tenure lifetime cap (Maternity / Paternity). */
+  oncePerTenure?: boolean
+  /** Roles eligible for this leave type; `null` = all leave-eligible roles. */
+  applicableRoles: readonly RoleKey[] | null
 }
 
-/** Mirror of `leave_types` in the seed. Keep the two in step. */
+const SCHOLAR_ROLES: readonly RoleKey[] = ['phd', 'mtech', 'project_staff']
+const STAFF_FACULTY_ROLES: readonly RoleKey[] = ['prof', 'office']
+
+/** Mirror of `leave_types` in `0015` and `seed.sql`. Keep them in step. */
 export const LEAVE_TYPE_CONFIG: Record<LeaveTypeKey, LeaveTypeConfig> = {
+  personal: {
+    key: 'personal',
+    label: 'Personal Leave',
+    requiresDocument: false,
+    documentRequiredAboveDays: null,
+    maxDaysPerInstance: 21,
+    continuousStretchCap: 21,
+    subCapDays: null,
+    countsAgainstQuota: true,
+    advanceNoticeDays: 10,
+    applicableRoles: SCHOLAR_ROLES,
+  },
   casual: {
     key: 'casual',
     label: 'Casual Leave',
     requiresDocument: false,
+    documentRequiredAboveDays: null,
     maxDaysPerInstance: 3,
-    subCapDays: 12,
+    continuousStretchCap: null,
+    subCapDays: 8,
     countsAgainstQuota: true,
+    advanceNoticeDays: 0,
+    applicableRoles: STAFF_FACULTY_ROLES,
   },
   medical: {
     key: 'medical',
     label: 'Medical Leave',
-    requiresDocument: false,
-    maxDaysPerInstance: 15,
-    subCapDays: 20,
-    countsAgainstQuota: true,
+    requiresDocument: true,
+    documentRequiredAboveDays: 0,
+    maxDaysPerInstance: 30,
+    continuousStretchCap: null,
+    subCapDays: 30,
+    countsAgainstQuota: false,
+    advanceNoticeDays: 0,
+    applicableRoles: null,
   },
   vacation: {
     key: 'vacation',
     label: 'Vacation',
     requiresDocument: false,
+    documentRequiredAboveDays: null,
     maxDaysPerInstance: 10,
+    continuousStretchCap: null,
     subCapDays: null,
     countsAgainstQuota: true,
+    advanceNoticeDays: 10,
+    applicableRoles: STAFF_FACULTY_ROLES,
   },
   duty: {
     key: 'duty',
-    label: 'Duty Leave',
+    label: 'Duty Leave (conference, coursework)',
     requiresDocument: false,
+    documentRequiredAboveDays: null,
     maxDaysPerInstance: 15,
+    continuousStretchCap: null,
     subCapDays: null,
-    countsAgainstQuota: true,
+    countsAgainstQuota: false,
+    advanceNoticeDays: 10,
+    applicableRoles: null,
   },
   research: {
     key: 'research',
     label: 'Research Visit',
     requiresDocument: true,
+    documentRequiredAboveDays: null,
     maxDaysPerInstance: 30,
+    continuousStretchCap: null,
     subCapDays: null,
-    countsAgainstQuota: true,
+    countsAgainstQuota: false,
+    advanceNoticeDays: 10,
+    applicableRoles: SCHOLAR_ROLES,
+  },
+  maternity: {
+    key: 'maternity',
+    label: 'Maternity Leave',
+    requiresDocument: true,
+    documentRequiredAboveDays: 0,
+    maxDaysPerInstance: 180,
+    continuousStretchCap: 180,
+    subCapDays: null,
+    countsAgainstQuota: false,
+    advanceNoticeDays: 10,
+    oncePerTenure: true,
+    applicableRoles: SCHOLAR_ROLES,
+  },
+  paternity: {
+    key: 'paternity',
+    label: 'Paternity Leave',
+    requiresDocument: true,
+    documentRequiredAboveDays: 0,
+    maxDaysPerInstance: 15,
+    continuousStretchCap: 15,
+    subCapDays: null,
+    countsAgainstQuota: false,
+    advanceNoticeDays: 10,
+    oncePerTenure: true,
+    applicableRoles: SCHOLAR_ROLES,
   },
   special: {
     key: 'special',
-    label: 'Special Leave',
+    label: 'Special Leave (bereavement, family)',
     requiresDocument: true,
+    documentRequiredAboveDays: null,
     maxDaysPerInstance: 10,
+    continuousStretchCap: null,
     subCapDays: 10,
     countsAgainstQuota: true,
+    advanceNoticeDays: 0,
+    applicableRoles: null,
   },
   half_day: {
     key: 'half_day',
     label: 'Half Day',
     requiresDocument: false,
+    documentRequiredAboveDays: null,
     maxDaysPerInstance: 0.5,
+    continuousStretchCap: null,
     subCapDays: null,
     countsAgainstQuota: true,
+    advanceNoticeDays: 0,
+    applicableRoles: null,
   },
 }
 
-/** The centre grants 30 days per academic year, one balance for all types. */
+/** Master annual quota in days (IIT Mandi Clause 4: 30 days Personal Leave / AY). */
 export const ANNUAL_QUOTA_DAYS = 30
 
-/** Medical leave over two days needs a certificate. */
-export const MEDICAL_DOCUMENT_THRESHOLD_DAYS = 2
+/** Clause 1: minimum advance notice in calendar days for planned leave. */
+export const ADVANCE_NOTICE_DAYS = 10
+
+/** Medical leave requires supporting clinical proof / Medical Officer verification. */
+export const MEDICAL_DOCUMENT_THRESHOLD_DAYS = 0
+
+/**
+ * Clause 15: School/Centre Chair sanctions Personal/Casual/Vacation/Half-Day;
+ * Dean (Academics) sanctions Medical, Maternity, Paternity, Special, Duty, Research
+ * (endorsed & forwarded via Chairperson, CQST).
+ */
+export function sanctioningAuthorityFor(leaveType: LeaveTypeKey): SanctioningAuthority {
+  switch (leaveType) {
+    case 'personal':
+    case 'casual':
+    case 'vacation':
+    case 'half_day':
+      return 'chair'
+    case 'medical':
+    case 'maternity':
+    case 'paternity':
+    case 'special':
+    case 'duty':
+    case 'research':
+      return 'dean_academics'
+  }
+}
+
+/** Eligible leave types for a given set of applicant roles. */
+export function leaveTypesForRoles(
+  roles: readonly RoleKey[],
+): LeaveTypeConfig[] {
+  return LEAVE_TYPES.map((key) => LEAVE_TYPE_CONFIG[key]).filter(
+    (cfg) =>
+      cfg.applicableRoles === null ||
+      roles.some((role) => cfg.applicableRoles?.includes(role)),
+  )
+}
+
+// ── Academic calendar (IIT Mandi Clause 3: 1 August – 31 July) ──────────────
+
+/** Current calendar date in IST (`Asia/Kolkata`, UTC+05:30) as `YYYY-MM-DD`. */
+export function todayIST(now: Date = new Date()): string {
+  return new Date(now.getTime() + 330 * 60_000).toISOString().slice(0, 10)
+}
+
+/**
+ * Mirrors `app.academic_year_for()` (`0015`): IIT Mandi academic year runs
+ * 1 August – 31 July (`month >= 8` -> `YYYY-(YY+1)`).
+ */
+export function academicYearFor(date?: Date): string {
+  const target = date ?? new Date(`${todayIST()}T00:00:00Z`)
+  const year =
+    target.getUTCMonth() >= 7 ? target.getUTCFullYear() : target.getUTCFullYear() - 1
+  return `${year}-${String((year + 1) % 100).padStart(2, '0')}`
+}
+
+/**
+ * First half (1): 1 August – 31 January.
+ * Second half (2): 1 February – 31 July.
+ */
+export function academicHalfFor(date?: Date | string): 1 | 2 {
+  const target =
+    typeof date === 'string'
+      ? new Date(`${date.slice(0, 10)}T00:00:00Z`)
+      : (date ?? new Date(`${todayIST()}T00:00:00Z`))
+  const month = target.getUTCMonth() + 1
+  return month >= 8 || month === 1 ? 1 : 2
+}
+
+/**
+ * Informational pro-rata entitlement for mid-year joiners (Clause 3).
+ * Returns `annualQuota` when `joinedOn` is null or prior to the AY start (1 Aug),
+ * `0` if after AY end (31 Jul), else proportional days rounded to nearest 0.5.
+ */
+export function proratedEntitlement(
+  joinedOn: string | null,
+  academicYear: string,
+  annualQuota: number = ANNUAL_QUOTA_DAYS,
+): number {
+  if (!joinedOn || !isIsoDate(joinedOn)) return annualQuota
+  const match = /^(\d{4})-\d{2}$/.exec(academicYear)
+  if (!match) return annualQuota
+
+  const startYear = Number(match[1])
+  const ayStart = `${startYear}-08-01`
+  const ayEnd = `${startYear + 1}-07-31`
+
+  if (joinedOn <= ayStart) return annualQuota
+  if (joinedOn > ayEnd) return 0
+
+  const totalAyDays = inclusiveDays(ayStart, ayEnd)
+  const remainingDays = inclusiveDays(joinedOn, ayEnd)
+  if (totalAyDays <= 0 || remainingDays <= 0) return 0
+
+  return Math.min(annualQuota, round((annualQuota * remainingDays) / totalAyDays))
+}
 
 // ── Status and chain ────────────────────────────────────────────────────────
 
@@ -122,7 +298,7 @@ export const LEAVE_STATUSES = [
 
 export type LeaveStatus = (typeof LEAVE_STATUSES)[number]
 
-/** Statuses that hold days and therefore participate in overlap checks. */
+/** Statuses that hold days and therefore participate in overlap/stretch/clubbing checks. */
 export const LIVE_STATUSES: ReadonlySet<LeaveStatus> = new Set([
   'submitted',
   'advisor_review',
@@ -143,9 +319,9 @@ export interface ChainStage {
 }
 
 /**
- * Faculty submit their own leave, which is verified by the office and decided
- * by the chair. Scholars and project staff are recommended by their advisor and
- * decided by the chair.
+ * Faculty/office submit their own leave, verified by the office and decided by
+ * the chair. Scholars and project staff are recommended by their advisor and
+ * decided/forwarded by the chair.
  */
 export function approvalChainFor(applicant: 'faculty' | 'scholar'): ChainStage[] {
   if (applicant === 'faculty') {
@@ -200,6 +376,17 @@ export function isIsoDate(value: string): boolean {
   if (!ISO_DATE.test(value)) return false
   const parsed = new Date(`${value}T00:00:00Z`)
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().startsWith(value)
+}
+
+function addDaysIso(iso: string, delta: number): string {
+  const ms = Date.parse(`${iso.slice(0, 10)}T00:00:00Z`) + delta * 86_400_000
+  return new Date(ms).toISOString().slice(0, 10)
+}
+
+function calendarDiffDays(fromIso: string, toIso: string): number {
+  const from = Date.parse(`${fromIso.slice(0, 10)}T00:00:00Z`)
+  const to = Date.parse(`${toIso.slice(0, 10)}T00:00:00Z`)
+  return Math.floor((to - from) / 86_400_000)
 }
 
 export interface DateRangeInput {
@@ -330,7 +517,7 @@ export function checkQuota(
   return { ok: true, availableAfter: round(limit - committed) }
 }
 
-// ── Overlap ─────────────────────────────────────────────────────────────────
+// ── Overlap, advance notice, continuous stretch & clubbing ──────────────────
 
 export interface LeaveWindow {
   id: string
@@ -338,6 +525,8 @@ export interface LeaveWindow {
   endsOn: string
   status: LeaveStatus
   reference?: string
+  leaveType?: string
+  totalDays?: number
 }
 
 export interface Overlap {
@@ -382,6 +571,203 @@ export function findOverlap(
   return null
 }
 
+export type AdvanceNoticeResult =
+  | { ok: true }
+  | {
+      ok: false
+      code: 'advance_notice' | 'emergency_reason_required'
+      message: string
+    }
+
+/** Clause 1: planned leave requires advance notice (10 days), unless emergency exception applies. */
+export function checkAdvanceNotice(
+  input: { leaveType: LeaveTypeKey; startsOn: string },
+  today: string,
+  options: { emergencyException?: boolean; emergencyReason?: string } = {},
+): AdvanceNoticeResult {
+  const config = LEAVE_TYPE_CONFIG[input.leaveType]
+  if (!config || config.advanceNoticeDays <= 0 || !isIsoDate(today) || !isIsoDate(input.startsOn)) {
+    return { ok: true }
+  }
+
+  const noticeDays = calendarDiffDays(today, input.startsOn)
+  if (noticeDays >= config.advanceNoticeDays) {
+    return { ok: true }
+  }
+
+  if (options.emergencyException === true) {
+    if ((options.emergencyReason ?? '').trim().length >= 10) {
+      return { ok: true }
+    }
+    return {
+      ok: false,
+      code: 'emergency_reason_required',
+      message:
+        'Give an emergency justification (at least 10 characters) when applying within 10 days of the start date.',
+    }
+  }
+
+  return {
+    ok: false,
+    code: 'advance_notice',
+    message:
+      `${config.label} requires at least ${config.advanceNoticeDays} days' advance notice ` +
+      '(IIT Mandi Clause 1). Tick the emergency exception with a reason if urgent.',
+  }
+}
+
+export type StretchResult =
+  | { ok: true; stretchDays: number }
+  | { ok: false; code: 'over_stretch_cap'; stretchDays: number; message: string }
+
+/**
+ * Clause 4: a single continuous stretch of Personal Leave must not exceed 21 days
+ * in a semester (`academicHalfFor`). Merges strictly calendar-adjacent
+ * (`prev.endsOn + 1 day === curr.startsOn`) live windows of the same `leaveType`
+ * in the same academic year and half.
+ */
+export function checkContinuousStretch(
+  existing: ReadonlyArray<LeaveWindow>,
+  candidate: {
+    startsOn: string
+    endsOn: string
+    leaveType: LeaveTypeKey
+    days: number
+    ignoreId?: string
+  },
+  stretchCap: number | null,
+): StretchResult {
+  if (stretchCap === null) return { ok: true, stretchDays: candidate.days }
+
+  const candidateDate = new Date(`${candidate.startsOn}T00:00:00Z`)
+  const candidateAy = academicYearFor(candidateDate)
+  const candidateHalf = academicHalfFor(candidateDate)
+
+  interface Segment {
+    startsOn: string
+    endsOn: string
+    days: number
+    isCandidate: boolean
+  }
+
+  const segments: Segment[] = [
+    {
+      startsOn: candidate.startsOn,
+      endsOn: candidate.endsOn,
+      days: candidate.days,
+      isCandidate: true,
+    },
+  ]
+
+  for (const window of existing) {
+    if (candidate.ignoreId && window.id === candidate.ignoreId) continue
+    if (!LIVE_STATUSES.has(window.status)) continue
+    if (window.leaveType !== candidate.leaveType) continue
+    if (!isIsoDate(window.startsOn) || !isIsoDate(window.endsOn)) continue
+
+    const winDate = new Date(`${window.startsOn}T00:00:00Z`)
+    if (academicYearFor(winDate) !== candidateAy) continue
+    if (academicHalfFor(winDate) !== candidateHalf) continue
+
+    segments.push({
+      startsOn: window.startsOn,
+      endsOn: window.endsOn,
+      days: window.totalDays ?? inclusiveDays(window.startsOn, window.endsOn),
+      isCandidate: false,
+    })
+  }
+
+  segments.sort((a, b) =>
+    a.startsOn < b.startsOn ? -1 : a.startsOn > b.startsOn ? 1 : 0,
+  )
+
+  let runEnd = ''
+  let runDays = 0
+  let runHasCandidate = false
+  let candidateStretchDays = candidate.days
+
+  for (const seg of segments) {
+    const adjacentOrTouch =
+      runEnd !== '' &&
+      (addDaysIso(runEnd, 1) === seg.startsOn || seg.startsOn <= runEnd)
+
+    if (adjacentOrTouch) {
+      if (seg.endsOn > runEnd) runEnd = seg.endsOn
+      runDays = round(runDays + seg.days)
+      runHasCandidate = runHasCandidate || seg.isCandidate
+    } else {
+      if (runHasCandidate) candidateStretchDays = runDays
+      runEnd = seg.endsOn
+      runDays = seg.days
+      runHasCandidate = seg.isCandidate
+    }
+  }
+  if (runHasCandidate) candidateStretchDays = runDays
+
+  if (candidateStretchDays > stretchCap) {
+    return {
+      ok: false,
+      code: 'over_stretch_cap',
+      stretchDays: candidateStretchDays,
+      message:
+        `A continuous stretch of ${LEAVE_TYPE_CONFIG[candidate.leaveType].label} cannot exceed ` +
+        `${trim(stretchCap)} days in a semester (this stretch totals ${trim(candidateStretchDays)} days).`,
+    }
+  }
+
+  return { ok: true, stretchDays: candidateStretchDays }
+}
+
+export type ClubbingResult =
+  | { ok: true }
+  | { ok: false; code: 'clubbing_prohibited'; window: LeaveWindow; message: string }
+
+/**
+ * Clause 11: clubbing of two different kinds of leave is not permissible.
+ * Rejects when the candidate is strictly calendar-adjacent
+ * (`prev.endsOn + 1 day === startsOn` or `endsOn + 1 day === next.startsOn`)
+ * to a live window of a different `leaveType`. Weekend/holiday gaps remain
+ * permitted per Clause 10 (prefix/suffix holidays).
+ */
+export function checkClubbing(
+  existing: ReadonlyArray<LeaveWindow>,
+  candidate: {
+    startsOn: string
+    endsOn: string
+    leaveType: LeaveTypeKey
+    ignoreId?: string
+  },
+): ClubbingResult {
+  for (const window of existing) {
+    if (candidate.ignoreId && window.id === candidate.ignoreId) continue
+    if (!LIVE_STATUSES.has(window.status)) continue
+    if (!window.leaveType || window.leaveType === candidate.leaveType) continue
+    if (!isIsoDate(window.startsOn) || !isIsoDate(window.endsOn)) continue
+
+    const immediatelyBefore = addDaysIso(window.endsOn, 1) === candidate.startsOn
+    const immediatelyAfter = addDaysIso(candidate.endsOn, 1) === window.startsOn
+
+    if (immediatelyBefore || immediatelyAfter) {
+      const otherLabel =
+        window.leaveType in LEAVE_TYPE_CONFIG
+          ? LEAVE_TYPE_CONFIG[window.leaveType as LeaveTypeKey].label
+          : window.leaveType
+      const refLabel = window.reference ? ` (${window.reference})` : ''
+      return {
+        ok: false,
+        code: 'clubbing_prohibited',
+        window,
+        message:
+          `Different leave types cannot be clubbed on consecutive days ` +
+          `(IIT Mandi Clause 11): adjacent to ${otherLabel}${refLabel} ` +
+          `(${formatDay(window.startsOn)} – ${formatDay(window.endsOn)}).`,
+      }
+    }
+  }
+
+  return { ok: true }
+}
+
 // ── Full validation ─────────────────────────────────────────────────────────
 
 export interface ValidationContext {
@@ -390,12 +776,29 @@ export interface ValidationContext {
   hasDocument: boolean
   ignoreId?: string
   quota?: number
-  /** Days already taken of this type this year, when the caller has it. */
+  /** Days already taken of this type this academic year, when the caller has it. */
   typeUsedDays?: number
+  /** Lifetime count of non-cancelled/non-rejected/non-withdrawn uses (for maternity/paternity). */
+  priorLifetimeUses?: number
+  /** Current IST date (`YYYY-MM-DD`). When supplied, 10-day advance notice is enforced. */
+  today?: string
+  /** Applicant's active roles. When supplied, `applicableRoles` is enforced. */
+  applicantRoles?: readonly RoleKey[]
+  emergencyException?: boolean
+  emergencyReason?: string
 }
 
 export type ValidationIssue = {
-  field: 'dates' | 'type' | 'document' | 'quota' | 'limit'
+  field:
+    | 'dates'
+    | 'type'
+    | 'document'
+    | 'quota'
+    | 'limit'
+    | 'notice'
+    | 'declaration'
+    | 'station'
+    | 'ta'
   code: string
   message: string
 }
@@ -423,6 +826,30 @@ export function validateLeaveRequest(
     }
   }
 
+  if (
+    context.applicantRoles !== undefined &&
+    config.applicableRoles !== null &&
+    !context.applicantRoles.some((role) => config.applicableRoles?.includes(role))
+  ) {
+    issues.push({
+      field: 'type',
+      code: 'role_not_eligible',
+      message: `${config.label} is not available for your role.`,
+    })
+  }
+
+  if (
+    config.oncePerTenure &&
+    context.priorLifetimeUses !== undefined &&
+    context.priorLifetimeUses > 0
+  ) {
+    issues.push({
+      field: 'type',
+      code: 'once_per_tenure',
+      message: `${config.label} can only be availed once during your tenure (IIT Mandi Clause 8–9).`,
+    })
+  }
+
   const daysResult = computeTotalDays(input)
   if (!daysResult.ok) {
     issues.push({ field: 'dates', code: daysResult.code, message: daysResult.message })
@@ -447,9 +874,23 @@ export function validateLeaveRequest(
     })
   }
 
+  if (context.today) {
+    const notice = checkAdvanceNotice(
+      { leaveType: input.leaveType, startsOn: input.startsOn },
+      context.today,
+      {
+        emergencyException: context.emergencyException,
+        emergencyReason: context.emergencyReason,
+      },
+    )
+    if (!notice.ok) {
+      issues.push({ field: 'notice', code: notice.code, message: notice.message })
+    }
+  }
+
   const documentRequired =
-    config.requiresDocument ||
-    (input.leaveType === 'medical' && days > MEDICAL_DOCUMENT_THRESHOLD_DAYS)
+    config.requiresDocument &&
+    (config.documentRequiredAboveDays === null || days > config.documentRequiredAboveDays)
 
   if (documentRequired && !context.hasDocument) {
     issues.push({
@@ -457,7 +898,7 @@ export function validateLeaveRequest(
       code: 'document_required',
       message:
         input.leaveType === 'medical'
-          ? `Medical leave over ${MEDICAL_DOCUMENT_THRESHOLD_DAYS} days needs a certificate.`
+          ? 'Medical leave requires a medical certificate or clinical prescription.'
           : `${config.label} needs a supporting document.`,
     })
   }
@@ -471,7 +912,30 @@ export function validateLeaveRequest(
     issues.push({ field: 'dates', code: 'overlap', message: overlap.message })
   }
 
-  const quota = checkQuota(context.balance, days, context.quota)
+  const stretch = checkContinuousStretch(
+    context.existing,
+    {
+      startsOn: input.startsOn,
+      endsOn: input.endsOn,
+      leaveType: input.leaveType,
+      days,
+      ignoreId: context.ignoreId,
+    },
+    config.continuousStretchCap,
+  )
+  if (!stretch.ok) {
+    issues.push({ field: 'limit', code: stretch.code, message: stretch.message })
+  }
+
+  const clubbing = checkClubbing(context.existing, {
+    startsOn: input.startsOn,
+    endsOn: input.endsOn,
+    leaveType: input.leaveType,
+    ignoreId: context.ignoreId,
+  })
+  if (!clubbing.ok) {
+    issues.push({ field: 'dates', code: clubbing.code, message: clubbing.message })
+  }
 
   if (
     config.subCapDays !== null &&
@@ -484,19 +948,24 @@ export function validateLeaveRequest(
       message:
         `${config.label} is capped at ${trim(config.subCapDays)} days a year; ` +
         `${trim(context.typeUsedDays)} already taken leaves ${trim(
-          config.subCapDays - context.typeUsedDays,
+          Math.max(0, config.subCapDays - context.typeUsedDays),
         )}.`,
     })
   }
 
-  if (!quota.ok) {
-    issues.push({ field: 'quota', code: quota.code, message: quota.message })
-    return { ok: false, issues }
+  let availableAfter = availableDays(context.balance)
+  if (config.countsAgainstQuota) {
+    const quota = checkQuota(context.balance, days, context.quota)
+    if (!quota.ok) {
+      issues.push({ field: 'quota', code: quota.code, message: quota.message })
+      return { ok: false, issues }
+    }
+    availableAfter = quota.availableAfter
   }
 
   if (issues.length > 0) return { ok: false, issues }
 
-  return { ok: true, days, availableAfter: quota.availableAfter }
+  return { ok: true, days, availableAfter }
 }
 
 // ── Input schema ────────────────────────────────────────────────────────────
@@ -513,10 +982,74 @@ export const leaveRequestSchema = z
       .trim()
       .min(10, 'Give at least a sentence so the approver has context.')
       .max(2000),
+    leavingStation: z.boolean().default(false),
     destination: z.string().trim().max(200).optional(),
     contactDuringLeave: z.string().trim().max(200).optional(),
+    taDutyHeld: z.boolean().default(false),
+    taSupervisorName: z.string().trim().max(160).optional(),
+    taArrangement: z.string().trim().max(500).optional(),
+    apcDcNote: z.string().trim().max(500).optional(),
+    medicalOfficerVerified: z.boolean().default(false),
+    fitnessCertificateSubmitted: z.boolean().default(false),
+    emergencyException: z.boolean().default(false),
+    emergencyReason: z.string().trim().max(500).optional(),
+    priorSanctionAcknowledged: z.boolean().default(true),
   })
   .strict()
+  .superRefine((data, ctx) => {
+    if (data.leavingStation) {
+      if (!data.destination || data.destination.trim().length < 2) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['destination'],
+          message: 'Enter your outstation address/destination when leaving station.',
+        })
+      }
+      if (!data.contactDuringLeave || data.contactDuringLeave.trim().length < 5) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['contactDuringLeave'],
+          message: 'Enter a contact phone number or address while away from campus.',
+        })
+      }
+    }
+
+    if (data.taDutyHeld) {
+      if (!data.taSupervisorName || data.taSupervisorName.trim().length < 2) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['taSupervisorName'],
+          message: 'Name your TA Supervisor when TA duties are held.',
+        })
+      }
+      if (!data.taArrangement || data.taArrangement.trim().length < 5) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['taArrangement'],
+          message: 'Describe the alternate TA arrangement during your absence.',
+        })
+      }
+    }
+
+    if (data.emergencyException) {
+      if (!data.emergencyReason || data.emergencyReason.trim().length < 10) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['emergencyReason'],
+          message: 'State the emergency justification (at least 10 characters).',
+        })
+      }
+    }
+
+    if (!data.priorSanctionAcknowledged) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['priorSanctionAcknowledged'],
+        message:
+          'You must acknowledge that you will not leave campus before official sanction (IIT Mandi Clause 1).',
+      })
+    }
+  })
 
 export type LeaveRequestInput = z.infer<typeof leaveRequestSchema>
 

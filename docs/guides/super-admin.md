@@ -21,8 +21,8 @@ If you also hold another role, sign in with your normal account and use this one
 
 ## What you can do
 
-- Grant and revoke any role, including `super_admin`, with step-up authentication and a notification to every administrator.
-- Invite, edit, hold, block and reactivate any account, including the chair's, always with a mandatory reason.
+- Grant and revoke any role (except transfer-only `chair`, which moves via `transfer_chair`), with AAL2 authentication and an audit entry.
+- Invite, edit, hold, block and reactivate any account, including the chair's, always with a mandatory reason. Blocking revokes all sessions immediately.
 - Transfer the chair role in one atomic action: the outgoing chair becomes a professor, the incoming person becomes chair, both sessions refresh and both are notified.
 - Manage leave policy: types, sub-caps, thresholds, academic-year boundaries, carry-forward overrides with a reason.
 - Manage email templates, sender identities, the outbox, the suppression list and the unparsed-email triage queue.
@@ -35,7 +35,7 @@ If you also hold another role, sign in with your normal account and use this one
 ## What you cannot do
 
 - You cannot be the day-to-day approver. Sitting in the chair's queue with this account defeats the point of one accountable authority.
-- You cannot submit bills, and you cannot raise leave as a normal user. The account can reach those forms as an override; using them that way is a process failure, not a feature.
+- You cannot submit your own bills (`/claims/new` is proxy-only with a mandatory reason), and you cannot raise leave as a normal user. Using proxy paths without a genuine operational reason is a process failure, not a feature.
 - You cannot edit or delete an approval. Decisions are append-only; a correction is a new recorded attempt that supersedes the old one.
 - You cannot demote or suspend the last active super administrator. The database refuses it, by design.
 - You cannot read, set or display another person's password. You may only send a single-use reset link.

@@ -20,8 +20,9 @@ export type Role =
   | 'super_admin'
   | 'chair'
   | 'prof'
-  | 'phd'
   | 'office'
+  | 'phd'
+  | 'mtech'
   | 'project_staff'
 
 export interface NavItem {
@@ -41,8 +42,9 @@ const EVERYONE: readonly Role[] = [
   'super_admin',
   'chair',
   'prof',
-  'phd',
   'office',
+  'phd',
+  'mtech',
   'project_staff',
 ]
 

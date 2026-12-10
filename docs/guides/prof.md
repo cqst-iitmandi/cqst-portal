@@ -24,12 +24,12 @@ Your recommendation is not the decision. The chair decides every request; you de
 - Recommend, return or reject a leave request from your advisees, with a written comment that goes to the applicant.
 - Decide from a signed email link, so a request does not wait for you to open the portal.
 - Read the leave records, balances and correspondence of your own advisees.
-- Raise and cancel your own leave. The chair decides it; you cannot approve it yourself.
+- Raise and cancel your own leave. The office verifies stage 1 and the chair decides it; you cannot approve it yourself.
 - Submit bills with receipts and follow their review by the office.
 - Create projects, manage your own projects, add project staff, and give the final approval for membership of your own projects.
-- Call meetings, choose invitees from the Directory or a group, and track RSVPs live.
-- Publish announcements to your advisees, and create events for your own talks and defences.
-- Book the common hall; your booking confirms automatically.
+- Call meetings (with automatic room booking when a hall is selected), choose invitees from the Directory, and track RSVPs live.
+- Publish announcements strictly to your own advisees, and create draft or group-scoped events for your own talks and defences.
+- Book the common hall (subject to office confirmation like all bookings).
 - Reset the password of a project staff member in your own project.
 - Verify a record's hash, print a record for your advisees, and export reports for your advisees.
 
@@ -39,8 +39,8 @@ Your recommendation is not the decision. The chair decides every request; you de
 - You cannot see leave records outside your advisee group, and you cannot use the centre view.
 - You cannot certify a printed record or download raw `.eml` evidence. The office does both.
 - You cannot create chair, professor or office accounts, and you cannot block or hold an account.
-- You cannot broadcast to the whole centre, approve a public event, or change leave policy, email templates or settings.
-- You cannot approve a bill, including your own. The office reviews and settles every claim.
+- You cannot broadcast to the whole centre, pin announcements, publish a centre-wide (`all`) event, or change leave policy, email templates or settings.
+- You cannot approve or reject a bill, including your own or your advisees'. The office, chair or super administrator decides claims.
 - You cannot add project staff to a project where you are not PI or co-PI.
 - You cannot bypass your own advisor stage by asking the chair to decide first.
 
@@ -50,7 +50,7 @@ Your recommendation is not the decision. The chair decides every request; you de
 
 1. **Open Approvals** and open the card under "Awaiting your recommendation".
 2. Read the request: type, dates, days, reason, destination and contact while away.
-3. Check the **Balance impact** panel. Used plus pending plus this request must stay within 30 days; a request that already exceeds it will fail at the chair, so return it now with the arithmetic.
+3. Check the **Balance impact** panel. Under IIT Mandi Ordinance `4706-13` (1 Aug – 31 Jul AY), Personal Leave is capped at 30 days/AY with a 21-day continuous stretch cap per semester, requires 10 days' advance notice unless an emergency exception is justified, and cannot be clubbed across adjacent days with another leave type; Medical Leave (30 d separate pool), Maternity, Paternity, Duty and Research Visit do not consume the 30-day Personal Leave pool.
 4. Check the calendar for clashes: a defence, a lab commitment or a course you teach.
 5. Choose **Recommend** and write a short comment. It is visible to the applicant and the chair.
 6. Confirm. The request moves to the chair and you receive a copy of the outcome when it is decided.
@@ -59,7 +59,7 @@ Your recommendation is not the decision. The chair decides every request; you de
 ### 2. Return a request that needs a change
 
 1. Open the request from **Approvals**.
-2. Choose **Return** and write exactly what must change: dates, type, or a missing document for medical leave over two days.
+2. Choose **Return** and write exactly what must change: dates, type, clubbing/advance-notice issue, or a missing document for medical leave.
 3. Send. The applicant sees your note verbatim and can edit and resubmit.
 4. When it comes back, it is a new attempt. Recommend or return it on its merits; do not assume your earlier view still applies.
 5. If you reject, the reason is stored word for word and copied to the chair. Write it as a sentence the student can act on.

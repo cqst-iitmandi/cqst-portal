@@ -125,9 +125,11 @@ for (const student of CORRECT) {
       { onConflict: 'id' },
     )
 
+    const roleKey = /m\.?tech/i.test(student.program) ? 'mtech' : 'phd'
+
     await admin.from('user_roles').insert({
       user_id: data.user.id,
-      role_key: 'phd',
+      role_key: roleKey,
       granted_by: null,
     })
 
@@ -166,6 +168,15 @@ for (const [roll, name, program, joined] of ALL) {
       funding_source: 'HTRA',
     })
     .eq('id', found.id)
+
+  const roleKey = /m\.?tech/i.test(program) ? 'mtech' : 'phd'
+  if (roleKey === 'mtech') {
+    await admin
+      .from('user_roles')
+      .update({ role_key: 'mtech' })
+      .eq('user_id', found.id)
+      .eq('role_key', 'phd')
+  }
 
   console.log(error ? `UPDATE-FAIL ${roll}: ${error.message}` : `updated ${roll}`)
 }

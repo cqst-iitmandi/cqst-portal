@@ -1,0 +1,1051 @@
+#!/usr/bin/env node
+/**
+ * Comprehensive live Postgres RLS & SQL authorization verification suite.
+ *
+ * Exercises allow AND deny paths across all 7 roles (super_admin, chair, prof,
+ * office, phd, mtech, project_staff), anon, and all 5 profile states (active,
+ * on_hold, blocked, suspended, alumni).
+ *
+ * Runs inside a single top-level transaction (`BEGIN ... ROLLBACK`) with
+ * per-check SAVEPOINTs so zero database state is mutated.
+ */
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import pg from 'pg'
+
+const { Client } = pg
+
+const url =
+  process.env.DATABASE_URL ?? 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+
+const client = new Client({
+  connectionString: url,
+  ssl: /127\.0\.0\.1|localhost/.test(url) ? undefined : { rejectUnauthorized: false },
+})
+
+let passed = 0
+let failed = 0
+let savepointSeq = 0
+
+function nextSp() {
+  savepointSeq += 1
+  return `sp_${savepointSeq}`
+}
+
+async function test(name, fn) {
+  try {
+    await fn()
+    passed += 1
+    process.stdout.write(`  PASS  ${name}\n`)
+  } catch (err) {
+    failed += 1
+    console.error(`  FAIL  ${name}`)
+    console.error('       ', err instanceof Error ? err.message : err)
+  }
+}
+
+async function asUser(userId, fn) {
+  const sp = nextSp()
+  await client.query(`savepoint ${sp}`)
+  try {
+    await client.query(`select set_config('request.jwt.claims', $1, true)`, [
+      JSON.stringify({ sub: userId, role: 'authenticated' }),
+    ])
+    await client.query('set local role authenticated')
+    const result = await fn()
+    await client.query('reset role')
+    await client.query(`select set_config('request.jwt.claims', '', true)`)
+    await client.query(`release savepoint ${sp}`)
+    return result
+  } catch (err) {
+    await client.query(`rollback to savepoint ${sp}`)
+    await client.query(`release savepoint ${sp}`)
+    await client.query('reset role')
+    throw err
+  }
+}
+
+async function asAnon(fn) {
+  const sp = nextSp()
+  await client.query(`savepoint ${sp}`)
+  try {
+    await client.query(`select set_config('request.jwt.claims', '{}', true)`)
+    await client.query('set local role anon')
+    const result = await fn()
+    await client.query('reset role')
+    await client.query(`select set_config('request.jwt.claims', '', true)`)
+    await client.query(`release savepoint ${sp}`)
+    return result
+  } catch (err) {
+    await client.query(`rollback to savepoint ${sp}`)
+    await client.query(`release savepoint ${sp}`)
+    await client.query('reset role')
+    throw err
+  }
+}
+
+async function expectDeny(fn, expectedCodes = ['42501', '23P01', '22023', '42883']) {
+  let threw = false
+  try {
+    await fn()
+  } catch (err) {
+    threw = true
+    const code = err && typeof err === 'object' ? err.code : undefined
+    assert.ok(
+      expectedCodes.includes(code),
+      `Expected Postgres error in [${expectedCodes.join(', ')}], got ${code}: ${err.message}`,
+    )
+  }
+  assert.ok(threw, 'Expected query/RPC to be denied with a Postgres error, but it succeeded')
+}
+
+async function seedUser(email, fullName, status, roles) {
+  const id = randomUUID()
+  await client.query(
+    `insert into auth.users (id, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data, aud, role)
+     values ($1, $2, 'test-hash', now(), '{}'::jsonb, '{}'::jsonb, 'authenticated', 'authenticated')`,
+    [id, email],
+  )
+  await client.query(
+    `insert into public.profiles (id, email, full_name, status)
+     values ($1, $2, $3, $4)`,
+    [id, email, fullName, status],
+  )
+  for (const roleKey of roles) {
+    await client.query(
+      `insert into public.user_roles (user_id, role_key) values ($1, $2)`,
+      [id, roleKey],
+    )
+  }
+  return id
+}
+
+await client.connect()
+
+try {
+  await client.query('begin')
+
+  // Clear any pre-existing chair grants inside this rolled-back transaction so
+  // transfer_chair tests observe deterministic single-chair behaviour.
+  await client.query(`delete from public.user_roles where role_key = 'chair'`)
+
+  // Seed isolated test actors across all 7 roles + dual-role + delegates + all 5 states
+  const u = {
+    superAdmin: await seedUser('rls-sa@local.test', 'RLS Super Admin', 'active', ['super_admin']),
+    chair: await seedUser('rls-chair@local.test', 'RLS Chair', 'active', ['chair', 'prof']),
+    profAdvisor: await seedUser('rls-prof-adv@local.test', 'RLS Advisor Prof', 'active', ['prof']),
+    profDelegate: await seedUser('rls-prof-del@local.test', 'RLS Delegate Prof', 'active', ['prof']),
+    profOther: await seedUser('rls-prof-other@local.test', 'RLS Other Prof', 'active', ['prof']),
+    profDual: await seedUser('rls-prof-dual@local.test', 'RLS Dual Prof Office', 'active', [
+      'prof',
+      'office',
+    ]),
+    office: await seedUser('rls-office@local.test', 'RLS Office', 'active', ['office']),
+    phd: await seedUser('rls-phd@local.test', 'RLS PhD', 'active', ['phd']),
+    mtech: await seedUser('rls-mtech@local.test', 'RLS MTech', 'active', ['mtech']),
+    projStaff: await seedUser('rls-staff@local.test', 'RLS Project Staff', 'active', [
+      'project_staff',
+    ]),
+    onHold: await seedUser('rls-hold@local.test', 'RLS OnHold Scholar', 'on_hold', ['phd']),
+    blocked: await seedUser('rls-blocked@local.test', 'RLS Blocked Scholar', 'blocked', ['phd']),
+    suspended: await seedUser('rls-susp@local.test', 'RLS Suspended Scholar', 'suspended', [
+      'mtech',
+    ]),
+    alumni: await seedUser('rls-alumni@local.test', 'RLS Alumni Scholar', 'alumni', ['phd']),
+  }
+
+  // Primary advisor assignments: profAdvisor advises mtech, phd, onHold, blocked
+  for (const studentId of [u.mtech, u.phd, u.onHold, u.blocked]) {
+    await client.query(
+      `insert into public.advisor_assignments (student_id, advisor_id, is_primary, created_by)
+       values ($1, $2, true, $3)`,
+      [studentId, u.profAdvisor, u.office],
+    )
+  }
+
+  // Advisor delegation: profAdvisor delegates to profDelegate
+  await client.query(
+    `insert into public.leave_delegations (delegator_id, delegate_id, scope, created_by)
+     values ($1, $2, '{}'::jsonb, $1)`,
+    [u.profAdvisor, u.profDelegate],
+  )
+
+  // Chair delegation: chair delegates to profOther
+  await client.query(
+    `insert into public.leave_delegations (delegator_id, delegate_id, scope, created_by)
+     values ($1, $2, '{}'::jsonb, $1)`,
+    [u.chair, u.profOther],
+  )
+
+  // Malicious/invalid student-as-delegator row (must never grant advisor delegate power)
+  await client.query(
+    `insert into public.leave_delegations (delegator_id, delegate_id, scope, created_by)
+     values ($1, $2, '{}'::jsonb, $1)`,
+    [u.mtech, u.phd],
+  )
+
+  // Room & Project fixtures
+  const { rows: roomRows } = await client.query(
+    `insert into public.rooms (name, capacity, buffer_minutes)
+     values ('RLS Test Hall', 50, 15) returning id`,
+  )
+  const roomId = roomRows[0].id
+
+  const { rows: projRows } = await client.query(
+    `insert into public.projects (code, title, status, pi_id)
+     values ('CQST-RLS-01', 'RLS Quantum Project', 'active', $1) returning id`,
+    [u.profAdvisor],
+  )
+  const projectId = projRows[0].id
+  await client.query(
+    `insert into public.project_members (project_id, user_id, member_role, status, approved_by, approved_at)
+     values ($1, $2, 'co_pi', 'active', $3, now())`,
+    [projectId, u.profOther, u.profAdvisor],
+  )
+
+  process.stdout.write('\nRunning RLS & Authorization Suite...\n\n')
+
+  // ── 1. Profiles & public.directory ──────────────────────────────────────────
+  await test('directory view exposes active users only and hides on_hold/blocked/suspended/alumni', async () => {
+    const { rows } = await asUser(u.mtech, () =>
+      client.query(`select id from public.directory where email like 'rls-%@local.test'`),
+    )
+    const ids = new Set(rows.map((r) => r.id))
+    assert.ok(ids.has(u.mtech))
+    assert.ok(ids.has(u.profAdvisor))
+    assert.ok(!ids.has(u.onHold))
+    assert.ok(!ids.has(u.blocked))
+    assert.ok(!ids.has(u.suspended))
+    assert.ok(!ids.has(u.alumni))
+
+    // Blocked, suspended, and anon see 0 rows in directory
+    for (const badId of [u.blocked, u.suspended]) {
+      const { rows: badRows } = await asUser(badId, () =>
+        client.query(`select id from public.directory`),
+      )
+      assert.equal(badRows.length, 0)
+    }
+    await expectDeny(() =>
+      asAnon(() => client.query(`select id from public.directory`)),
+    )
+  })
+
+  await test('profiles: chair cannot update super_admin; self-update guards protected columns', async () => {
+    const resChairOnSa = await asUser(u.chair, () =>
+      client.query(
+        `update public.profiles set display_name = 'Tampered' where id = $1 returning id`,
+        [u.superAdmin],
+      ),
+    )
+    assert.equal(resChairOnSa.rowCount, 0)
+
+    const resSaOnChair = await asUser(u.superAdmin, () =>
+      client.query(
+        `update public.profiles set display_name = 'Updated Chair' where id = $1 returning id`,
+        [u.chair],
+      ),
+    )
+    assert.equal(resSaOnChair.rowCount, 1)
+
+    const resSelfOk = await asUser(u.mtech, () =>
+      client.query(
+        `update public.profiles set display_name = 'MTech Self' where id = $1 returning id`,
+        [u.mtech],
+      ),
+    )
+    assert.equal(resSelfOk.rowCount, 1)
+
+    // Protected columns blocked on self-update
+    for (const stmt of [
+      `update public.profiles set status = 'on_hold' where id = $1`,
+      `update public.profiles set joined_on = '2026-01-01' where id = $1`,
+      `update public.profiles set funding_source = 'institute' where id = $1`,
+    ]) {
+      await expectDeny(() => asUser(u.mtech, () => client.query(stmt, [u.mtech])))
+    }
+
+    // on_hold/alumni cannot update own profile
+    for (const roId of [u.onHold, u.alumni, u.blocked, u.suspended]) {
+      const r = await asUser(roId, () =>
+        client.query(`update public.profiles set display_name = 'No' where id = $1 returning id`, [
+          roId,
+        ]),
+      )
+      assert.equal(r.rowCount, 0)
+    }
+  })
+
+  // ── 2. user_roles ───────────────────────────────────────────────────────────
+  await test('user_roles: no self-grant/revoke; chair cannot touch super_admin or chair; office denied', async () => {
+    await expectDeny(() =>
+      asUser(u.superAdmin, () =>
+        client.query(`insert into public.user_roles (user_id, role_key) values ($1, 'prof')`, [
+          u.superAdmin,
+        ]),
+      ),
+    )
+    await expectDeny(() =>
+      asUser(u.chair, () =>
+        client.query(`insert into public.user_roles (user_id, role_key) values ($1, 'chair')`, [
+          u.mtech,
+        ]),
+      ),
+    )
+    await expectDeny(() =>
+      asUser(u.chair, () =>
+        client.query(`insert into public.user_roles (user_id, role_key) values ($1, 'office')`, [
+          u.superAdmin,
+        ]),
+      ),
+    )
+    await expectDeny(() =>
+      asUser(u.office, () =>
+        client.query(`insert into public.user_roles (user_id, role_key) values ($1, 'mtech')`, [
+          u.projStaff,
+        ]),
+      ),
+    )
+
+    // Chair CAN grant mtech/prof to non-super_admin
+    const okGrant = await asUser(u.chair, () =>
+      client.query(
+        `insert into public.user_roles (user_id, role_key, granted_by) values ($1, 'phd', $2) returning id`,
+        [u.mtech, u.chair],
+      ),
+    )
+    assert.equal(okGrant.rowCount, 1)
+  })
+
+  // ── 3. advisor_assignments ──────────────────────────────────────────────────
+  await test('advisor_assignments: office/chair/super_admin allowed; prof/phd/mtech denied', async () => {
+    for (const actorId of [u.profAdvisor, u.phd, u.mtech, u.projStaff]) {
+      await expectDeny(() =>
+        asUser(actorId, () =>
+          client.query(
+            `insert into public.advisor_assignments (student_id, advisor_id, is_primary) values ($1, $2, false)`,
+            [u.projStaff, u.profOther],
+          ),
+        ),
+      )
+    }
+
+    const ok = await asUser(u.office, () =>
+      client.query(
+        `insert into public.advisor_assignments (student_id, advisor_id, is_primary, created_by)
+         values ($1, $2, true, $3) returning id`,
+        [u.projStaff, u.profOther, u.office],
+      ),
+    )
+    assert.equal(ok.rowCount, 1)
+  })
+
+  // ── 4. invitations ──────────────────────────────────────────────────────────
+  await test('invitations: role-scoped insert allow & deny matrix', async () => {
+    // office: allowed non-super_admin, denied super_admin
+    const offOk = await asUser(u.office, () =>
+      client.query(
+        `insert into public.invitations (email, role_key, token_hash, invited_by, expires_at)
+         values ('inv1@iitmandi.ac.in', 'mtech', 'hash-off-1', $1, now() + interval '7 days') returning id`,
+        [u.office],
+      ),
+    )
+    assert.equal(offOk.rowCount, 1)
+    await expectDeny(() =>
+      asUser(u.office, () =>
+        client.query(
+          `insert into public.invitations (email, role_key, token_hash, invited_by, expires_at)
+           values ('inv2@iitmandi.ac.in', 'super_admin', 'hash-off-2', $1, now() + interval '7 days')`,
+          [u.office],
+        ),
+      ),
+    )
+
+    // chair: denied chair & super_admin, allowed prof
+    await expectDeny(() =>
+      asUser(u.chair, () =>
+        client.query(
+          `insert into public.invitations (email, role_key, token_hash, invited_by, expires_at)
+           values ('inv3@iitmandi.ac.in', 'chair', 'hash-ch-1', $1, now() + interval '7 days')`,
+          [u.chair],
+        ),
+      ),
+    )
+    const chOk = await asUser(u.chair, () =>
+      client.query(
+        `insert into public.invitations (email, role_key, token_hash, invited_by, expires_at)
+         values ('inv4@iitmandi.ac.in', 'prof', 'hash-ch-2', $1, now() + interval '7 days') returning id`,
+        [u.chair],
+      ),
+    )
+    assert.equal(chOk.rowCount, 1)
+
+    // prof: project_staff only
+    const prOk = await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.invitations (email, role_key, token_hash, invited_by, expires_at)
+         values ('inv5@iitmandi.ac.in', 'project_staff', 'hash-pr-1', $1, now() + interval '7 days') returning id`,
+        [u.profAdvisor],
+      ),
+    )
+    assert.equal(prOk.rowCount, 1)
+    await expectDeny(() =>
+      asUser(u.profAdvisor, () =>
+        client.query(
+          `insert into public.invitations (email, role_key, token_hash, invited_by, expires_at)
+           values ('inv6@iitmandi.ac.in', 'mtech', 'hash-pr-2', $1, now() + interval '7 days')`,
+          [u.profAdvisor],
+        ),
+      ),
+    )
+
+    // super_admin: super_admin allowed
+    const saOk = await asUser(u.superAdmin, () =>
+      client.query(
+        `insert into public.invitations (email, role_key, token_hash, invited_by, expires_at)
+         values ('inv7@iitmandi.ac.in', 'super_admin', 'hash-sa-1', $1, now() + interval '7 days') returning id`,
+        [u.superAdmin],
+      ),
+    )
+    assert.equal(saOk.rowCount, 1)
+  })
+
+  // ── 5. leave_requests, leave_approvals, leave_attachments, leave_delegations ─
+  await test('leave_delegations: students & office denied; prof & chair allowed', async () => {
+    for (const actorId of [u.phd, u.mtech, u.projStaff, u.office, u.onHold, u.blocked]) {
+      await expectDeny(() =>
+        asUser(actorId, () =>
+          client.query(
+            `insert into public.leave_delegations (delegator_id, delegate_id, created_by)
+             values ($1, $2, $1)`,
+            [actorId, u.profOther],
+          ),
+        ),
+      )
+    }
+
+    const profDel = await asUser(u.profOther, () =>
+      client.query(
+        `insert into public.leave_delegations (delegator_id, delegate_id, created_by)
+         values ($1, $2, $1) returning id`,
+        [u.profOther, u.profAdvisor],
+      ),
+    )
+    assert.equal(profDel.rowCount, 1)
+  })
+
+  await test('leave_requests: draft/submit, on_hold/alumni read-only, blocked/suspended denied all, chair cannot self-apply', async () => {
+    // Seed an existing leave for onHold, blocked, suspended, alumni
+    const { rows: holdLeave } = await client.query(
+      `insert into public.leave_requests (applicant_id, leave_type, starts_on, ends_on, reason, status, current_stage, raised_by, on_behalf_of)
+       values ($1, 'personal', '2027-03-01', '2027-03-03', 'Existing hold record', 'approved', 0, $1, $1) returning id`,
+      [u.onHold],
+    )
+    const { rows: blkLeave } = await client.query(
+      `insert into public.leave_requests (applicant_id, leave_type, starts_on, ends_on, reason, status, current_stage, raised_by, on_behalf_of)
+       values ($1, 'personal', '2027-03-05', '2027-03-06', 'Existing blocked record', 'approved', 0, $1, $1) returning id`,
+      [u.blocked],
+    )
+    const { rows: suspLeave } = await client.query(
+      `insert into public.leave_requests (applicant_id, leave_type, starts_on, ends_on, reason, status, current_stage, raised_by, on_behalf_of)
+       values ($1, 'personal', '2027-03-08', '2027-03-09', 'Existing suspended record', 'approved', 0, $1, $1) returning id`,
+      [u.suspended],
+    )
+    const { rows: alumLeave } = await client.query(
+      `insert into public.leave_requests (applicant_id, leave_type, starts_on, ends_on, reason, status, current_stage, raised_by, on_behalf_of)
+       values ($1, 'personal', '2027-03-11', '2027-03-12', 'Existing alumni record', 'approved', 0, $1, $1) returning id`,
+      [u.alumni],
+    )
+
+    // on_hold & alumni can read own, denied writes
+    const holdRead = await asUser(u.onHold, () =>
+      client.query(`select id from public.leave_requests where id = $1`, [holdLeave[0].id]),
+    )
+    assert.equal(holdRead.rowCount, 1)
+    const alumRead = await asUser(u.alumni, () =>
+      client.query(`select id from public.leave_requests where id = $1`, [alumLeave[0].id]),
+    )
+    assert.equal(alumRead.rowCount, 1)
+
+    for (const roId of [u.onHold, u.alumni]) {
+      await expectDeny(() =>
+        asUser(roId, () =>
+          client.query(
+            `insert into public.leave_requests (applicant_id, leave_type, starts_on, ends_on, reason, status, raised_by, on_behalf_of)
+             values ($1, 'personal', '2027-04-01', '2027-04-02', 'Should fail write', 'draft', $1, $1)`,
+            [roId],
+          ),
+        ),
+      )
+    }
+
+    // blocked & suspended denied BOTH read and write
+    assert.equal(
+      (
+        await asUser(u.blocked, () =>
+          client.query(`select id from public.leave_requests where id = $1`, [blkLeave[0].id]),
+        )
+      ).rowCount,
+      0,
+    )
+    assert.equal(
+      (
+        await asUser(u.suspended, () =>
+          client.query(`select id from public.leave_requests where id = $1`, [suspLeave[0].id]),
+        )
+      ).rowCount,
+      0,
+    )
+    await expectDeny(() =>
+      asUser(u.blocked, () =>
+        client.query(
+          `insert into public.leave_requests (applicant_id, leave_type, starts_on, ends_on, reason, status, raised_by, on_behalf_of)
+           values ($1, 'personal', '2027-04-05', '2027-04-06', 'Blocked write', 'draft', $1, $1)`,
+          [u.blocked],
+        ),
+      ),
+    )
+
+    // Chair cannot self-submit leave; mtech CAN
+    await expectDeny(() =>
+      asUser(u.chair, () =>
+        client.query(
+          `insert into public.leave_requests (applicant_id, leave_type, starts_on, ends_on, reason, status, raised_by, on_behalf_of)
+           values ($1, 'casual', '2027-04-10', '2027-04-11', 'Chair self leave', 'draft', $1, $1)`,
+          [u.chair],
+        ),
+      ),
+    )
+
+    const mtechDraft = await asUser(u.mtech, () =>
+      client.query(
+        `insert into public.leave_requests (applicant_id, leave_type, starts_on, ends_on, reason, status, raised_by, on_behalf_of)
+         values ($1, 'personal', '2027-04-12', '2027-04-14', 'Personal visit home', 'draft', $1, $1) returning id`,
+        [u.mtech],
+      ),
+    )
+    assert.equal(mtechDraft.rowCount, 1)
+  })
+
+  await test('leave workflow guards: advisor delegate allowed, student-delegator denied, no self-approval, stage-1 cannot jump to approved, applicant cannot mutate advisor_review dates', async () => {
+    // MTech raises and moves to advisor_review
+    const { rows: reqRows } = await asUser(u.mtech, () =>
+      client.query(
+        `insert into public.leave_requests (applicant_id, leave_type, starts_on, ends_on, reason, status, raised_by, on_behalf_of)
+         values ($1, 'personal', '2027-05-01', '2027-05-03', 'Family ceremony', 'draft', $1, $1) returning id`,
+        [u.mtech],
+      ),
+    )
+    const reqId = reqRows[0].id
+
+    // Attachment allowed while draft
+    const attOk = await asUser(u.mtech, () =>
+      client.query(
+        `insert into public.leave_attachments (request_id, storage_path, file_name, mime_type, size_bytes, sha256, uploaded_by)
+         values ($1, $2, 'proof.pdf', 'application/pdf', 1200, 'sha-draft-1', $3) returning id`,
+        [reqId, `${u.mtech}/${reqId}/proof.pdf`, u.mtech],
+      ),
+    )
+    assert.equal(attOk.rowCount, 1)
+
+    await asUser(u.mtech, () =>
+      client.query(
+        `update public.leave_requests set status = 'advisor_review', current_stage = 1 where id = $1`,
+        [reqId],
+      ),
+    )
+
+    // Attachment insert denied once in advisor_review
+    await expectDeny(() =>
+      asUser(u.mtech, () =>
+        client.query(
+          `insert into public.leave_attachments (request_id, storage_path, file_name, mime_type, size_bytes, sha256, uploaded_by)
+           values ($1, $2, 'late.pdf', 'application/pdf', 1200, 'sha-late-1', $3)`,
+          [reqId, `${u.mtech}/${reqId}/late.pdf`, u.mtech],
+        ),
+      ),
+    )
+
+    // Applicant cannot mutate dates while in advisor_review
+    await expectDeny(() =>
+      asUser(u.mtech, () =>
+        client.query(
+          `update public.leave_requests set status = 'withdrawn', current_stage = 0, ends_on = '2027-05-10' where id = $1`,
+          [reqId],
+        ),
+      ),
+    )
+
+    // Student-as-delegator (mtech -> phd) does NOT grant phd view or approve power
+    const phdSee = await asUser(u.phd, () =>
+      client.query(`select id from public.leave_requests where id = $1`, [reqId]),
+    )
+    assert.equal(phdSee.rowCount, 0)
+    await expectDeny(() =>
+      asUser(u.phd, () =>
+        client.query(
+          `insert into public.leave_approvals (request_id, stage, attempt, approver_id, decision, signature_hash)
+           values ($1, 1, 1, $2, 'approve', '')`,
+          [reqId, u.phd],
+        ),
+      ),
+    )
+
+    // Real advisor delegate (profDelegate) CAN view and cannot jump to 'approved'
+    const delSee = await asUser(u.profDelegate, () =>
+      client.query(`select id from public.leave_requests where id = $1`, [reqId]),
+    )
+    assert.equal(delSee.rowCount, 1)
+
+    await expectDeny(() =>
+      asUser(u.profDelegate, () =>
+        client.query(
+          `update public.leave_requests set status = 'approved', current_stage = 2 where id = $1`,
+          [reqId],
+        ),
+      ),
+    )
+
+    // Stage-1 approval by profDelegate -> chair_review
+    const app1 = await asUser(u.profDelegate, () =>
+      client.query(
+        `insert into public.leave_approvals (request_id, stage, attempt, approver_id, decision, comments, signature_hash)
+         values ($1, 1, 1, $2, 'approve', 'Recommended by delegate', '') returning id`,
+        [reqId, u.profDelegate],
+      ),
+    )
+    assert.equal(app1.rowCount, 1)
+    await asUser(u.profDelegate, () =>
+      client.query(
+        `update public.leave_requests set status = 'chair_review', current_stage = 2 where id = $1`,
+        [reqId],
+      ),
+    )
+
+    // Chair approves stage 2
+    const app2 = await asUser(u.chair, () =>
+      client.query(
+        `insert into public.leave_approvals (request_id, stage, attempt, approver_id, decision, comments, signature_hash)
+         values ($1, 2, 1, $2, 'approve', 'Sanctioned', '') returning id`,
+        [reqId, u.chair],
+      ),
+    )
+    assert.equal(app2.rowCount, 1)
+    await asUser(u.chair, () =>
+      client.query(`update public.leave_requests set status = 'approved' where id = $1`, [reqId]),
+    )
+
+    // verify_approval_chain succeeds for mtech and advisor, fails for blocked
+    const chainMtech = await asUser(u.mtech, () =>
+      client.query(`select * from public.verify_approval_chain($1)`, [reqId]),
+    )
+    assert.equal(chainMtech.rows[0].ok, true)
+    await expectDeny(() =>
+      asUser(u.blocked, () => client.query(`select * from public.verify_approval_chain($1)`, [reqId])),
+    )
+
+    // Dual-role prof+office self-approval denied
+    const { rows: dualReq } = await asUser(u.profDual, () =>
+      client.query(
+        `insert into public.leave_requests (applicant_id, leave_type, starts_on, ends_on, reason, status, raised_by, on_behalf_of)
+         values ($1, 'casual', '2027-05-15', '2027-05-16', 'Faculty conference travel', 'draft', $1, $1) returning id`,
+        [u.profDual],
+      ),
+    )
+    await asUser(u.profDual, () =>
+      client.query(
+        `update public.leave_requests set status = 'advisor_review', current_stage = 1 where id = $1`,
+        [dualReq[0].id],
+      ),
+    )
+    await expectDeny(() =>
+      asUser(u.profDual, () =>
+        client.query(
+          `insert into public.leave_approvals (request_id, stage, attempt, approver_id, decision, signature_hash)
+           values ($1, 1, 1, $2, 'approve', '')`,
+          [dualReq[0].id, u.profDual],
+        ),
+      ),
+    )
+
+    // Other office staff CAN stage-1 verify profDual's leave & leave_applicant_is_faculty works for office
+    const isFac = await asUser(u.office, () =>
+      client.query(`select public.leave_applicant_is_faculty($1) as fac`, [u.profDual]),
+    )
+    assert.equal(isFac.rows[0].fac, true)
+    const isMtechFac = await asUser(u.office, () =>
+      client.query(`select public.leave_applicant_is_faculty($1) as fac`, [u.mtech]),
+    )
+    assert.equal(isMtechFac.rows[0].fac, false)
+
+    const offApp = await asUser(u.office, () =>
+      client.query(
+        `insert into public.leave_approvals (request_id, stage, attempt, approver_id, decision, signature_hash)
+         values ($1, 1, 1, $2, 'approve', '') returning id`,
+        [dualReq[0].id, u.office],
+      ),
+    )
+    assert.equal(offApp.rowCount, 1)
+  })
+
+  // ── 6. claims & claim_items ─────────────────────────────────────────────────
+  await test('claims: advisor prof cannot approve; office/chair/super_admin can decide; total_amount protected; on_hold denied', async () => {
+    const { rows: claimRows } = await asUser(u.mtech, () =>
+      client.query(
+        `insert into public.claims (claimant_id, title, incurred_on, status, raised_by, on_behalf_of)
+         values ($1, 'Lab consumables bill', '2026-12-01', 'draft', $1, $1) returning id`,
+        [u.mtech],
+      ),
+    )
+    const claimId = claimRows[0].id
+
+    await asUser(u.mtech, () =>
+      client.query(
+        `insert into public.claim_items (claim_id, description, amount) values ($1, 'Cryo vials', 1500)`,
+        [claimId],
+      ),
+    )
+    await asUser(u.mtech, () =>
+      client.query(`update public.claims set status = 'submitted' where id = $1`, [claimId]),
+    )
+
+    // Claimant cannot alter total_amount
+    await expectDeny(() =>
+      asUser(u.mtech, () =>
+        client.query(`update public.claims set total_amount = 99999 where id = $1`, [claimId]),
+      ),
+    )
+
+    // Advisor prof can read but CANNOT decide/update
+    const advRead = await asUser(u.profAdvisor, () =>
+      client.query(`select id from public.claims where id = $1`, [claimId]),
+    )
+    assert.equal(advRead.rowCount, 1)
+    const advUpd = await asUser(u.profAdvisor, () =>
+      client.query(`update public.claims set status = 'approved' where id = $1 returning id`, [
+        claimId,
+      ]),
+    )
+    assert.equal(advUpd.rowCount, 0)
+
+    // Office & super_admin cannot submit self-claims, on_hold cannot insert
+    for (const deniedClaimant of [u.office, u.superAdmin, u.chair, u.onHold]) {
+      await expectDeny(() =>
+        asUser(deniedClaimant, () =>
+          client.query(
+            `insert into public.claims (claimant_id, title, incurred_on, status, raised_by, on_behalf_of)
+             values ($1, 'Self bill denied', '2026-12-02', 'draft', $1, $1)`,
+            [deniedClaimant],
+          ),
+        ),
+      )
+    }
+
+    // Office CAN decide mtech's claim
+    const offDecide = await asUser(u.office, () =>
+      client.query(
+        `update public.claims set status = 'approved', decided_by = $2, decided_at = now() where id = $1 returning id`,
+        [claimId, u.office],
+      ),
+    )
+    assert.equal(offDecide.rowCount, 1)
+  })
+
+  // ── 7. hall_bookings, room_blocks, meetings, meeting_invitees ───────────────
+  await test('hall_bookings & room_blocks: chair cannot decide bookings; office can; room_blocks stops overlapping booking', async () => {
+    const { rows: hbRows } = await asUser(u.mtech, () =>
+      client.query(
+        `insert into public.hall_bookings (room_id, requested_by, title, starts_at, ends_at, status)
+         values ($1, $2, 'Group seminar', '2027-06-10 10:00+05:30', '2027-06-10 12:00+05:30', 'requested') returning id`,
+        [roomId, u.mtech],
+      ),
+    )
+    const bookingId = hbRows[0].id
+
+    // Chair (even with prof) cannot confirm or reject hall_bookings
+    const chairDecide = await asUser(u.chair, () =>
+      client.query(
+        `update public.hall_bookings set status = 'confirmed', decided_by = $2 where id = $1 returning id`,
+        [bookingId, u.chair],
+      ),
+    )
+    assert.equal(chairDecide.rowCount, 0)
+
+    // Office CAN confirm
+    const offDecide = await asUser(u.office, () =>
+      client.query(
+        `update public.hall_bookings set status = 'confirmed', decided_by = $2 where id = $1 returning id`,
+        [bookingId, u.office],
+      ),
+    )
+    assert.equal(offDecide.rowCount, 1)
+
+    // room_blocks blocks overlapping booking
+    await asUser(u.office, () =>
+      client.query(
+        `insert into public.room_blocks (room_id, starts_at, ends_at, reason, created_by)
+         values ($1, '2027-06-11 09:00+05:30', '2027-06-11 13:00+05:30', 'Maintenance', $2)`,
+        [roomId, u.office],
+      ),
+    )
+    await expectDeny(
+      () =>
+        asUser(u.phd, () =>
+          client.query(
+            `insert into public.hall_bookings (room_id, requested_by, title, starts_at, ends_at, status)
+             values ($1, $2, 'Blocked slot attempt', '2027-06-11 10:00+05:30', '2027-06-11 11:00+05:30', 'requested')`,
+            [roomId, u.phd],
+          ),
+        ),
+      ['23P01'],
+    )
+  })
+
+  await test('meetings & meeting_invitees: read scoped to caller/invitee/staff; RSVP requires scheduled + active', async () => {
+    const { rows: mtgRows } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.meetings (title, starts_at, ends_at, status, called_by)
+         values ('MTech Progress Review', '2027-06-15 15:00+05:30', '2027-06-15 16:00+05:30', 'scheduled', $1) returning id`,
+        [u.profAdvisor],
+      ),
+    )
+    const mtgId = mtgRows[0].id
+
+    await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.meeting_invitees (meeting_id, user_id) values ($1, $2), ($1, $3)`,
+        [mtgId, u.mtech, u.onHold],
+      ),
+    )
+
+    // mtech (invitee) and office see meeting; unrelated phd sees 0 rows
+    assert.equal(
+      (await asUser(u.mtech, () => client.query(`select id from public.meetings where id = $1`, [mtgId]))).rowCount,
+      1,
+    )
+    assert.equal(
+      (await asUser(u.office, () => client.query(`select id from public.meetings where id = $1`, [mtgId]))).rowCount,
+      1,
+    )
+    assert.equal(
+      (await asUser(u.phd, () => client.query(`select id from public.meetings where id = $1`, [mtgId]))).rowCount,
+      0,
+    )
+
+    // active mtech can RSVP; on_hold invitee cannot
+    const rsvpOk = await asUser(u.mtech, () =>
+      client.query(
+        `update public.meeting_invitees set response = 'accepted' where meeting_id = $1 and user_id = $2 returning id`,
+        [mtgId, u.mtech],
+      ),
+    )
+    assert.equal(rsvpOk.rowCount, 1)
+
+    const rsvpHold = await asUser(u.onHold, () =>
+      client.query(
+        `update public.meeting_invitees set response = 'accepted' where meeting_id = $1 and user_id = $2 returning id`,
+        [mtgId, u.onHold],
+      ),
+    )
+    assert.equal(rsvpHold.rowCount, 0)
+  })
+
+  // ── 8. announcements & announcement_targets ─────────────────────────────────
+  await test('announcements: prof denied all/pinned; role-targeted notice hidden from non-target roles', async () => {
+    await expectDeny(() =>
+      asUser(u.profAdvisor, () =>
+        client.query(
+          `insert into public.announcements (title, body_md, audience, pinned, status, created_by)
+           values ('Prof broadcast', 'Should fail', 'all', false, 'published', $1)`,
+          [u.profAdvisor],
+        ),
+      ),
+    )
+    await expectDeny(() =>
+      asUser(u.profAdvisor, () =>
+        client.query(
+          `insert into public.announcements (title, body_md, audience, pinned, status, created_by)
+           values ('Prof pinned', 'Should fail', 'role', true, 'published', $1)`,
+          [u.profAdvisor],
+        ),
+      ),
+    )
+
+    // prof creates role-targeted notice for mtech only
+    const { rows: annRows } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.announcements (title, body_md, audience, pinned, status, published_at, created_by)
+         values ('MTech Thesis Deadline', 'Submit draft by Friday.', 'role', false, 'published', now(), $1) returning id`,
+        [u.profAdvisor],
+      ),
+    )
+    const annId = annRows[0].id
+    await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.announcement_targets (announcement_id, target_type, target_value)
+         values ($1, 'role', 'mtech')`,
+        [annId],
+      ),
+    )
+
+    // Visible to mtech, hidden from phd and project_staff
+    assert.equal(
+      (await asUser(u.mtech, () => client.query(`select id from public.announcements where id = $1`, [annId]))).rowCount,
+      1,
+    )
+    assert.equal(
+      (await asUser(u.phd, () => client.query(`select id from public.announcements where id = $1`, [annId]))).rowCount,
+      0,
+    )
+    assert.equal(
+      (await asUser(u.projStaff, () => client.query(`select id from public.announcements where id = $1`, [annId]))).rowCount,
+      0,
+    )
+  })
+
+  // ── 9. projects & project_members ───────────────────────────────────────────
+  await test('projects & project_members: co_pi allowed to approve; office denied approving project_members', async () => {
+    // co_pi (profOther) adds pending member & approves
+    const { rows: pmRows } = await asUser(u.office, () =>
+      client.query(
+        `insert into public.project_members (project_id, user_id, member_role, status)
+         values ($1, $2, 'jrf', 'pending') returning id`,
+        [projectId, u.projStaff],
+      ),
+    )
+    assert.equal(pmRows.length, 1)
+
+    // office CANNOT insert status='active' directly or update to 'active'
+    await expectDeny(() =>
+      asUser(u.office, () =>
+        client.query(
+          `insert into public.project_members (project_id, user_id, member_role, status)
+           values ($1, $2, 'staff', 'active')`,
+          [projectId, u.mtech],
+        ),
+      ),
+    )
+    const offApprove = await asUser(u.office, () =>
+      client.query(
+        `update public.project_members set status = 'active' where id = $1 returning id`,
+        [pmRows[0].id],
+      ),
+    )
+    assert.equal(offApprove.rowCount, 0)
+
+    // co_pi CAN approve
+    const coPiApprove = await asUser(u.profOther, () =>
+      client.query(
+        `update public.project_members set status = 'active', approved_by = $2, approved_at = now() where id = $1 returning id`,
+        [pmRows[0].id, u.profOther],
+      ),
+    )
+    assert.equal(coPiApprove.rowCount, 1)
+  })
+
+  // ── 10. storage.objects ─────────────────────────────────────────────────────
+  await test('storage.objects: documents_read delegate & malformed-key safe; records_read advisor allowed; blocked denied', async () => {
+    const docName = `${u.mtech}/req1/med-cert.pdf`
+    const badName = `not-a-uuid/bad.pdf`
+    const recName = `${u.mtech}/CQST-LV-2026-0001/decision.pdf`
+
+    await asUser(u.mtech, () =>
+      client.query(`insert into storage.objects (bucket_id, name) values ('documents', $1)`, [
+        docName,
+      ]),
+    )
+    await client.query(`insert into storage.objects (bucket_id, name) values ('documents', $1)`, [
+      badName,
+    ])
+    await client.query(`insert into storage.objects (bucket_id, name) values ('records', $1)`, [
+      recName,
+    ])
+
+    // Advisor delegate can read mtech's document; malformed key doesn't throw 22P02
+    const delRead = await asUser(u.profDelegate, () =>
+      client.query(
+        `select name from storage.objects where bucket_id = 'documents' and name in ($1, $2)`,
+        [docName, badName],
+      ),
+    )
+    assert.deepEqual(
+      delRead.rows.map((r) => r.name),
+      [docName],
+    )
+
+    // Advisor can read mtech's record; unrelated phd cannot; blocked cannot
+    assert.equal(
+      (
+        await asUser(u.profAdvisor, () =>
+          client.query(`select name from storage.objects where bucket_id = 'records' and name = $1`, [
+            recName,
+          ]),
+        )
+      ).rowCount,
+      1,
+    )
+    assert.equal(
+      (
+        await asUser(u.phd, () =>
+          client.query(`select name from storage.objects where bucket_id = 'records' and name = $1`, [
+            recName,
+          ]),
+        )
+      ).rowCount,
+      0,
+    )
+    assert.equal(
+      (
+        await asUser(u.blocked, () =>
+          client.query(`select name from storage.objects where bucket_id = 'documents' and name = $1`, [
+            docName,
+          ]),
+        )
+      ).rowCount,
+      0,
+    )
+  })
+
+  // ── 11. RPCs: leave_balance_for & transfer_chair ────────────────────────────
+  await test('RPCs: blocked fails leave_balance_for (42501); transfer_chair is atomic with prof retention + audit_log', async () => {
+    await expectDeny(() =>
+      asUser(u.blocked, () => client.query(`select public.leave_balance_for($1)`, [u.blocked])),
+    )
+    await expectDeny(() =>
+      asUser(u.chair, () =>
+        client.query(`select public.transfer_chair($1, 'Self transfer attempt')`, [u.profAdvisor]),
+      ),
+    )
+
+    await asUser(u.office, () =>
+      client.query(`select public.transfer_chair($1, 'Scheduled CQST chair rotation')`, [
+        u.profAdvisor,
+      ]),
+    )
+
+    // Outgoing chair lost 'chair' and retained 'prof'; incoming gained 'chair'
+    const { rows: oldRoles } = await client.query(
+      `select role_key from public.user_roles where user_id = $1`,
+      [u.chair],
+    )
+    assert.ok(!oldRoles.some((r) => r.role_key === 'chair'))
+    assert.ok(oldRoles.some((r) => r.role_key === 'prof'))
+
+    const { rows: newRoles } = await client.query(
+      `select role_key from public.user_roles where user_id = $1`,
+      [u.profAdvisor],
+    )
+    assert.ok(newRoles.some((r) => r.role_key === 'chair'))
+
+    const { rows: auditRows } = await client.query(
+      `select action, entity_id from public.audit_log where action = 'chair.transfer' and entity_id = $1`,
+      [u.profAdvisor],
+    )
+    assert.equal(auditRows.length, 1)
+  })
+} finally {
+  await client.query('rollback').catch(() => {})
+  await client.end()
+}
+
+process.stdout.write(`\nRLS suite summary: ${passed} passed, ${failed} failed\n\n`)
+if (failed > 0) process.exit(1)

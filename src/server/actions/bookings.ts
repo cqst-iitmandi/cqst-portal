@@ -18,7 +18,7 @@ import type { BookingWindow } from '@/server/services/booking-policy'
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const DECIDERS = ['office', 'chair', 'super_admin'] as const
+const DECIDERS = ['office', 'super_admin'] as const
 const MAX_DURATION_MS = 12 * 60 * 60 * 1000
 const START_GRACE_MS = 5 * 60 * 1000
 const EXISTING_WINDOW_MS = 3 * 60 * 60 * 1000
@@ -62,6 +62,9 @@ export async function createBooking(formData: FormData): Promise<CreateBookingRe
   const session = await getSession()
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only active members can request hall bookings.' }
   }
 
   const parsed = createSchema.safeParse({
@@ -206,13 +209,16 @@ export async function decideBooking(
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
   }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Your account is not active.' }
+  }
   if (invalidId(id)) {
     return { ok: false, message: 'That booking could not be found.' }
   }
   if (!isStaff(session.roles)) {
     return {
       ok: false,
-      message: 'Only the office, the chair or an administrator can decide bookings.',
+      message: 'Only the office or an administrator can decide bookings.',
     }
   }
   if (decision !== 'confirmed' && decision !== 'rejected') {
@@ -266,6 +272,9 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
   }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Your account is not active.' }
+  }
   if (invalidId(id)) {
     return { ok: false, message: 'That booking could not be found.' }
   }
@@ -281,21 +290,31 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
   if (!booking) {
     return { ok: false, message: 'That booking could not be found.' }
   }
-  if (booking.requested_by !== session.id) {
+
+  const staff = isStaff(session.roles)
+  if (!staff && booking.requested_by !== session.id) {
     return {
       ok: false,
-      message: 'Only the person who requested this booking can cancel it.',
+      message: 'Only the person who requested this booking or the office can cancel it.',
     }
   }
-  if (booking.status !== 'requested') {
+  if (staff) {
+    if (booking.status !== 'requested' && booking.status !== 'confirmed') {
+      return { ok: false, message: 'Only a requested or confirmed booking can be cancelled.' }
+    }
+  } else if (booking.status !== 'requested') {
     return { ok: false, message: 'Only a pending request can be cancelled.' }
   }
+
+  const allowedStatuses: Array<'requested' | 'confirmed'> = staff
+    ? ['requested', 'confirmed']
+    : ['requested']
 
   const { data, error } = await supabase
     .from('hall_bookings')
     .update({ status: 'cancelled' })
     .eq('id', id)
-    .eq('status', 'requested')
+    .in('status', allowedStatuses)
     .select('id')
 
   if (error) {

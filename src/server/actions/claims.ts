@@ -1,15 +1,16 @@
 'use server'
 
 import { randomUUID } from 'node:crypto'
+import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 
-import { createClient } from '@/lib/supabase/server'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { sha256Hex } from '@/lib/crypto'
-import { canRaiseFor } from '@/lib/access'
+import { canDecideClaims, canRaiseFor, canSubmitClaims } from '@/lib/access'
 import { getSession } from '@/server/auth/session'
 
 /**
- * Bill submission.
+ * Bill submission and decisioning.
  *
  * The browser posts one FormData containing the header fields, a JSON array of
  * line items, and one file per item under `receipt_<index>`. Everything is
@@ -21,6 +22,7 @@ import { getSession } from '@/server/auth/session'
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024
 const MAX_ITEMS = 30
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const MIME_EXTENSION: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -45,6 +47,8 @@ const headerSchema = z.object({
 export type ClaimResult =
   | { ok: true; id: string; ref: string }
   | { ok: false; message: string }
+
+export type ClaimDecisionResult = { ok: true } | { ok: false; message: string }
 
 /** Magic-byte check: an extension is not evidence of a file's type. */
 function sniffMime(bytes: Uint8Array): string | null {
@@ -77,13 +81,17 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
   }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only active members can submit bills.' }
+  }
 
   const supabase = await createClient()
+  const admin = createAdminClient()
 
   /*
    * Proxy entry. Only the office (or the super admin as controller) may raise a
-   * bill for someone else, and it must carry a reason. A professor raises only
-   * their own bills.
+   * bill for someone else, and it must carry a reason. Office and super admin
+   * cannot submit self-claims unless they also hold a claimant role.
    */
   const onBehalfOfRaw = String(formData.get('onBehalfOf') ?? '').trim()
   const note = String(formData.get('raisedByNote') ?? '').trim()
@@ -93,10 +101,32 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
     if (!canRaiseFor(session.roles)) {
       return { ok: false, message: 'You cannot raise a bill for another person.' }
     }
+    if (!UUID.test(onBehalfOfRaw)) {
+      return { ok: false, message: 'Select a valid member for this claim.' }
+    }
     if (note.length < 5) {
       return {
         ok: false,
         message: 'Say why you are raising this bill on their behalf.',
+      }
+    }
+
+    const { data: target } = await admin
+      .from('profiles')
+      .select('id, status')
+      .eq('id', onBehalfOfRaw)
+      .maybeSingle()
+
+    if (!target || target.status !== 'active') {
+      return { ok: false, message: 'The selected claimant must be an active member.' }
+    }
+  } else {
+    if (!canSubmitClaims(session.roles)) {
+      return {
+        ok: false,
+        message: canRaiseFor(session.roles)
+          ? 'Select the member this bill is raised for; your role submits proxy claims only.'
+          : 'Your role cannot submit reimbursement claims.',
       }
     }
   }
@@ -171,6 +201,7 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
   }
 
   const uploaded: string[] = []
+  const storageClient = isProxy ? admin : supabase
 
   try {
     for (const [index, item] of items.entries()) {
@@ -183,9 +214,9 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
       }
 
       const extension = MIME_EXTENSION[mime]
-      const path = `${session.id}/${claim.id}/${randomUUID()}.${extension}`
+      const path = `${claimantId}/${claim.id}/${randomUUID()}.${extension}`
 
-      const { error: uploadError } = await supabase.storage
+      const { error: uploadError } = await storageClient.storage
         .from('receipts')
         .upload(path, buffer, { contentType: mime, upsert: false })
 
@@ -210,9 +241,10 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
     }
   } catch (error) {
     // Leave nothing half-written: remove the claim (items cascade) and the files.
-    await supabase.from('claims').delete().eq('id', claim.id)
+    // `claims_delete_own_draft` only deletes draft rows, so rollback uses admin.
+    await admin.from('claims').delete().eq('id', claim.id)
     if (uploaded.length > 0) {
-      await supabase.storage.from('receipts').remove(uploaded)
+      await storageClient.storage.from('receipts').remove(uploaded)
     }
     return {
       ok: false,
@@ -220,5 +252,79 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
     }
   }
 
+  revalidatePath('/claims')
   return { ok: true, id: claim.id, ref: claim.ref ?? claim.id }
+}
+
+const decideSchema = z.object({
+  claimId: z.string().regex(UUID, 'Choose a valid claim.'),
+  decision: z.enum(['under_review', 'approved', 'rejected']),
+  note: z.string().trim().max(2000).optional(),
+})
+
+export async function decideClaimAction(
+  claimId: string,
+  decision: 'under_review' | 'approved' | 'rejected',
+  note?: string,
+): Promise<ClaimDecisionResult> {
+  const session = await getSession()
+  if (!session) {
+    return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Your account is not active.' }
+  }
+  if (!canDecideClaims(session.roles)) {
+    return { ok: false, message: 'Only office staff, the chair or an administrator can decide bills.' }
+  }
+
+  const parsed = decideSchema.safeParse({ claimId, decision, note })
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the decision.' }
+  }
+
+  const trimmedNote = parsed.data.note?.trim() ?? ''
+  if (parsed.data.decision === 'rejected' && trimmedNote.length < 5) {
+    return { ok: false, message: 'Add a short note explaining why the claim is rejected.' }
+  }
+
+  const supabase = await createClient()
+  const { data: claim } = await supabase
+    .from('claims')
+    .select('id, claimant_id, status')
+    .eq('id', parsed.data.claimId)
+    .maybeSingle()
+
+  if (!claim) {
+    return { ok: false, message: 'That claim could not be found.' }
+  }
+  if (claim.claimant_id === session.id) {
+    return { ok: false, message: 'You cannot decide your own claim.' }
+  }
+  if (claim.status !== 'submitted' && claim.status !== 'under_review') {
+    return { ok: false, message: 'This claim has already been decided.' }
+  }
+
+  const { data: updated, error } = await supabase
+    .from('claims')
+    .update({
+      status: parsed.data.decision,
+      decided_by: session.id,
+      decided_at: new Date().toISOString(),
+      decision_note: trimmedNote.length > 0 ? trimmedNote : null,
+    })
+    .eq('id', claim.id)
+    .in('status', ['submitted', 'under_review'])
+    .select('id')
+
+  if (error) {
+    return { ok: false, message: error.message }
+  }
+  if (!updated || updated.length === 0) {
+    return { ok: false, message: 'This claim changed while you were reviewing it.' }
+  }
+
+  revalidatePath('/claims')
+  revalidatePath(`/claims/${claim.id}`)
+  return { ok: true }
 }

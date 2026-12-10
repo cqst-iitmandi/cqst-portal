@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import Link from 'next/link'
 import { Inbox } from 'lucide-react'
 
 import { ApprovalCard } from '@/components/dashboard/approval-card'
@@ -6,7 +7,9 @@ import {
   daysLabel,
   formatMoment,
   formatRange,
+  LEAVE_COPY,
   leaveTypeLabel,
+  sanctioningAuthorityLabel,
 } from '@/components/leave/copy'
 import { loadLeaveQueue, type QueueItem } from '@/components/leave/data'
 import { DecisionForm } from '@/components/leave/decision-form'
@@ -15,6 +18,7 @@ import { StatusStamp } from '@/components/ui/stamp'
 import { hasAnyRole } from '@/lib/rbac'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
+import type { SessionUser } from '@/server/auth/session'
 
 export const metadata: Metadata = {
   title: 'Approvals',
@@ -36,6 +40,14 @@ function relative(iso: string | null): string {
   return days === 1 ? 'Yesterday' : `${days} days ago`
 }
 
+function requiresMfaStepUp(session: SessionUser): boolean {
+  const withMfa = session as SessionUser & {
+    mfaRequired?: boolean
+    aal?: string | null
+  }
+  return Boolean(withMfa.mfaRequired) && withMfa.aal !== 'aal2'
+}
+
 export default async function ApprovalsPage() {
   const session = await requirePageAccess('/approvals')
   const supabase = await createClient()
@@ -44,24 +56,43 @@ export default async function ApprovalsPage() {
 
   const isChair = hasAnyRole(session.roles, ['chair', 'super_admin'])
   const isOffice = hasAnyRole(session.roles, ['office', 'super_admin'])
+  const isActive = session.status === 'active'
+  const mfaBlocked = requiresMfaStepUp(session)
 
   return (
     <div className="space-y-8">
       <header className="border-b border-line pb-6">
         <p className="text-stamp text-gold-700">Decisions only you can record</p>
         <h1 className="mt-2 font-display text-3xl leading-tight text-ink">Approvals</h1>
-        <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-ink-500">
-          A scholar&rsquo;s request is recommended by their advisor; a professor&rsquo;s
-          is verified by the office. The Chairperson records the final decision. Every
-          action here is signed into the request&rsquo;s hash chain.
+        <p className="mt-1.5 max-w-2xl text-[13px] leading-relaxed text-ink-500">
+          {LEAVE_COPY.approvalsIntro} Personal, Casual, Vacation, and Half-Day leaves are
+          sanctioned by the Chairperson; Medical, Maternity, Paternity, Special, Duty, and
+          Research leaves are endorsed and forwarded for Dean (Academics) sanction.
         </p>
       </header>
 
+      {!isActive ? (
+        <p className="max-w-2xl border-l-2 border-danger bg-danger-soft/40 px-4 py-3 text-[12px] leading-relaxed text-danger">
+          Your account status is <strong>{session.status}</strong>. Decisions are disabled.
+        </p>
+      ) : null}
+
+      {mfaBlocked ? (
+        <p className="max-w-2xl border-l-2 border-warning bg-warning-soft/50 px-4 py-3 text-[12px] leading-relaxed text-warning">
+          Two-factor authentication (AAL2) is required before you can decide leave
+          requests.{' '}
+          <Link href="/mfa" className="underline underline-offset-4">
+            Complete MFA verification
+          </Link>
+          .
+        </p>
+      ) : null}
+
       {isOffice && !isChair ? (
         <p className="max-w-2xl border-l-2 border-gold bg-gold-50/50 px-4 py-3 text-[12px] leading-relaxed text-ink-600">
-          The office verifies a professor&rsquo;s own leave at the first stage. Scholar
-          requests sit with their advisor, so they appear below as read-only until the
-          Chairperson decides.
+          The office verifies faculty and office staff leave at the first stage. Scholar
+          requests (PhD, M.Tech, Project Staff) sit with their advisor, so they appear
+          below as read-only until the Chairperson decides.
         </p>
       ) : null}
 
@@ -76,10 +107,10 @@ export default async function ApprovalsPage() {
             </h2>
             <p className="mt-1 text-[12px] text-ink-500">
               {isChair
-                ? 'Final decisions at the chair stage, and first-stage recommendations.'
+                ? 'Chair-stage decisions/endorsements, and first-stage recommendations.'
                 : isOffice
-                  ? 'Professor leave to verify before it reaches the Chairperson.'
-                  : 'Your advisees and project staff at the first stage.'}
+                  ? 'Faculty and staff leave to verify before it reaches the Chairperson.'
+                  : 'Your advisees (PhD, M.Tech, Project Staff) at the first stage.'}
             </p>
           </div>
           <StatusStamp variant="pending">
@@ -110,20 +141,30 @@ export default async function ApprovalsPage() {
                   href={`/leave/${tailOf(item)}`}
                 />
 
-                <div className="mt-2 rounded-sm border border-line bg-paper px-4 py-3">
-                  <DecisionForm
-                    requestId={item.id}
-                    reference={item.ref ?? item.id}
-                    finalStage={item.currentStage === 2}
-                    approveLabel={
-                      item.currentStage === 2
-                        ? undefined
-                        : item.applicantIsFaculty
-                          ? 'Verify for the chair'
-                          : 'Recommend'
-                    }
-                  />
-                </div>
+                {isActive && !mfaBlocked ? (
+                  <div className="mt-2 rounded-sm border border-line bg-paper px-4 py-3">
+                    <p className="mb-2 text-[11px] text-ink-400">
+                      Authority: {sanctioningAuthorityLabel(item.sanctioningAuthority)}
+                      {item.leavingStation ? ' · Leaving station' : ''}
+                      {item.taDutyHeld ? ' · TA duty held' : ''}
+                      {item.emergencyException ? ' · Emergency notice exception' : ''}
+                    </p>
+                    <DecisionForm
+                      requestId={item.id}
+                      reference={item.ref ?? item.id}
+                      finalStage={item.currentStage === 2}
+                      approveLabel={
+                        item.currentStage === 2
+                          ? item.sanctioningAuthority === 'dean_academics'
+                            ? 'Endorse & forward'
+                            : undefined
+                          : item.applicantIsFaculty
+                            ? 'Verify for the chair'
+                            : 'Recommend'
+                      }
+                    />
+                  </div>
+                ) : null}
               </div>
             ))
           )}

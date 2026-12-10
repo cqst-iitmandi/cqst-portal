@@ -6,7 +6,13 @@ export const metadata: Metadata = {
   title: 'Sign in',
 }
 
-export default function LoginPage() {
+export default async function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>
+}) {
+  const { error } = await searchParams
+
   return (
     <div className="text-center">
       <span aria-hidden="true" className="mx-auto block h-px w-10 bg-gold" />
@@ -19,7 +25,7 @@ export default function LoginPage() {
       </p>
 
       <div className="text-left">
-        <LoginForm action={signInAction} />
+        <LoginForm action={signInAction} initialError={error} />
       </div>
     </div>
   )

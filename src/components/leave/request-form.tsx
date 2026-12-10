@@ -16,14 +16,25 @@ import { Button } from '@/components/ui/button'
 import { Field, fieldDescribedBy } from '@/components/ui/field'
 import { Input, Textarea } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { StatusStamp } from '@/components/ui/stamp'
+import type { RoleKey } from '@/lib/rbac'
 import { cn } from '@/lib/utils'
 import {
+  academicHalfFor,
+  academicYearFor,
   availableDays,
+  checkAdvanceNotice,
+  checkClubbing,
+  checkContinuousStretch,
   checkQuota,
   computeTotalDays,
   findOverlap,
   LEAVE_TYPE_CONFIG,
   leaveRequestSchema,
+  leaveTypesForRoles,
+  proratedEntitlement,
+  sanctioningAuthorityFor,
+  todayIST,
   validateLeaveRequest,
   type Balance,
   type LeaveTypeKey,
@@ -32,17 +43,29 @@ import {
 } from '@/server/services/leave-policy'
 import { previewLeaveContext, submitLeaveRequest } from '@/server/actions/leave'
 
-import type { PersonOption } from './types'
+import {
+  academicHalfLabel,
+  academicYearLabel,
+  LEAVE_COPY,
+  sanctioningAuthorityLabel,
+} from './copy'
+import type { PersonOption, TypeUsage } from './types'
 
 export interface RequestFormProps {
   /** The signed-in person: the default applicant. */
   initialApplicantId: string
   initialBalance: Balance
   initialExisting: LeaveWindow[]
-  /** Everyone the caller may raise for. One entry for a professor. */
+  initialApplicantRoles?: readonly RoleKey[]
+  initialTypeUsage?: Record<string, TypeUsage>
+  initialJoinedOn?: string | null
+  initialFundingSource?: string | null
+  initialHasPrimaryAdvisor?: boolean
+  /** Everyone the caller may raise for. One entry for self-only applicants. */
   people: readonly PersonOption[]
   canRaiseFor: boolean
   academicYear: string
+  today?: string
 }
 
 interface FormState {
@@ -52,61 +75,97 @@ interface FormState {
   halfDayStart: boolean
   halfDayEnd: boolean
   reason: string
+  leavingStation: boolean
   destination: string
   contactDuringLeave: string
+  taDutyHeld: boolean
+  taSupervisorName: string
+  taArrangement: string
+  apcDcNote: string
+  medicalOfficerVerified: boolean
+  fitnessCertificateSubmitted: boolean
+  emergencyException: boolean
+  emergencyReason: string
+  priorSanctionAcknowledged: boolean
 }
 
 interface Context {
   balance: Balance
   existing: LeaveWindow[]
+  applicantRoles: readonly RoleKey[]
+  typeUsage: Record<string, TypeUsage>
+  joinedOn: string | null
+  fundingSource: string | null
+  hasActivePrimaryAdvisor: boolean
 }
 
 interface Preview extends Context {
   applicantId: string
 }
 
-const INITIAL: FormState = {
-  leaveType: 'casual',
-  startsOn: '',
-  endsOn: '',
-  halfDayStart: false,
-  halfDayEnd: false,
-  reason: '',
-  destination: '',
-  contactDuringLeave: '',
+const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
+
+function defaultLeaveTypeForRoles(roles: readonly RoleKey[]): LeaveTypeKey {
+  const eligible = roles.length > 0 ? leaveTypesForRoles(roles) : Object.values(LEAVE_TYPE_CONFIG)
+  if (eligible.some((t) => t.key === 'personal')) return 'personal'
+  if (eligible.some((t) => t.key === 'casual')) return 'casual'
+  return eligible[0]?.key ?? 'personal'
 }
 
-const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
+function makeInitialState(roles: readonly RoleKey[]): FormState {
+  return {
+    leaveType: defaultLeaveTypeForRoles(roles),
+    startsOn: '',
+    endsOn: '',
+    halfDayStart: false,
+    halfDayEnd: false,
+    reason: '',
+    leavingStation: false,
+    destination: '',
+    contactDuringLeave: '',
+    taDutyHeld: false,
+    taSupervisorName: '',
+    taArrangement: '',
+    apcDcNote: '',
+    medicalOfficerVerified: false,
+    fitnessCertificateSubmitted: false,
+    emergencyException: false,
+    emergencyReason: '',
+    priorSanctionAcknowledged: false,
+  }
+}
 
 function academicYearOf(isoDate: string): string | null {
   const date = new Date(`${isoDate.slice(0, 10)}T00:00:00Z`)
   if (Number.isNaN(date.getTime())) return null
-  const year = date.getUTCMonth() >= 6 ? date.getUTCFullYear() : date.getUTCFullYear() - 1
-  return `${year}-${String((year + 1) % 100).padStart(2, '0')}`
+  return academicYearFor(date)
 }
 
 /**
- * The form is a live calculator: days, balance impact and clashes update as the
- * dates change, using the same pure functions the server will run. When the
- * office picks another person, the balance and clash windows are re-fetched for
- * that person so the preview is never borrowed from someone else.
+ * Live IIT Mandi leave application calculator & form.
  */
 export function RequestForm({
   initialApplicantId,
   initialBalance,
   initialExisting,
+  initialApplicantRoles = [],
+  initialTypeUsage = {},
+  initialJoinedOn = null,
+  initialFundingSource = null,
+  initialHasPrimaryAdvisor = true,
   people,
   canRaiseFor,
   academicYear,
+  today: todayProp,
 }: RequestFormProps) {
   const router = useRouter()
   const fileInput = useRef<HTMLInputElement>(null)
+  const today = todayProp ?? todayIST()
 
-  const [values, setValues] = useState<FormState>(INITIAL)
+  const [values, setValues] = useState<FormState>(() =>
+    makeInitialState(initialApplicantRoles),
+  )
   const [applicantId, setApplicantId] = useState(initialApplicantId)
-  // Held only for someone other than the signed-in applicant; the props stay
-  // authoritative for the applicant themselves, so a refresh never shows a
-  // balance that predates the request just submitted.
   const [preview, setPreview] = useState<Preview | null>(null)
   const [contextBusy, setContextBusy] = useState(false)
   const [contextNote, setContextNote] = useState<string | null>(null)
@@ -118,16 +177,39 @@ export function RequestForm({
   const [submitted, setSubmitted] = useState<{ id: string; ref: string } | null>(null)
 
   const isProxy = applicantId !== initialApplicantId
-  const config = LEAVE_TYPE_CONFIG[values.leaveType]
-  const startYear = values.startsOn ? academicYearOf(values.startsOn) : null
-  const crossYear = startYear !== null && startYear !== academicYear
   const activePreview = preview?.applicantId === applicantId ? preview : null
   const balance = activePreview?.balance ?? initialBalance
   const existing = activePreview?.existing ?? initialExisting
+  const applicantRoles = activePreview?.applicantRoles ?? initialApplicantRoles
+  const typeUsage = activePreview?.typeUsage ?? initialTypeUsage
+  const joinedOn = activePreview?.joinedOn ?? initialJoinedOn
+  const fundingSource = activePreview?.fundingSource ?? initialFundingSource
+  const hasActivePrimaryAdvisor =
+    activePreview?.hasActivePrimaryAdvisor ?? initialHasPrimaryAdvisor
+
+  const availableTypes = useMemo(() => {
+    if (applicantRoles.length === 0) return Object.values(LEAVE_TYPE_CONFIG)
+    const filtered = leaveTypesForRoles(applicantRoles)
+    return filtered.length > 0 ? filtered : Object.values(LEAVE_TYPE_CONFIG)
+  }, [applicantRoles])
+
+  const config = LEAVE_TYPE_CONFIG[values.leaveType]
+  const sanctioningAuthority = sanctioningAuthorityFor(values.leaveType)
+  const currentTypeUsage = typeUsage[values.leaveType] ?? { ayDays: 0, lifetimeCount: 0 }
+
+  const startYear = values.startsOn ? academicYearOf(values.startsOn) : null
+  const effectiveYear = startYear ?? academicYear
+  const effectiveHalf = academicHalfFor(values.startsOn || today)
+  const crossYear = startYear !== null && startYear !== academicYear
+  const proRataDays = proratedEntitlement(joinedOn, effectiveYear, balance.entitled)
+  const isScholar = applicantRoles.some((r) =>
+    r === 'phd' || r === 'mtech' || r === 'project_staff',
+  )
+  const isProjectFunded =
+    applicantRoles.includes('project_staff') ||
+    (fundingSource !== null && fundingSource.toLowerCase().includes('project'))
 
   const derived = useMemo(() => {
-    // While another applicant's balance and windows are in flight, showing the
-    // signed-in applicant's numbers would be a false answer.
     if (contextBusy) return null
     if (!values.startsOn || !values.endsOn) return null
 
@@ -138,7 +220,7 @@ export function RequestForm({
       halfDayEnd: values.halfDayEnd,
     })
 
-    if (!days.ok) return { days, overlap: null, quota: null } as const
+    if (!days.ok) return { days, overlap: null, quota: null, notice: null, stretch: null, clubbing: null } as const
 
     return {
       days,
@@ -146,9 +228,41 @@ export function RequestForm({
         startsOn: values.startsOn,
         endsOn: values.endsOn,
       }),
-      quota: checkQuota(balance, days.days),
+      quota: config.countsAgainstQuota ? checkQuota(balance, days.days) : null,
+      notice: checkAdvanceNotice(
+        { leaveType: values.leaveType, startsOn: values.startsOn },
+        today,
+        {
+          emergencyException: values.emergencyException,
+          emergencyReason: values.emergencyReason,
+        },
+      ),
+      stretch: checkContinuousStretch(
+        existing,
+        {
+          startsOn: values.startsOn,
+          endsOn: values.endsOn,
+          leaveType: values.leaveType,
+          days: days.days,
+        },
+        config.continuousStretchCap,
+      ),
+      clubbing: checkClubbing(existing, {
+        startsOn: values.startsOn,
+        endsOn: values.endsOn,
+        leaveType: values.leaveType,
+      }),
     } as const
-  }, [values, balance, existing, contextBusy])
+  }, [values, balance, existing, contextBusy, config, today])
+
+  const shortNotice = useMemo(() => {
+    if (config.advanceNoticeDays <= 0 || !values.startsOn) return false
+    const check = checkAdvanceNotice(
+      { leaveType: values.leaveType, startsOn: values.startsOn },
+      today,
+    )
+    return !check.ok
+  }, [config.advanceNoticeDays, values.leaveType, values.startsOn, today])
 
   function set<K extends keyof FormState>(key: K, value: FormState[K]) {
     setValues((current) => ({ ...current, [key]: value }))
@@ -169,17 +283,39 @@ export function RequestForm({
     setError(null)
     setContextNote(null)
 
-    if (id === initialApplicantId) return
+    if (id === initialApplicantId) {
+      const nextDefault = defaultLeaveTypeForRoles(initialApplicantRoles)
+      const eligibleKeys = new Set(leaveTypesForRoles(initialApplicantRoles).map((t) => t.key))
+      if (eligibleKeys.size > 0 && !eligibleKeys.has(values.leaveType)) {
+        setValues((curr) => ({ ...curr, leaveType: nextDefault }))
+      }
+      return
+    }
 
     setContextBusy(true)
     try {
       const result = await previewLeaveContext(id, values.startsOn || undefined)
       if (result.ok) {
+        const nextRoles = result.applicantRoles ?? []
         setPreview({
           applicantId: id,
           balance: result.balance,
           existing: result.existing,
+          applicantRoles: nextRoles,
+          typeUsage: result.typeUsage ?? {},
+          joinedOn: result.joinedOn ?? null,
+          fundingSource: result.fundingSource ?? null,
+          hasActivePrimaryAdvisor: result.hasActivePrimaryAdvisor ?? true,
         })
+        if (nextRoles.length > 0) {
+          const eligibleKeys = new Set(leaveTypesForRoles(nextRoles).map((t) => t.key))
+          if (eligibleKeys.size > 0 && !eligibleKeys.has(values.leaveType)) {
+            setValues((curr) => ({
+              ...curr,
+              leaveType: defaultLeaveTypeForRoles(nextRoles),
+            }))
+          }
+        }
       } else {
         setContextNote(result.message)
       }
@@ -210,6 +346,13 @@ export function RequestForm({
       return
     }
 
+    if (isScholar && !hasActivePrimaryAdvisor) {
+      setError(
+        'No active primary Faculty Advisor is assigned to this scholar. Contact the CQST office.',
+      )
+      return
+    }
+
     const parsed = leaveRequestSchema.safeParse({
       leaveType: values.leaveType,
       startsOn: values.startsOn,
@@ -217,17 +360,42 @@ export function RequestForm({
       halfDayStart: values.halfDayStart,
       halfDayEnd: values.halfDayEnd,
       reason: values.reason,
+      leavingStation: values.leavingStation,
       destination: values.destination || undefined,
       contactDuringLeave: values.contactDuringLeave || undefined,
+      taDutyHeld: values.taDutyHeld,
+      taSupervisorName: values.taSupervisorName || undefined,
+      taArrangement: values.taArrangement || undefined,
+      apcDcNote: values.apcDcNote || undefined,
+      medicalOfficerVerified: values.medicalOfficerVerified,
+      fitnessCertificateSubmitted: values.fitnessCertificateSubmitted,
+      emergencyException: values.emergencyException,
+      emergencyReason: values.emergencyReason || undefined,
+      priorSanctionAcknowledged: values.priorSanctionAcknowledged,
     })
 
     if (!parsed.success) {
       setIssues(
-        parsed.error.issues.map((issue) => ({
-          field: issue.path[0] === 'reason' ? ('type' as const) : ('dates' as const),
-          code: 'invalid',
-          message: issue.message,
-        })),
+        parsed.error.issues.map((issue) => {
+          const path = issue.path[0]
+          const field: ValidationIssue['field'] =
+            path === 'reason' || path === 'leaveType'
+              ? 'type'
+              : path === 'destination' || path === 'contactDuringLeave'
+                ? 'station'
+                : path === 'taSupervisorName' || path === 'taArrangement'
+                  ? 'ta'
+                  : path === 'emergencyReason'
+                    ? 'notice'
+                    : path === 'priorSanctionAcknowledged'
+                      ? 'declaration'
+                      : 'dates'
+          return {
+            field,
+            code: 'invalid',
+            message: issue.message,
+          }
+        }),
       )
       return
     }
@@ -236,6 +404,12 @@ export function RequestForm({
       balance,
       existing,
       hasDocument: document !== null,
+      typeUsedDays: currentTypeUsage.ayDays,
+      priorLifetimeUses: currentTypeUsage.lifetimeCount,
+      today,
+      applicantRoles: applicantRoles.length > 0 ? applicantRoles : undefined,
+      emergencyException: parsed.data.emergencyException,
+      emergencyReason: parsed.data.emergencyReason,
     })
 
     if (!result.ok) {
@@ -254,8 +428,21 @@ export function RequestForm({
       formData.set('halfDayStart', String(values.halfDayStart))
       formData.set('halfDayEnd', String(values.halfDayEnd))
       formData.set('reason', values.reason)
+      formData.set('leavingStation', String(values.leavingStation))
       formData.set('destination', values.destination)
       formData.set('contactDuringLeave', values.contactDuringLeave)
+      formData.set('taDutyHeld', String(values.taDutyHeld))
+      formData.set('taSupervisorName', values.taSupervisorName)
+      formData.set('taArrangement', values.taArrangement)
+      formData.set('apcDcNote', values.apcDcNote)
+      formData.set('medicalOfficerVerified', String(values.medicalOfficerVerified))
+      formData.set(
+        'fitnessCertificateSubmitted',
+        String(values.fitnessCertificateSubmitted),
+      )
+      formData.set('emergencyException', String(values.emergencyException))
+      formData.set('emergencyReason', values.emergencyReason)
+      formData.set('priorSanctionAcknowledged', String(values.priorSanctionAcknowledged))
       if (isProxy) {
         formData.set('onBehalfOf', applicantId)
         formData.set('raisedByNote', onBehalfNote)
@@ -290,8 +477,8 @@ export function RequestForm({
               {submitted.ref}
             </p>
             <p className="mt-2 max-w-prose text-[13px] leading-relaxed text-ink-600">
-              The request now sits with the first approver. The record shows the full
-              trail, whose turn it is, and every decision once it is made.
+              The request now sits at Stage 1 ({isScholar ? 'Faculty Advisor' : 'Office'}).
+              Do not leave campus until official sanction is recorded.
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
               <Link
@@ -309,7 +496,7 @@ export function RequestForm({
               <button
                 type="button"
                 onClick={() => {
-                  setValues(INITIAL)
+                  setValues(makeInitialState(initialApplicantRoles))
                   setPreview(null)
                   setApplicantId(initialApplicantId)
                   setOnBehalfNote('')
@@ -378,12 +565,27 @@ export function RequestForm({
           </div>
         ) : null}
 
+        {isScholar && !hasActivePrimaryAdvisor ? (
+          <Notice tone="danger">
+            No active primary Faculty Advisor is assigned to this scholar. Leave cannot be
+            submitted until the CQST office assigns an advisor.
+          </Notice>
+        ) : null}
+
         <Field
           id="leaveType"
           label="Leave type"
           hint={`${config.label} · up to ${config.maxDaysPerInstance} day${
             config.maxDaysPerInstance === 1 ? '' : 's'
-          } in one request${config.subCapDays ? ` · ${config.subCapDays} d a year` : ''}${
+          } per request${
+            config.continuousStretchCap
+              ? ` · ${config.continuousStretchCap} d continuous stretch cap`
+              : ''
+          }${config.subCapDays ? ` · ${config.subCapDays} d/AY pool` : ''}${
+            config.countsAgainstQuota
+              ? ' · counts against 30 d quota'
+              : ' · separate pool (does not deduct 30 d Personal Leave)'
+          }${config.advanceNoticeDays > 0 ? ` · ${config.advanceNoticeDays} d advance notice` : ''}${
             config.requiresDocument ? ' · document required' : ''
           }`}
           error={issueFor('type')}
@@ -399,13 +601,22 @@ export function RequestForm({
               error: Boolean(issueFor('type')),
             })}
           >
-            {Object.values(LEAVE_TYPE_CONFIG).map((type) => (
+            {availableTypes.map((type) => (
               <option key={type.key} value={type.key}>
                 {type.label}
               </option>
             ))}
           </Select>
         </Field>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line bg-paper px-4 py-2.5 text-[12px]">
+          <span className="text-ink-500">Sanctioning authority (Clause 15)</span>
+          <StatusStamp
+            variant={sanctioningAuthority === 'dean_academics' ? 'info' : 'neutral'}
+          >
+            {sanctioningAuthorityLabel(sanctioningAuthority)}
+          </StatusStamp>
+        </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field id="startsOn" label="From" error={issueFor('dates')} required>
@@ -454,44 +665,194 @@ export function RequestForm({
           </div>
         </fieldset>
 
+        {shortNotice || values.emergencyException ? (
+          <div className="space-y-3 rounded-sm border border-warning/40 bg-warning-soft/40 px-4 py-3.5">
+            <p className="text-[12px] leading-relaxed text-ink-600">
+              {LEAVE_COPY.advanceNoticeNote}
+            </p>
+            <label className="flex items-start gap-2.5 text-[13px] font-medium text-ink">
+              <input
+                type="checkbox"
+                className="mt-0.5 size-4 accent-gold"
+                checked={values.emergencyException}
+                onChange={(event) => set('emergencyException', event.target.checked)}
+              />
+              <span>Apply under emergency / urgent exception (less than 10 days&rsquo; notice)</span>
+            </label>
+            {values.emergencyException ? (
+              <Field
+                id="emergencyReason"
+                label="Emergency justification"
+                hint="Required when applying within 10 days of start date (minimum 10 characters)."
+                error={issueFor('notice')}
+                required
+              >
+                <Textarea
+                  id="emergencyReason"
+                  rows={2}
+                  value={values.emergencyReason}
+                  onChange={(event) => set('emergencyReason', event.target.value)}
+                  invalid={Boolean(issueFor('notice'))}
+                />
+              </Field>
+            ) : null}
+          </div>
+        ) : null}
+
         <Field
           id="reason"
           label="Reason"
           hint="One or two sentences. The approver sees this exactly as written."
-          error={issueFor('type')}
           required
         >
           <Textarea
             id="reason"
-            rows={4}
+            rows={3}
             value={values.reason}
             onChange={(event) => set('reason', event.target.value)}
-            invalid={Boolean(issueFor('type'))}
           />
         </Field>
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field id="destination" label="Destination" hint="Optional">
-            <Input
+        <fieldset className="space-y-4 rounded-sm border border-line bg-surface px-4 py-3.5">
+          <legend className="text-stamp px-1 text-ink-400">
+            Campus / station leave
+          </legend>
+          <label className="flex items-start gap-2.5 text-[13px] text-ink">
+            <input
+              type="checkbox"
+              className="mt-0.5 size-4 accent-gold"
+              checked={values.leavingStation}
+              onChange={(event) => set('leavingStation', event.target.checked)}
+            />
+            <span>Leaving station / Kamand campus during this leave</span>
+          </label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field
               id="destination"
-              value={values.destination}
-              onChange={(event) => set('destination', event.target.value)}
-            />
-          </Field>
-          <Field id="contactDuringLeave" label="Contact while away" hint="Optional">
-            <Input
+              label="Outstation destination / address"
+              hint={values.leavingStation ? 'Required when leaving station' : 'Optional'}
+              error={issueFor('station')}
+              required={values.leavingStation}
+            >
+              <Input
+                id="destination"
+                value={values.destination}
+                onChange={(event) => set('destination', event.target.value)}
+                invalid={values.leavingStation && Boolean(issueFor('station'))}
+              />
+            </Field>
+            <Field
               id="contactDuringLeave"
-              value={values.contactDuringLeave}
-              onChange={(event) => set('contactDuringLeave', event.target.value)}
+              label="Contact phone / address while away"
+              hint={values.leavingStation ? 'Required when leaving station' : 'Optional'}
+              required={values.leavingStation}
+            >
+              <Input
+                id="contactDuringLeave"
+                value={values.contactDuringLeave}
+                onChange={(event) => set('contactDuringLeave', event.target.value)}
+                invalid={values.leavingStation && Boolean(issueFor('station'))}
+              />
+            </Field>
+          </div>
+        </fieldset>
+
+        <fieldset className="space-y-4 rounded-sm border border-line bg-surface px-4 py-3.5">
+          <legend className="text-stamp px-1 text-ink-400">
+            Teaching Assistant (TA) &amp; APC/DC particulars
+          </legend>
+          <label className="flex items-start gap-2.5 text-[13px] text-ink">
+            <input
+              type="checkbox"
+              className="mt-0.5 size-4 accent-gold"
+              checked={values.taDutyHeld}
+              onChange={(event) => set('taDutyHeld', event.target.checked)}
+            />
+            <span>I hold Teaching Assistant (TA) duty during the requested period</span>
+          </label>
+
+          {values.taDutyHeld ? (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field
+                id="taSupervisorName"
+                label="TA Supervisor / Course Instructor"
+                error={issueFor('ta')}
+                required
+              >
+                <Input
+                  id="taSupervisorName"
+                  value={values.taSupervisorName}
+                  onChange={(event) => set('taSupervisorName', event.target.value)}
+                  invalid={Boolean(issueFor('ta'))}
+                />
+              </Field>
+              <Field
+                id="taArrangement"
+                label="Alternate TA arrangement"
+                required
+              >
+                <Input
+                  id="taArrangement"
+                  value={values.taArrangement}
+                  onChange={(event) => set('taArrangement', event.target.value)}
+                  invalid={Boolean(issueFor('ta'))}
+                />
+              </Field>
+            </div>
+          ) : null}
+
+          <Field
+            id="apcDcNote"
+            label="APC / Doctoral Committee (DC) note"
+            hint="Optional — record DC/APC concurrence or coursework schedule note if applicable."
+          >
+            <Input
+              id="apcDcNote"
+              value={values.apcDcNote}
+              onChange={(event) => set('apcDcNote', event.target.value)}
             />
           </Field>
-        </div>
+        </fieldset>
+
+        {values.leaveType === 'medical' ? (
+          <div className="space-y-3 rounded-sm border border-info/40 bg-info-soft/40 px-4 py-3.5">
+            <p className="text-stamp text-ink-500">Medical leave ordinance (Clause 5)</p>
+            <p className="text-[12px] leading-relaxed text-ink-600">
+              {LEAVE_COPY.medicalNotice}
+            </p>
+            <label className="flex items-start gap-2.5 text-[13px] text-ink">
+              <input
+                type="checkbox"
+                className="mt-0.5 size-4 accent-gold"
+                checked={values.medicalOfficerVerified}
+                onChange={(event) => set('medicalOfficerVerified', event.target.checked)}
+              />
+              <span>Institute Medical Officer verification / endorsement obtained</span>
+            </label>
+            <label className="flex items-start gap-2.5 text-[13px] text-ink">
+              <input
+                type="checkbox"
+                className="mt-0.5 size-4 accent-gold"
+                checked={values.fitnessCertificateSubmitted}
+                onChange={(event) =>
+                  set('fitnessCertificateSubmitted', event.target.checked)
+                }
+              />
+              <span>Fitness certificate / clinical report attached or submitted</span>
+            </label>
+          </div>
+        ) : null}
 
         <Field
           id="document"
           label="Supporting document"
-          hint="JPEG, PNG or PDF, up to 10 MB. Required for research visits, special leave and medical leave over two days."
+          hint={
+            config.requiresDocument
+              ? 'JPEG, PNG or PDF, up to 10 MB. Mandatory for this leave type.'
+              : 'JPEG, PNG or PDF, up to 10 MB. Optional for this leave type.'
+          }
           error={issueFor('document')}
+          required={config.requiresDocument}
         >
           <div className="flex items-center gap-3 rounded-xs border border-line bg-surface px-3 py-2.5">
             <Paperclip
@@ -526,6 +887,28 @@ export function RequestForm({
             ) : null}
           </div>
         </Field>
+
+        <div className="rounded-sm border border-line bg-paper px-4 py-3.5">
+          <label className="flex items-start gap-2.5 text-[13px] leading-relaxed text-ink">
+            <input
+              id="priorSanctionAcknowledged"
+              type="checkbox"
+              className="mt-1 size-4 shrink-0 accent-gold"
+              checked={values.priorSanctionAcknowledged}
+              onChange={(event) =>
+                set('priorSanctionAcknowledged', event.target.checked)
+              }
+            />
+            <span>
+              I declare that I will not leave the IIT Mandi campus/station without prior
+              official sanction (Clause 1), and that the particulars and arrangements
+              above are accurate.
+            </span>
+          </label>
+          {issueFor('declaration') ? (
+            <p className="mt-2 text-[12px] text-danger">{issueFor('declaration')}</p>
+          ) : null}
+        </div>
 
         {issues.length > 0 ? (
           <div
@@ -583,17 +966,54 @@ export function RequestForm({
 
             <dl className="divide-y divide-line">
               <Row
-                label="Available now"
+                label="Academic year"
+                value={academicYearLabel(effectiveYear)}
+              />
+              <Row label="Semester half" value={academicHalfLabel(effectiveHalf)} />
+              <Row
+                label="Personal quota available"
                 value={contextBusy ? '…' : `${availableDays(balance)} d`}
               />
               <Row
-                label="After this request"
-                value={derived?.quota?.ok ? `${derived.quota.availableAfter} d` : '—'}
+                label={
+                  config.countsAgainstQuota
+                    ? 'After this request'
+                    : 'Quota impact'
+                }
+                value={
+                  !config.countsAgainstQuota
+                    ? '0 d (separate pool)'
+                    : derived?.quota?.ok
+                      ? `${derived.quota.availableAfter} d`
+                      : '—'
+                }
                 strong
               />
-              <Row label="Annual quota" value={`${balance.entitled} d`} />
+              {config.subCapDays !== null ? (
+                <Row
+                  label={`${config.label} pool`}
+                  value={`${currentTypeUsage.ayDays} / ${config.subCapDays} d`}
+                />
+              ) : null}
+              <Row label="Annual entitlement" value={`${balance.entitled} d`} />
             </dl>
           </div>
+
+          {proRataDays < balance.entitled && joinedOn ? (
+            <Notice tone="warning">
+              Mid-year joiner ({joinedOn}): pro-rata Personal Leave entitlement for{' '}
+              {academicYearLabel(effectiveYear)} is {proRataDays} d (DB balance cap:{' '}
+              {balance.entitled} d).
+            </Notice>
+          ) : null}
+
+          {isProjectFunded ? (
+            <Notice tone="warning">{LEAVE_COPY.projectStaffNote}</Notice>
+          ) : null}
+
+          {!config.countsAgainstQuota ? (
+            <Notice tone="success">{LEAVE_COPY.separatePoolNote}</Notice>
+          ) : null}
 
           {derived && !derived.days.ok ? (
             <Notice tone="danger">{derived.days.message}</Notice>
@@ -603,32 +1023,56 @@ export function RequestForm({
             <Notice tone="danger">{derived.overlap.message}</Notice>
           ) : null}
 
+          {derived?.clubbing && !derived.clubbing.ok ? (
+            <Notice tone="danger">{derived.clubbing.message}</Notice>
+          ) : null}
+
+          {derived?.stretch && !derived.stretch.ok ? (
+            <Notice tone="danger">{derived.stretch.message}</Notice>
+          ) : null}
+
+          {derived?.notice && !derived.notice.ok ? (
+            <Notice tone="warning">{derived.notice.message}</Notice>
+          ) : null}
+
           {derived?.quota && !derived.quota.ok ? (
             <Notice tone="warning">{derived.quota.message}</Notice>
           ) : null}
 
-          {derived?.days.ok && !derived.overlap && derived.quota?.ok ? (
+          {derived?.days.ok &&
+          !derived.overlap &&
+          (!derived.clubbing || derived.clubbing.ok) &&
+          (!derived.stretch || derived.stretch.ok) &&
+          (!derived.notice || derived.notice.ok) &&
+          (!derived.quota || derived.quota.ok) ? (
             <Notice tone="success">
-              No clashes, and the balance covers this request.
+              No clashes, clubbing, or stretch violations; ready to submit.
             </Notice>
           ) : null}
 
           {crossYear && startYear ? (
             <Notice tone="warning">
-              This request starts in academic year {startYear.replace('-', '–')}; the
+              This request starts in academic year {academicYearLabel(startYear)}; the
               balance is checked against that year when you submit.
             </Notice>
           ) : null}
 
-          <div className="mt-4 border-t border-line pt-4">
-            <p className="text-stamp text-ink-400">What happens next</p>
-            <ol className="mt-2 space-y-1.5 text-[12px] leading-relaxed text-ink-500">
+          <div className="mt-4 space-y-2 border-t border-line pt-4">
+            <p className="text-stamp text-ink-400">Ordinance notes</p>
+            <p className="text-[12px] leading-relaxed text-ink-500">
+              {LEAVE_COPY.noClubbingNote}
+            </p>
+            <ol className="space-y-1 text-[12px] leading-relaxed text-ink-500">
               <li>
-                1. The faculty advisor recommends (the office verifies a professor&rsquo;s
-                own leave).
+                1. {isScholar ? 'Faculty Advisor recommends' : 'CQST Office verifies'}.
               </li>
-              <li>2. The Chairperson decides.</li>
-              <li>3. The approved record is available here and by email.</li>
+              <li>
+                2.{' '}
+                {sanctioningAuthority === 'dean_academics'
+                  ? 'Chairperson endorses and forwards for Dean (Academics) sanction.'
+                  : 'Chairperson, CQST sanctions.'}
+              </li>
+              <li>3. Official decision record &amp; QR seal are generated immediately.</li>
             </ol>
           </div>
         </div>
@@ -647,10 +1091,13 @@ function Row({
   strong?: boolean
 }) {
   return (
-    <div className="flex items-center justify-between px-4 py-2.5">
+    <div className="flex items-center justify-between gap-3 px-4 py-2.5">
       <dt className="text-[12px] text-ink-500">{label}</dt>
       <dd
-        className={cn('tnum font-mono text-[12px]', strong ? 'text-ink' : 'text-ink-500')}
+        className={cn(
+          'tnum text-right font-mono text-[12px]',
+          strong ? 'text-ink' : 'text-ink-500',
+        )}
       >
         {value}
       </dd>
@@ -682,7 +1129,7 @@ function Notice({
       )}
     >
       <Icon aria-hidden="true" className="mt-px size-3.5 shrink-0" />
-      {children}
+      <span>{children}</span>
     </p>
   )
 }

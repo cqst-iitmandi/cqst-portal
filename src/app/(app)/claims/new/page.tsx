@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { ArrowLeft } from 'lucide-react'
 
 import { ClaimForm } from '@/components/claims/claim-form'
-import { canRaiseFor as canRaiseForRole } from '@/lib/access'
+import { canRaiseFor as canRaiseForRole, canSubmitClaims } from '@/lib/access'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
 
@@ -12,11 +12,13 @@ export const metadata: Metadata = { title: 'Submit bills' }
 export default async function NewClaimPage() {
   const session = await requirePageAccess('/claims/new')
   const canRaiseFor = canRaiseForRole(session.roles)
+  const canSelfSubmit = canSubmitClaims(session.roles)
+  const requireOnBehalfOf = canRaiseFor && !canSelfSubmit
 
   const supabase = await createClient()
   let people: Array<{ id: string; full_name: string; email: string }> = []
 
-  if (canRaiseFor) {
+  if (canRaiseFor && session.status === 'active') {
     const { data } = await supabase
       .from('profiles')
       .select('id, full_name, email')
@@ -39,7 +41,7 @@ export default async function NewClaimPage() {
           All claims
         </Link>
         <h1 className="mt-3 font-display text-3xl leading-tight text-ink">
-          Submit bills
+          {requireOnBehalfOf ? 'Raise bill on behalf' : 'Submit bills'}
         </h1>
         <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-ink-500">
           One receipt per bill. Accepted formats are JPEG, PNG and PDF, up to
@@ -47,7 +49,20 @@ export default async function NewClaimPage() {
         </p>
       </div>
 
-      <ClaimForm canRaiseFor={canRaiseFor} people={people} />
+      {session.status !== 'active' ? (
+        <p
+          role="alert"
+          className="border-l-2 border-warning bg-warning-soft/50 px-4 py-3 text-[12px] text-warning"
+        >
+          Your account is not active, so new bills cannot be submitted.
+        </p>
+      ) : (
+        <ClaimForm
+          canRaiseFor={canRaiseFor}
+          requireOnBehalfOf={requireOnBehalfOf}
+          people={people}
+        />
+      )}
     </div>
   )
 }

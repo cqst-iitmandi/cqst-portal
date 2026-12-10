@@ -12,18 +12,20 @@ export interface TopbarUser {
   fullName: string
   email: string
   role: Role
+  roles?: readonly Role[]
   roleLabel: string
 }
 
 export function Topbar({ user }: { user: TopbarUser }) {
   const pathname = usePathname()
   const title = navLabelForPath(pathname) ?? 'Dashboard'
+  const navRoles = user.roles && user.roles.length > 0 ? user.roles : [user.role]
 
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-paper">
       <div className="mx-auto flex h-16 w-full max-w-[1240px] items-center gap-1.5 px-3 sm:gap-2 sm:px-5 lg:px-8">
         <MobileNav
-          roles={[user.role]}
+          roles={navRoles}
           user={{ fullName: user.fullName, roleLabel: user.roleLabel }}
         />
 

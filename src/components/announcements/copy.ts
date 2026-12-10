@@ -21,7 +21,15 @@ export function announcementKindLabel(kind: string): string {
   return ANNOUNCEMENT_KINDS.find((entry) => entry.value === kind)?.label ?? 'Announcement'
 }
 
-export const AUDIENCE_VALUES = ['all', 'phd', 'prof', 'office', 'project_staff'] as const
+export const AUDIENCE_VALUES = [
+  'all',
+  'advisees',
+  'phd',
+  'mtech',
+  'prof',
+  'office',
+  'project_staff',
+] as const
 
 export type AudiencePreset = (typeof AUDIENCE_VALUES)[number]
 
@@ -30,7 +38,9 @@ export const AUDIENCES: ReadonlyArray<{
   label: string
 }> = [
   { value: 'all', label: 'Everyone at the centre' },
+  { value: 'advisees', label: 'My advisees' },
   { value: 'phd', label: 'PhD scholars' },
+  { value: 'mtech', label: 'M.Tech (Research) scholars' },
   { value: 'prof', label: 'Faculty' },
   { value: 'office', label: 'Office staff' },
   { value: 'project_staff', label: 'Project staff' },
@@ -38,12 +48,12 @@ export const AUDIENCES: ReadonlyArray<{
 
 /**
  * `announcements.audience` admits `all | role | advisor_group | project | list`.
- * A single-role preset stores `role`, and `createAnnouncement` records the exact
- * role in `announcement_targets`, which is what the detail page reads back.
+ * Role presets store `role` and `createAnnouncement` records the exact role in
+ * `announcement_targets`; `advisees` stores `advisor_group`.
  */
 export function audienceColumn(preset: AudiencePreset): string {
   if (preset === 'all') return 'all'
-  if (preset === 'project_staff') return 'project'
+  if (preset === 'advisees') return 'advisor_group'
   return 'role'
 }
 

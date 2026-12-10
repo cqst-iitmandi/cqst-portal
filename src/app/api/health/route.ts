@@ -1,4 +1,4 @@
-import { createClient } from '@/lib/supabase/server'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { env } from '@/lib/env'
 
 export const runtime = 'nodejs'
@@ -26,17 +26,21 @@ export async function GET(): Promise<Response> {
   let storage = false
 
   if (checks.configured) {
+    // Anon privileges on public tables/storage are revoked; use the service-role
+    // client when configured to verify real database & storage reachability.
+    const useAdmin = Boolean(env.supabaseSecretKey)
+
     try {
-      const supabase = await createClient()
-      const { error } = await supabase.from('rooms').select('id').limit(1)
+      const client = useAdmin ? createAdminClient() : await createClient()
+      const { error } = await client.from('rooms').select('id').limit(1)
       database = !error
     } catch {
       database = false
     }
 
     try {
-      const supabase = await createClient()
-      const { error } = await supabase.storage.from('avatars').list('', { limit: 1 })
+      const client = useAdmin ? createAdminClient() : await createClient()
+      const { error } = await client.storage.from('avatars').list('', { limit: 1 })
       storage = !error
     } catch {
       storage = false

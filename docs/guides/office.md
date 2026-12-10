@@ -21,12 +21,13 @@ You are trusted with personal data and with the audit trail. Every action you ta
 
 ## What you can do
 
-- Invite and edit accounts for PhD scholars, professors and the chair. Invitations are single use and expire after 72 hours.
-- Invite project staff, and see the professor's approved membership before payroll acts on it.
+- Invite and edit accounts for M.Tech and PhD scholars, professors and the chair. Invitations are single use and expire after 72 hours.
+- Invite project staff, and nominate pending project members (the PI or chair approves).
 - Reset a password by sending a single-use link, force a password change, and revoke active sessions.
 - Hold, block or reactivate any account below super administrator, with a mandatory reason. Blocking ends sessions immediately; a hold lets the person sign in and read but not submit or approve.
 - Transfer the chair role in one atomic action: the outgoing chair becomes a professor, the incoming person becomes chair, both sessions refresh, both are notified.
 - Confirm, decline or cancel hall bookings, and block a room for maintenance or an institute event.
+- Raise a leave request or a bill (`/claims/new`) on behalf of an active member with a mandatory reason; raise and cancel your own leave.
 - Review, approve or settle bills against their receipts.
 - Print, certify and export records, and verify any record's hash.
 - Recover the unparsed-email triage queue: decide what a message belongs to, or leave it for a human decision.
@@ -36,22 +37,22 @@ You are trusted with personal data and with the audit trail. Every action you ta
 
 ## What you cannot do
 
-- You cannot decide, recommend, return or force a leave request. The chair decides every request; a queue that looks idle is not permission.
-- You cannot submit bills. Claims come from PhD scholars, project staff and professors; you review and settle them.
-- You cannot create, edit, hold or block a `super_admin` account, and you cannot grant `super_admin`.
-- You cannot grant or revoke roles, other than the chair transfer, and you cannot edit your own role.
+- You cannot decide, recommend (except stage 1 on non-self faculty/office leave), return or force a scholar's leave request. The chair decides every request.
+- You cannot submit your own bills (`/claims/new` is proxy-only for office staff). Claims come from PhD/M.Tech scholars, project staff and professors; you review, raise on behalf with a reason, and settle them.
+- You cannot create, edit, hold or block a `super_admin` account, and you cannot grant or revoke any role (only `chair` transfer is available to office).
+- You cannot approve project membership directly (you may nominate a `pending` member; the PI, co-PI, chair or super administrator approves).
 - You cannot change leave policy, thresholds, email templates, senders or system settings. Those are the super administrator's.
 - You cannot see, set or display a password. A reset link is the only mechanism.
 - You cannot alter an approval after it is sealed, and you cannot hide an account action from the audit log.
-- You cannot wait for a chair approval on a booking: there is no chair stage. You confirm it, or it auto-confirms for senior roles.
+- You cannot wait for a chair approval on a booking: there is no chair stage. The office (or a super administrator) confirms or declines it.
 
 ## Common tasks
 
-### 1. Invite a new PhD scholar or professor
+### 1. Invite a new scholar or professor
 
-1. **Open Administration → Users** and choose **Invite**.
-2. Enter the institutional email. It must end in `iitmandi.ac.in` or `students.iitmandi.ac.in` unless a super administrator has flagged the account as external.
-3. Choose the role: `phd` for a scholar, `prof` for faculty, `office` for office staff. Do not add `chair` here; the chair role is transferred, not invited, and only one account holds it.
+1. **Open Administration → Users** and choose **New account**.
+2. Enter the institutional email. It must end in `iitmandi.ac.in` or `students.iitmandi.ac.in` unless configured in `ALLOWED_EMAIL_DOMAINS`.
+3. Choose the role: `phd` or `mtech` for a scholar, `prof` for faculty, `office` for office staff, or `chair` when onboarding a chair directly (for transitions use **Transfer chair**).
 4. Add the person's full name and, for a scholar, their advisor. The advisor is what makes leave routable; a scholar without one cannot submit.
 5. Send the invitation. It is valid for 72 hours and can be used once.
 6. Ask the person to set a password of at least 12 characters and, for a professor, to enrol MFA at first sign-in.

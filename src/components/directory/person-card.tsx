@@ -18,6 +18,7 @@ const SHORT_ROLE: Record<RoleKey, string> = {
   prof: 'Faculty',
   office: 'Office',
   phd: 'PhD',
+  mtech: 'M.Tech',
   project_staff: 'Project staff',
 }
 

@@ -34,6 +34,12 @@ const CENTRE_ROLES = [
   'office',
 ] as const satisfies readonly RoleKey[]
 
+/** Roles permitted to approve or end project memberships directly (office nominates only). */
+const MEMBER_DECISION_ROLES = [
+  'super_admin',
+  'chair',
+] as const satisfies readonly RoleKey[]
+
 const MEMBER_ROLES = ['pi', 'co_pi', 'jrf', 'srf', 'ra', 'staff'] as const
 const ENDED_STATUSES = ['inactive', 'rejected'] as const
 
@@ -172,6 +178,37 @@ async function authoriseMemberChange(
   }
 }
 
+async function authoriseMemberDecision(
+  supabase: Client,
+  projectId: string,
+  session: SessionUser,
+): Promise<
+  | { ok: true; project: { id: string; pi_id: string | null } }
+  | { ok: false; message: string }
+> {
+  const { data: project } = await supabase
+    .from('projects')
+    .select('id, pi_id')
+    .eq('id', projectId)
+    .maybeSingle()
+
+  if (!project) {
+    return { ok: false, message: 'That project is not available to you.' }
+  }
+
+  if (
+    hasAnyRole(session.roles, MEMBER_DECISION_ROLES) ||
+    (await isProjectLead(supabase, project, session))
+  ) {
+    return { ok: true, project }
+  }
+
+  return {
+    ok: false,
+    message: 'Only the project lead, the chair or an administrator can approve or end members.',
+  }
+}
+
 /**
  * Create a project. The PI defaults to the creator; the office (and the super
  * admin) may nominate another active member instead.
@@ -180,6 +217,9 @@ export async function createProject(input: unknown): Promise<CreateProjectResult
   const session = await getSession()
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only active members can create a project.' }
   }
 
   if (!hasAnyRole(session.roles, CREATE_ROLES)) {
@@ -260,6 +300,9 @@ export async function addProjectMember(input: unknown): Promise<ProjectMemberRes
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
   }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Your account is not active.' }
+  }
 
   const parsed = addMemberSchema.safeParse(input)
   if (!parsed.success) {
@@ -322,11 +365,14 @@ export async function addProjectMember(input: unknown): Promise<ProjectMemberRes
   return { ok: true }
 }
 
-/** Approve a pending membership. The project lead or the centre may do this. */
+/** Approve a pending membership. Only the project lead, chair or super admin may do this. */
 export async function approveProjectMember(input: unknown): Promise<ProjectMemberResult> {
   const session = await getSession()
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Your account is not active.' }
   }
 
   const parsed = memberIdSchema.safeParse(input)
@@ -350,7 +396,7 @@ export async function approveProjectMember(input: unknown): Promise<ProjectMembe
     return { ok: false, message: 'Only a pending membership can be approved.' }
   }
 
-  const permission = await authoriseMemberChange(supabase, member.project_id, session)
+  const permission = await authoriseMemberDecision(supabase, member.project_id, session)
   if (!permission.ok) return permission
 
   const { data: updated, error } = await supabase
@@ -384,6 +430,9 @@ export async function endProjectMember(input: unknown): Promise<ProjectMemberRes
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
   }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Your account is not active.' }
+  }
 
   const parsed = endMemberSchema.safeParse(input)
   if (!parsed.success) {
@@ -406,7 +455,7 @@ export async function endProjectMember(input: unknown): Promise<ProjectMemberRes
     return { ok: false, message: 'That membership has already ended.' }
   }
 
-  const permission = await authoriseMemberChange(supabase, member.project_id, session)
+  const permission = await authoriseMemberDecision(supabase, member.project_id, session)
   if (!permission.ok) return permission
 
   const leftOn = parsed.data.leftOn ?? todayISO()

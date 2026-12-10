@@ -1,3 +1,4 @@
+import { constantTimeEqual } from '@/lib/crypto'
 import { env } from '@/lib/env'
 import { getEmailProvider } from '@/server/email'
 
@@ -13,7 +14,8 @@ export const dynamic = 'force-dynamic'
  */
 export async function POST(request: Request): Promise<Response> {
   const provided = request.headers.get('x-probe-secret')
-  if (!env.signingSecret || provided !== env.signingSecret) {
+  const secret = env.signingSecret
+  if (!secret || !provided || !constantTimeEqual(provided, secret)) {
     return Response.json({ ok: false, error: 'Unauthorized.' }, { status: 401 })
   }
 

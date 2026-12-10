@@ -6,10 +6,14 @@ import { z } from 'zod'
 
 import { canRaiseFor } from '@/lib/access'
 import { sha256Hex } from '@/lib/crypto'
+import { hasAnyRole, hasRole, type RoleKey } from '@/lib/rbac'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
-import { getSession } from '@/server/auth/session'
+import { getSession, type SessionUser } from '@/server/auth/session'
 import {
+  academicYearFor,
   leaveRequestSchema,
+  sanctioningAuthorityFor,
+  todayIST,
   validateLeaveRequest,
   type Balance,
   type LeaveWindow,
@@ -17,10 +21,12 @@ import {
 import type { TablesInsert, TablesUpdate } from '@/types/database'
 
 import {
-  academicYearFor,
   canDecideNow,
+  readAllTypeUsage,
+  readApplicantMeta,
   readBalance,
   readLiveWindows,
+  readTypeUsage,
 } from '@/components/leave/data'
 import type {
   CancelLeaveResult,
@@ -32,10 +38,10 @@ import type {
 /**
  * Leave mutations.
  *
- * Every action re-derives identity from the session and re-validates its input:
+ * Every action re-derives identity from the session, verifies active account
+ * status (and AAL2 for privileged approvers), and re-validates its input:
  * a `userId`, a `ref`, a day count or a status arriving from the browser is
- * never trusted. Postgres remains the authority — the RLS policies, the day
- * trigger and the balance trigger all run underneath this code.
+ * never trusted. Postgres remains the authority.
  */
 
 const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
@@ -47,6 +53,14 @@ const MIME_EXTENSION: Record<string, string> = {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const SCHOLAR_ROLES: readonly RoleKey[] = ['phd', 'mtech', 'project_staff']
+const SELF_LEAVE_ROLES: readonly RoleKey[] = [
+  'phd',
+  'mtech',
+  'project_staff',
+  'prof',
+  'office',
+]
 
 const decisionSchema = z.object({
   requestId: z.string().regex(UUID, 'Unknown request.'),
@@ -58,6 +72,29 @@ const cancelSchema = z.object({
   requestId: z.string().regex(UUID, 'Unknown request.'),
   reason: z.string().trim().min(5, 'Say why you are withdrawing the request.').max(500),
 })
+
+function inactiveStatusMessage(status: SessionUser['status']): string {
+  switch (status) {
+    case 'blocked':
+      return 'This account is blocked. Contact the CQST office.'
+    case 'suspended':
+      return 'This account is suspended. Contact the CQST office.'
+    case 'on_hold':
+      return 'This account is on hold and cannot submit or decide requests. Contact the CQST office.'
+    case 'alumni':
+      return 'Alumni accounts have read-only historical access and cannot submit or decide requests.'
+    default:
+      return 'Only active accounts may perform this action.'
+  }
+}
+
+function requiresMfaStepUp(session: SessionUser): boolean {
+  const withMfa = session as SessionUser & {
+    mfaRequired?: boolean
+    aal?: string | null
+  }
+  return Boolean(withMfa.mfaRequired) && withMfa.aal !== 'aal2'
+}
 
 function optionalText(value: FormDataEntryValue | null): string | undefined {
   const text = typeof value === 'string' ? value.trim() : ''
@@ -92,7 +129,7 @@ function sniffMime(bytes: Uint8Array): string | null {
 
 function academicYearOf(isoDate: string): string {
   const parsed = new Date(`${isoDate.slice(0, 10)}T00:00:00Z`)
-  return academicYearFor(Number.isNaN(parsed.getTime()) ? new Date() : parsed)
+  return academicYearFor(Number.isNaN(parsed.getTime()) ? undefined : parsed)
 }
 
 function refTail(ref: string | null, id: string): string {
@@ -103,8 +140,7 @@ function refTail(ref: string | null, id: string): string {
  * Remove a draft and anything written beside it.
  *
  * `leave_requests` has no DELETE policy for the authenticated role, so cleanup
- * after a failed submission uses the service-role client. The window is a few
- * statements inside the same action that created the row.
+ * after a failed submission uses the service-role client.
  */
 async function discardDraft(draftId: string, storagePath: string | null) {
   try {
@@ -114,8 +150,7 @@ async function discardDraft(draftId: string, storagePath: string | null) {
     }
     await admin.from('leave_requests').delete().eq('id', draftId)
   } catch {
-    // Nothing better to do: the caller already has the failure message, and the
-    // row remains visible to the office as a draft rather than vanishing.
+    // Failure is already surfaced to the caller.
   }
 }
 
@@ -135,8 +170,8 @@ async function contextFor(
 
 /**
  * The live calculator calls this when the office picks a different person. It
- * is a read, but it lives here because it shares the same authorisation rule as
- * submission: yourself, or someone the office may raise for.
+ * shares the same authorisation rule as submission: yourself, or someone the
+ * office may raise for.
  */
 export async function previewLeaveContext(
   applicantId: string,
@@ -144,8 +179,8 @@ export async function previewLeaveContext(
 ): Promise<PreviewLeaveResult> {
   const session = await getSession()
   if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
-  if (session.status === 'blocked') {
-    return { ok: false, message: 'This account is blocked. Contact the CQST office.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: inactiveStatusMessage(session.status) }
   }
 
   const parsed = z.string().regex(UUID).safeParse(applicantId)
@@ -160,31 +195,44 @@ export async function previewLeaveContext(
       ? academicYearOf(startsOn)
       : academicYearFor()
 
-  const context = await contextFor(parsed.data, year)
-  return { ok: true, ...context }
+  const supabase = await createClient()
+  const [{ balance, existing }, typeUsage, meta] = await Promise.all([
+    contextFor(parsed.data, year),
+    readAllTypeUsage(supabase, parsed.data, year),
+    readApplicantMeta(parsed.data),
+  ])
+
+  if (meta.status !== 'active') {
+    return {
+      ok: false,
+      message: 'Selected applicant account is not active and cannot take new leave.',
+    }
+  }
+
+  return {
+    ok: true,
+    balance,
+    existing,
+    applicantRoles: meta.roles,
+    typeUsage,
+    joinedOn: meta.joinedOn,
+    fundingSource: meta.fundingSource,
+    hasActivePrimaryAdvisor: meta.hasActivePrimaryAdvisor,
+  }
 }
 
 /**
  * Create and submit a request in one go.
- *
- * The insert policy only permits a draft, and the balance trigger only counts
- * non-draft statuses, so the row is created as a draft and then advanced in the
- * same action. A failure at any point after the insert removes the draft again.
  */
 export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeaveResult> {
   const session = await getSession()
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
   }
-  if (session.status === 'blocked') {
-    return { ok: false, message: 'This account is blocked. Contact the CQST office.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: inactiveStatusMessage(session.status) }
   }
 
-  /*
-   * Proxy entry. Only the office (or the super admin as controller) may raise a
-   * request for someone else, and it must carry a reason. A professor raises
-   * only their own leave.
-   */
   const onBehalfRaw = optionalText(formData.get('onBehalfOf')) ?? ''
   const note = optionalText(formData.get('raisedByNote')) ?? ''
   const isProxy = onBehalfRaw.length > 0 && onBehalfRaw !== session.id
@@ -205,9 +253,41 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
         message: 'Say why you are raising this request on their behalf.',
       }
     }
+  } else {
+    if (
+      hasRole(session.roles, 'chair') ||
+      !hasAnyRole(session.roles, SELF_LEAVE_ROLES)
+    ) {
+      return {
+        ok: false,
+        message:
+          hasRole(session.roles, 'chair')
+            ? 'The Chairperson cannot self-submit leave here. Contact the CQST office.'
+            : 'Your role cannot submit a self-leave request.',
+      }
+    }
   }
 
   const applicantId = isProxy ? onBehalfRaw : session.id
+
+  const applicantMeta = await readApplicantMeta(applicantId)
+  if (applicantMeta.status !== 'active') {
+    return {
+      ok: false,
+      message: 'The applicant account is not active and cannot submit leave.',
+    }
+  }
+
+  if (
+    hasAnyRole(applicantMeta.roles, SCHOLAR_ROLES) &&
+    !applicantMeta.hasActivePrimaryAdvisor
+  ) {
+    return {
+      ok: false,
+      message:
+        'No active primary Faculty Advisor is assigned to this scholar. Contact the CQST office to assign an advisor before submitting leave.',
+    }
+  }
 
   const parsed = leaveRequestSchema.safeParse({
     leaveType: formData.get('leaveType'),
@@ -216,8 +296,18 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     halfDayStart: formData.get('halfDayStart') === 'true',
     halfDayEnd: formData.get('halfDayEnd') === 'true',
     reason: formData.get('reason'),
+    leavingStation: formData.get('leavingStation') === 'true',
     destination: optionalText(formData.get('destination')),
     contactDuringLeave: optionalText(formData.get('contactDuringLeave')),
+    taDutyHeld: formData.get('taDutyHeld') === 'true',
+    taSupervisorName: optionalText(formData.get('taSupervisorName')),
+    taArrangement: optionalText(formData.get('taArrangement')),
+    apcDcNote: optionalText(formData.get('apcDcNote')),
+    medicalOfficerVerified: formData.get('medicalOfficerVerified') === 'true',
+    fitnessCertificateSubmitted: formData.get('fitnessCertificateSubmitted') === 'true',
+    emergencyException: formData.get('emergencyException') === 'true',
+    emergencyReason: optionalText(formData.get('emergencyReason')),
+    priorSanctionAcknowledged: formData.get('priorSanctionAcknowledged') === 'true',
   })
 
   if (!parsed.success) {
@@ -234,13 +324,24 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     return { ok: false, message: 'The document is over 10 MB.' }
   }
 
+  const supabase = await createClient()
   const academicYear = academicYearOf(parsed.data.startsOn)
-  const { balance, existing } = await contextFor(applicantId, academicYear)
+
+  const [{ balance, existing }, typeUsage] = await Promise.all([
+    contextFor(applicantId, academicYear),
+    readTypeUsage(supabase, applicantId, parsed.data.leaveType, academicYear),
+  ])
 
   const validation = validateLeaveRequest(parsed.data, {
     balance,
     existing,
     hasDocument: file !== null,
+    typeUsedDays: typeUsage.ayDays,
+    priorLifetimeUses: typeUsage.lifetimeCount,
+    today: todayIST(),
+    applicantRoles: applicantMeta.roles,
+    emergencyException: parsed.data.emergencyException,
+    emergencyReason: parsed.data.emergencyReason,
   })
 
   if (!validation.ok) {
@@ -250,9 +351,9 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     }
   }
 
-  const supabase = await createClient()
+  const sanctioningAuthority = sanctioningAuthorityFor(parsed.data.leaveType)
 
-  const draftPayload = {
+  const draftPayload: TablesInsert<'leave_requests'> = {
     applicant_id: applicantId,
     leave_type: parsed.data.leaveType,
     starts_on: parsed.data.startsOn,
@@ -264,12 +365,25 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     contact_during_leave: parsed.data.contactDuringLeave ?? null,
     status: 'draft',
     current_stage: 0,
-    // Not in LeaveRequestRow yet (migration 0009); NOT NULL in the database and
-    // required by the insert policy, so every request carries them.
     raised_by: session.id,
     on_behalf_of: applicantId,
     raised_by_note: isProxy ? note : null,
-  } as unknown as TablesInsert<'leave_requests'>
+    leaving_station: parsed.data.leavingStation,
+    ta_duty_held: parsed.data.taDutyHeld,
+    ta_supervisor_name: parsed.data.taDutyHeld
+      ? (parsed.data.taSupervisorName ?? null)
+      : null,
+    ta_arrangement: parsed.data.taDutyHeld ? (parsed.data.taArrangement ?? null) : null,
+    apc_dc_note: parsed.data.apcDcNote ?? null,
+    medical_officer_verified: parsed.data.medicalOfficerVerified,
+    fitness_certificate_submitted: parsed.data.fitnessCertificateSubmitted,
+    emergency_exception: parsed.data.emergencyException,
+    emergency_reason: parsed.data.emergencyException
+      ? (parsed.data.emergencyReason ?? null)
+      : null,
+    sanctioning_authority: sanctioningAuthority,
+    prior_sanction_acknowledged: parsed.data.priorSanctionAcknowledged,
+  }
 
   const { data: draft, error: draftError } = await supabase
     .from('leave_requests')
@@ -299,11 +413,10 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     }
 
     const extension = MIME_EXTENSION[mime] ?? 'bin'
-    // The storage policy keys on the first path segment being the uploader, so
-    // the path starts with the session uid even for a proxy request.
-    const path = `${session.id}/${draft.id}/${randomUUID()}.${extension}`
+    const path = `${applicantId}/${draft.id}/${randomUUID()}.${extension}`
+    const storageClient = isProxy ? createAdminClient() : supabase
 
-    const { error: uploadError } = await supabase.storage
+    const { error: uploadError } = await storageClient.storage
       .from('documents')
       .upload(path, buffer, { contentType: mime, upsert: false })
 
@@ -336,14 +449,6 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     submitted_at: new Date().toISOString(),
   }
 
-  /*
-   * A self-raised request moves through the applicant's own update policy. A
-   * proxy request cannot: `leave_requests_update_own` is pinned to
-   * `applicant_id = auth.uid()`, and the decision policy needs an approver turn
-   * that a fresh draft does not have. This is the one write with no policy path,
-   * so it uses the service-role client after the insert policy has already
-   * fixed the owner.
-   */
   const writer = isProxy ? createAdminClient() : supabase
 
   const { data: advanced, error: advanceError } = await writer
@@ -373,10 +478,6 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
 
 /**
  * Record a decision and move the request.
- *
- * The approval row is written first, because it is the evidence; the request row
- * is only moved once that succeeds. If the move fails, the evidence row is
- * removed again so the trail never claims a decision that did not take effect.
  */
 export async function decideLeave(
   requestId: string,
@@ -387,8 +488,15 @@ export async function decideLeave(
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
   }
-  if (session.status === 'blocked') {
-    return { ok: false, message: 'This account is blocked. Contact the CQST office.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: inactiveStatusMessage(session.status) }
+  }
+  if (requiresMfaStepUp(session)) {
+    return {
+      ok: false,
+      message:
+        'Two-factor authentication (AAL2) is required to decide leave requests. Complete MFA verification first.',
+    }
   }
 
   const parsed = decisionSchema.safeParse({ requestId, decision, comments })
@@ -418,6 +526,13 @@ export async function decideLeave(
 
   if (!request) {
     return { ok: false, message: 'That request no longer exists.' }
+  }
+
+  if (request.applicant_id === session.id) {
+    return {
+      ok: false,
+      message: 'You cannot approve, return, or reject your own leave request.',
+    }
   }
 
   if (request.status !== 'advisor_review' && request.status !== 'chair_review') {
@@ -495,8 +610,6 @@ export async function decideLeave(
 
   if (updateError || !updated) {
     try {
-      // Insert-only table: removing our own row is the only way back, and the
-      // authenticated role has no DELETE grant, so this needs the service role.
       const admin = createAdminClient()
       await admin.from('leave_approvals').delete().eq('id', approval.id)
     } catch {
@@ -514,16 +627,14 @@ export async function decideLeave(
   revalidatePath('/approvals')
   revalidatePath('/leave')
   revalidatePath(`/leave/${tail}`)
+  revalidatePath(`/leave/${tail}/record`)
+  revalidatePath(`/verify/${tail}`)
 
   return { ok: true, status: updated.status }
 }
 
 /**
  * Withdraw a request the applicant still owns.
- *
- * The database only lets an applicant move a draft, a returned request or one
- * sitting with the advisor, so a request already with the Chairperson cannot be
- * withdrawn from the portal — the applicant must speak to the office.
  */
 export async function cancelLeave(
   requestId: string,
@@ -533,8 +644,8 @@ export async function cancelLeave(
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
   }
-  if (session.status === 'blocked') {
-    return { ok: false, message: 'This account is blocked. Contact the CQST office.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: inactiveStatusMessage(session.status) }
   }
 
   const parsed = cancelSchema.safeParse({ requestId, reason })
@@ -557,7 +668,6 @@ export async function cancelLeave(
     return { ok: false, message: 'That request no longer exists.' }
   }
 
-  // Identity comes from the row, not the request body.
   if (request.applicant_id !== session.id) {
     return { ok: false, message: 'Only the applicant can withdraw a request.' }
   }
@@ -580,6 +690,7 @@ export async function cancelLeave(
     .from('leave_requests')
     .update({
       status: 'withdrawn',
+      current_stage: 0,
       cancelled_at: new Date().toISOString(),
       cancellation_reason: parsed.data.reason,
     })
@@ -598,6 +709,7 @@ export async function cancelLeave(
   const tail = refTail(request.ref, request.id)
   revalidatePath('/leave')
   revalidatePath(`/leave/${tail}`)
+  revalidatePath(`/leave/${tail}/record`)
   revalidatePath('/approvals')
 
   return { ok: true }

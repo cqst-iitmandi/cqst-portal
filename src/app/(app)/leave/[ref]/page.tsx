@@ -1,13 +1,25 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { ArrowLeft, FileText, Paperclip } from 'lucide-react'
+import { ArrowLeft, FileText, Paperclip, Printer, ShieldCheck } from 'lucide-react'
 
+import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp } from '@/components/ui/stamp'
 import { CancelLeaveForm } from '@/components/leave/cancel-leave-form'
 import { DecisionForm } from '@/components/leave/decision-form'
+import {
+  academicYearLabel,
+  daysLabel,
+  formatMoment,
+  formatRange,
+  LEAVE_COPY,
+  leaveTypeLabel,
+  sanctioningAuthorityLabel,
+  STATUS_LABELS,
+  statusVariant,
+} from '@/components/leave/copy'
 import {
   academicYearFor,
   canDecideNow,
@@ -18,27 +30,33 @@ import {
   listApprovals,
   listAttachments,
   namesFor,
+  readApplicantMeta,
   readBalance,
 } from '@/components/leave/data'
-import {
-  daysLabel,
-  formatMoment,
-  formatRange,
-  leaveTypeLabel,
-  STATUS_LABELS,
-  statusVariant,
-} from '@/components/leave/copy'
 import { TimelineRail, type TimelineStep } from '@/components/leave/timeline-rail'
 import { createClient } from '@/lib/supabase/server'
 import { pluralise } from '@/lib/utils'
 import { requirePageAccess } from '@/server/auth/guard'
-import { availableDays } from '@/server/services/leave-policy'
+import type { SessionUser } from '@/server/auth/session'
+import {
+  availableDays,
+  LEAVE_TYPE_CONFIG,
+  type LeaveTypeKey,
+} from '@/server/services/leave-policy'
 
 export const metadata: Metadata = {
   title: 'Leave request',
 }
 
 const WITHDRAWABLE = new Set(['draft', 'returned', 'advisor_review'])
+
+function requiresMfaStepUp(session: SessionUser): boolean {
+  const withMfa = session as SessionUser & {
+    mfaRequired?: boolean
+    aal?: string | null
+  }
+  return Boolean(withMfa.mfaRequired) && withMfa.aal !== 'aal2'
+}
 
 export default async function LeaveDetailPage({
   params,
@@ -55,34 +73,36 @@ export default async function LeaveDetailPage({
   const year =
     record.academicYear ?? academicYearFor(new Date(`${record.startsOn}T00:00:00Z`))
 
-  const [names, faculty, approvals, attachments, balance] = await Promise.all([
-    namesFor(
-      supabase,
-      [record.applicantId, record.raisedBy, record.onBehalfOf].filter(
-        (id): id is string => id !== null,
+  const [names, faculty, approvals, attachments, balance, applicantMeta] =
+    await Promise.all([
+      namesFor(
+        supabase,
+        [record.applicantId, record.raisedBy, record.onBehalfOf].filter(
+          (id): id is string => id !== null,
+        ),
       ),
-    ),
-    isFacultyApplicant(supabase, record.applicantId),
-    listApprovals(supabase, record.id),
-    listAttachments(supabase, record.id),
-    readBalance(supabase, record.applicantId, year),
-  ])
+      isFacultyApplicant(supabase, record.applicantId),
+      listApprovals(supabase, record.id),
+      listAttachments(supabase, record.id),
+      readBalance(supabase, record.applicantId, year),
+      readApplicantMeta(record.applicantId),
+    ])
 
   const approverNames = await namesFor(
     supabase,
     approvals.map((approval) => approval.approverId),
   )
 
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('roll_number')
-    .eq('id', record.applicantId)
-    .maybeSingle()
-
   const applicant = names.get(record.applicantId) ?? null
   const proxy = isProxyRequest(record)
   const raiser = record.raisedBy ? (names.get(record.raisedBy) ?? null) : null
   const isApplicant = record.applicantId === session.id
+  const tail = record.ref?.split('/').pop() ?? record.id
+  const typeConfig =
+    record.leaveType in LEAVE_TYPE_CONFIG
+      ? LEAVE_TYPE_CONFIG[record.leaveType as LeaveTypeKey]
+      : null
+  const countsAgainstQuota = typeConfig ? typeConfig.countsAgainstQuota : true
 
   const chain = chainFor(faculty)
   const currentAttempt = approvals.filter(
@@ -114,7 +134,9 @@ export default async function LeaveDetailPage({
         ? faculty
           ? 'Office verification'
           : 'Advisor recommendation'
-        : 'Chairperson decision'
+        : record.sanctioningAuthority === 'dean_academics'
+          ? 'Chairperson endorsement (for Dean Academics)'
+          : 'Chairperson sanction'
 
     if (decision) {
       steps.push({
@@ -157,22 +179,26 @@ export default async function LeaveDetailPage({
   }
 
   const pendingHold =
-    record.status === 'submitted' ||
-    record.status === 'advisor_review' ||
-    record.status === 'chair_review'
+    countsAgainstQuota &&
+    (record.status === 'submitted' ||
+      record.status === 'advisor_review' ||
+      record.status === 'chair_review')
 
   const usedHold =
-    record.status === 'approved' ||
-    record.status === 'active' ||
-    record.status === 'completed'
+    countsAgainstQuota &&
+    (record.status === 'approved' ||
+      record.status === 'active' ||
+      record.status === 'completed')
 
   const availableNow = availableDays(balance)
   const releasedIfClosed = availableNow + (pendingHold ? record.totalDays : 0)
 
   const live = record.status === 'advisor_review' || record.status === 'chair_review'
-  const canDecide = live
-    ? await canDecideNow(supabase, session, record.applicantId, record.currentStage)
-    : false
+  const canDecide =
+    live && !isApplicant && session.status === 'active'
+      ? await canDecideNow(supabase, session, record.applicantId, record.currentStage)
+      : false
+  const mfaBlocked = canDecide && requiresMfaStepUp(session)
 
   const awaitingLabel =
     record.currentStage === 1
@@ -209,11 +235,28 @@ export default async function LeaveDetailPage({
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <StatusStamp variant={statusVariant(record.status)}>
               {STATUS_LABELS[record.status]}
             </StatusStamp>
             {proxy ? <StatusStamp variant="info">On behalf</StatusStamp> : null}
+            {record.emergencyException ? (
+              <StatusStamp variant="pending">Emergency notice</StatusStamp>
+            ) : null}
+            <Link
+              href={`/leave/${tail}/record`}
+              className={buttonVariants({ variant: 'outline', size: 'sm' })}
+            >
+              <Printer aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
+              {LEAVE_COPY.printRecord}
+            </Link>
+            <Link
+              href={`/verify/${tail}`}
+              className={buttonVariants({ variant: 'ghost', size: 'sm' })}
+            >
+              <ShieldCheck aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
+              {LEAVE_COPY.verifyLink}
+            </Link>
           </div>
         </div>
       </div>
@@ -245,10 +288,21 @@ export default async function LeaveDetailPage({
             <CardHeader>
               <CardTitle className="text-base">Reason</CardTitle>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-3">
               <p className="text-[13px] leading-relaxed whitespace-pre-line text-ink-600">
                 {record.reason}
               </p>
+              {record.emergencyException && record.emergencyReason ? (
+                <div className="border-l-2 border-warning bg-warning-soft/40 px-3 py-2 text-[12px] text-ink-600">
+                  <p className="text-stamp text-warning">Emergency exception reason</p>
+                  <p className="mt-1">{record.emergencyReason}</p>
+                </div>
+              ) : null}
+              {record.leaveType === 'medical' ? (
+                <p className="border-l-2 border-info bg-info-soft/40 px-3 py-2 text-[12px] text-ink-600">
+                  {LEAVE_COPY.medicalNotice}
+                </p>
+              ) : null}
             </CardContent>
           </Card>
 
@@ -258,30 +312,45 @@ export default async function LeaveDetailPage({
                 <CardTitle className="text-base">Your decision</CardTitle>
                 <p className="text-[12px] text-ink-500">
                   {record.currentStage === 2
-                    ? 'Final decision at the chair stage.'
+                    ? record.sanctioningAuthority === 'dean_academics'
+                      ? 'Chair endorsement for Dean (Academics) sanction.'
+                      : 'Final decision at the chair stage.'
                     : faculty
                       ? 'Verify your colleague’s leave for the Chairperson.'
                       : 'Recommend or return it to your advisee.'}
                 </p>
               </CardHeader>
               <CardContent>
-                <DecisionForm
-                  requestId={record.id}
-                  reference={record.ref ?? record.id}
-                  finalStage={record.currentStage === 2}
-                  approveLabel={
-                    record.currentStage === 2
-                      ? undefined
-                      : faculty
-                        ? 'Verify for the chair'
-                        : 'Recommend'
-                  }
-                />
+                {mfaBlocked ? (
+                  <p className="border-l-2 border-warning bg-warning-soft/50 px-3 py-2 text-[12px] text-warning">
+                    Two-factor authentication (AAL2) is required before you can record a
+                    leave decision.{' '}
+                    <Link href="/mfa" className="underline underline-offset-4">
+                      Verify MFA
+                    </Link>
+                    .
+                  </p>
+                ) : (
+                  <DecisionForm
+                    requestId={record.id}
+                    reference={record.ref ?? record.id}
+                    finalStage={record.currentStage === 2}
+                    approveLabel={
+                      record.currentStage === 2
+                        ? record.sanctioningAuthority === 'dean_academics'
+                          ? 'Endorse & forward'
+                          : undefined
+                        : faculty
+                          ? 'Verify for the chair'
+                          : 'Recommend'
+                    }
+                  />
+                )}
               </CardContent>
             </Card>
           ) : null}
 
-          {isApplicant && WITHDRAWABLE.has(record.status) ? (
+          {isApplicant && session.status === 'active' && WITHDRAWABLE.has(record.status) ? (
             <Card>
               <CardHeader>
                 <CardTitle className="text-base">Withdraw</CardTitle>
@@ -343,10 +412,23 @@ export default async function LeaveDetailPage({
             </CardHeader>
             <CardContent className="space-y-3 text-[12px]">
               <DetailRow label="Applicant" value={applicant?.fullName ?? 'Unknown'} />
-              {profile?.roll_number ? (
-                <DetailRow label="Roll number" value={profile.roll_number} />
+              {applicantMeta.rollNumber ? (
+                <DetailRow label="Roll number" value={applicantMeta.rollNumber} />
               ) : null}
               <DetailRow label="Designation" value={applicant?.roleTitle ?? 'Member'} />
+              {applicantMeta.primaryAdvisorName ? (
+                <DetailRow
+                  label="Faculty Advisor"
+                  value={applicantMeta.primaryAdvisorName}
+                />
+              ) : null}
+              {applicantMeta.fundingSource ? (
+                <DetailRow label="Funding source" value={applicantMeta.fundingSource} />
+              ) : null}
+              <DetailRow
+                label="Sanctioning authority"
+                value={sanctioningAuthorityLabel(record.sanctioningAuthority)}
+              />
               <DetailRow label="Raised" value={formatMoment(record.createdAt)} />
               <DetailRow label="Submitted" value={formatMoment(record.submittedAt)} />
               <DetailRow
@@ -356,12 +438,45 @@ export default async function LeaveDetailPage({
               {record.decidedAt ? (
                 <DetailRow label="Decided" value={formatMoment(record.decidedAt)} />
               ) : null}
+              <DetailRow
+                label="Leaving station"
+                value={record.leavingStation ? 'Yes' : 'No (on campus)'}
+              />
               {record.destination ? (
                 <DetailRow label="Destination" value={record.destination} />
               ) : null}
               {record.contactDuringLeave ? (
                 <DetailRow label="Contact while away" value={record.contactDuringLeave} />
               ) : null}
+              <DetailRow
+                label="TA duty held"
+                value={record.taDutyHeld ? 'Yes' : 'No'}
+              />
+              {record.taDutyHeld && record.taSupervisorName ? (
+                <DetailRow label="TA Supervisor" value={record.taSupervisorName} />
+              ) : null}
+              {record.taDutyHeld && record.taArrangement ? (
+                <DetailRow label="TA arrangement" value={record.taArrangement} />
+              ) : null}
+              {record.apcDcNote ? (
+                <DetailRow label="APC / DC note" value={record.apcDcNote} />
+              ) : null}
+              {record.leaveType === 'medical' ? (
+                <>
+                  <DetailRow
+                    label="Medical Officer verified"
+                    value={record.medicalOfficerVerified ? 'Yes' : 'Pending'}
+                  />
+                  <DetailRow
+                    label="Fitness certificate"
+                    value={record.fitnessCertificateSubmitted ? 'Submitted' : 'Pending'}
+                  />
+                </>
+              ) : null}
+              <DetailRow
+                label="Prior sanction declaration"
+                value={record.priorSanctionAcknowledged ? 'Acknowledged' : 'Not signed'}
+              />
               {record.cancellationReason ? (
                 <DetailRow label="Withdrawal reason" value={record.cancellationReason} />
               ) : null}
@@ -372,12 +487,12 @@ export default async function LeaveDetailPage({
             <CardHeader>
               <CardTitle className="text-base">Balance impact</CardTitle>
               <p className="mt-1 text-[12px] text-ink-400">
-                Academic year {year.replace('-', '–')}
+                Academic year {academicYearLabel(year)}
               </p>
             </CardHeader>
             <CardContent className="space-y-3 text-[12px]">
               <DetailRow
-                label="Available now"
+                label="Personal quota available"
                 value={`${availableNow} d`}
                 strong={!pendingHold && !usedHold}
               />
@@ -397,11 +512,13 @@ export default async function LeaveDetailPage({
                 />
               ) : null}
               <p className="border-t border-line pt-3 text-[11px] leading-relaxed text-ink-400">
-                {pendingHold
-                  ? 'Pending days are already held against the 30-day entitlement, so an approval changes the bucket but not the available figure.'
-                  : usedHold
-                    ? 'These days are drawn from the 30-day entitlement for the academic year.'
-                    : 'This request no longer holds any days.'}
+                {!countsAgainstQuota
+                  ? LEAVE_COPY.separatePoolNote
+                  : pendingHold
+                    ? 'Pending days are already held against the 30-day Personal Leave entitlement.'
+                    : usedHold
+                      ? 'These days are drawn from the 30-day Personal Leave entitlement for the academic year.'
+                      : 'This request no longer holds any days.'}
               </p>
             </CardContent>
           </Card>

@@ -8,7 +8,7 @@ This is the single reference for who can do what in the CQST Portal. The role gu
 
 The portal follows least privilege: every account holds the smallest set of roles that lets the person do their job, and every permission is checked again in the database, not only in the screen you are looking at. One person has one account and one institutional email; roles are additive, so an account holding two roles receives the union of their permissions and nothing more. Accounts are invitation-only — public signup is disabled — and sign-in is email plus password, with multi-factor authentication required for super administrators, the chair and professors. Nothing is granted by asking in person: a role change is a recorded action with an actor, a target, a before/after state and, for account restrictions, a mandatory reason.
 
-## The six roles
+## The seven roles
 
 | Key | Label | Rank | Typically held by |
 |---|---|---:|---|
@@ -17,6 +17,7 @@ The portal follows least privilege: every account holds the smallest set of role
 | `prof` | Professor / Faculty Advisor | 60 | Faculty of the centre, including PIs |
 | `office` | Office Staff | 40 | The centre office team |
 | `phd` | PhD Scholar | 20 | Research scholars |
+| `mtech` | M.Tech (Research) Scholar | 20 | M.Tech by research scholars (same day-to-day access as `phd`) |
 | `project_staff` | Project Staff (JRF/SRF/RA) | 20 | Project-funded staff |
 
 Rank decides who may grant what: a grant may never exceed the grantor's own rank, and only an existing super administrator may create another one.
@@ -25,7 +26,7 @@ Rank decides who may grant what: a grant may never exceed the grantor's own rank
 
 The navigation shows only the screens an account can use. The labels below are exactly as they appear in the sidebar.
 
-| Screen | super_admin | chair | prof | phd | office | project_staff |
+| Screen | super_admin | chair | prof | phd / mtech | office | project_staff |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|
 | Dashboard (`/dashboard`) | Yes | Yes | Yes | Yes | Yes | Yes |
 | Leave (`/leave`) | Yes | Yes | Yes | Yes | Yes | Yes |
@@ -47,11 +48,11 @@ A screen appearing in the sidebar means you can open it, not that you can act on
 
 ### Identity and accounts
 
-| Capability | super_admin | chair | prof | phd | office | project_staff |
+| Capability | super_admin | chair | prof | phd / mtech | office | project_staff |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|
 | Sign in; edit own profile; read Directory | Yes | Yes | Yes | Yes | Yes | Yes |
-| Mandatory MFA at sign-in | Required | Required | Required | Optional | Optional | Optional |
-| Invite PhD, professor or office account | Yes | Yes | No | No | Yes | No |
+| Mandatory MFA at sign-in (AAL2) | Required | Required | Required | Optional (enforced if enrolled) | Optional (enforced if enrolled) | Optional (enforced if enrolled) |
+| Invite PhD, M.Tech, professor or office account | Yes | Yes | No | No | Yes | No |
 | Invite a chair account | Yes | No | No | No | Yes | No |
 | Invite project staff | Yes | Yes | Own projects | No | Yes | No |
 | Reset another person's password | Yes | Yes | Project staff | No | Yes | No |
@@ -62,13 +63,14 @@ A screen appearing in the sidebar means you can open it, not that you can act on
 
 ### Leave
 
-| Capability | super_admin | chair | prof | phd | office | project_staff |
+| Capability | super_admin | chair | prof | phd / mtech | office | project_staff |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|
-| Raise or cancel own leave | Override only | No | Own | Yes | No | Yes |
+| Raise or cancel own leave | Override only | No | Own | Yes | Own | Yes |
+| Raise leave on behalf of a user (with reason) | Yes | No | No | No | Yes | No |
 | Read own leave record | Yes | Yes | Yes | Yes | Centre view | Yes |
-| Recommend leave (advisor stage) | Override only | Yes | Own advisees | No | No | No |
+| Recommend leave (advisor / stage 1) | Override only | Yes | Own advisees | No | Faculty/office requests (non-self) | No |
 | Decide leave (chair stage) | Override only | Yes, every request | No | No | No | No |
-| Decide from a signed email link | Yes | Yes | Own advisees | No | No | No |
+| Decide from a signed email link | Yes | Yes | Own advisees | No | Faculty/office stage-1 | No |
 | Act for an absent advisor after 48 h | Yes | Yes | No | No | No | No |
 | View all leave (centre view) | Yes | Yes | Advisees only | No | Read-only | No |
 | Force a decision outside the chain | Yes, written justification | No | No | No | No | No |
@@ -78,33 +80,35 @@ A screen appearing in the sidebar means you can open it, not that you can act on
 
 ### Bills, hall and meetings
 
-| Capability | super_admin | chair | prof | phd | office | project_staff |
+| Capability | super_admin | chair | prof | phd / mtech | office | project_staff |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|
-| Submit bills with receipts | No | No | Yes | Yes | No | Yes |
-| Review, approve or settle bills | View only | View only | No | No | Yes | No |
+| Submit own bills with receipts | No | No | Yes | Yes | No | Yes |
+| Raise a bill on behalf of a user (`/claims/new`) | Yes | No | No | No | Yes | No |
+| Review, approve or settle bills | Yes | Yes | No | No | Yes | No |
 | Book the common hall | Yes | Yes | Yes | Yes | Yes | Yes |
 | Booking confirms automatically | Yes | Yes | Yes | No, office confirms | Yes | No, office confirms |
-| Confirm or decline a booking | Yes | No | No | No | Yes | No |
+| Confirm, decline or cancel a booking | Yes | No | No | Own requested | Yes | Own requested |
 | Block a room for maintenance | Yes | No | No | No | Yes | No |
 | Call a meeting | Yes | Yes | Yes | No | Yes | No |
 | RSVP by signed email link | Yes | Yes | Yes | Yes | Yes | Yes |
 
 ### Announcements and events
 
-| Capability | super_admin | chair | prof | phd | office | project_staff |
+| Capability | super_admin | chair | prof | phd / mtech | office | project_staff |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|
-| Publish an announcement | Yes | Yes | To advisees | No | Notices | No |
-| Broadcast to the whole centre | Yes | Yes | No | No | No | No |
+| Publish an announcement | Yes | Yes | Own advisees | No | Notices | No |
+| Broadcast to the whole centre | Yes | Yes | No | No | Yes | No |
 | Target an announcement to a cohort | Yes | Yes | Own advisees | No | Yes | No |
-| Create or publish an event | Yes | Yes | Own events | Register only | Yes | Register only |
+| Create or publish an event | Yes | Yes | Draft / non-`all` | Register only | Yes | Register only |
+| Publish or approve centre-wide (`all`) events | Yes | Yes | No | No | Yes | No |
 
 ### Projects and administration
 
-| Capability | super_admin | chair | prof | phd | office | project_staff |
+| Capability | super_admin | chair | prof | phd / mtech | office | project_staff |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|
-| Create a project | Yes | No | Yes | No | No | No |
-| Manage own project and its staff | Yes | No | Yes | No | No | No |
-| Approve project membership (final) | Yes | Yes | Own projects | No | No | No |
+| Create a project | Yes | Yes | Yes | No | Yes (with PI) | No |
+| Nominate project member (`pending`) | Yes | Yes | Own projects | No | Yes (`pending` only) | No |
+| Approve or end project membership | Yes | Yes | Own projects | No | No | No |
 | View every project | Yes | Yes | Own | No | Read-only | No |
 | View the audit log | All | CQST scope | Own actions | No | Own actions | No |
 | Export reports | Yes | Yes | Advisees | Own | Yes | Own |
@@ -143,13 +147,13 @@ A screen appearing in the sidebar means you can open it, not that you can act on
 
 **Where you land.** Dashboard, with every screen except Administration. Your working queue is Approvals, section "Awaiting your recommendation".
 
-## PhD Scholar
+## PhD & M.Tech (Research) Scholars
 
-**Purpose.** Raise leave and conference requests, keep your own record accurate, and take part in the centre's calendar and meetings.
+**Purpose.** Raise leave and conference requests, keep your own record accurate, and take part in the centre's calendar and meetings. (`mtech` holds the same day-to-day capabilities as `phd`.)
 
-**What you can do.** Raise a leave request and cancel your own; see your 30-day balance as used, pending and available; read your own leave record and its correspondence; book the common hall (the office confirms); RSVP to meetings by signed link; submit bills with receipts; register for events; read announcements and the Directory; print or verify your own decision record.
+**What you can do.** Raise a leave request (at least 10 days in advance for non-medical/non-emergency leave under IIT Mandi Ordinance `4706-13`) and cancel your own; see your 30-day Personal Leave balance (August 1 – July 31 academic year, H1 Aug–Jan / H2 Feb–Jul, 21-day continuous stretch cap) plus your separate 30-day Medical Leave pool; read your own leave record and its correspondence; book the common hall (the office confirms); RSVP to meetings by signed link; submit bills with receipts; register for events; read announcements and the Directory; print (`/leave/[ref]/record`) or verify (`/verify/[ref]`) your own decision record.
 
-**What you cannot do.** You cannot see anyone else's leave, approve anything, or skip the advisor stage. You cannot call a meeting, publish an announcement, create a project or open Projects, and you cannot open Approvals or Administration. You cannot edit an approved request — dates are frozen, so you cancel and raise a new one. You cannot approve your own bill.
+**What you cannot do.** You cannot see anyone else's leave, approve anything, or skip the advisor stage. You cannot club two different leave types across adjacent calendar days (weekends/holidays may be prefixed/suffixed). You cannot leave campus before sanction. You cannot call a meeting, publish an announcement, create a project or open Projects, and you cannot open Approvals or Administration. You cannot edit an approved request — dates are frozen, so you cancel and raise a new one. You cannot approve your own bill.
 
 **Where you land.** Dashboard, with eight screens: Leave, Calendar, Hall booking, Meetings, Bills, Announcements, Directory and Dashboard itself.
 
@@ -194,12 +198,18 @@ When you escalate, send the reference (for example `CQST/LV/2026/0041`), the dat
 - Invitations are accepted only on `iitmandi.ac.in` and `students.iitmandi.ac.in`, unless a super administrator has explicitly flagged the account as external.
 - An invitation link is single use and expires after 72 hours. A password must be at least 12 characters and is checked against known-breached lists.
 - MFA is mandatory for `super_admin`, `chair` and `prof`; everyone else may enrol and is encouraged to.
-- Account states are `active`, `on_hold` (can sign in and read, cannot submit or approve), `blocked` (cannot sign in, sessions revoked) and `alumni` (read-only historical access, per policy).
+- Account states are `active`, `on_hold` (can sign in and read own records with a reason banner; cannot submit or approve), `blocked` / `suspended` (cannot sign in, global session revocation enforced at middleware and RLS) and `alumni` (read-only historical access).
 - Every account action — invite, edit, reset, hold, block, transfer — is audited with actor, target, before/after and reason. The log is append-only.
 
-## A note on the two source documents
+## IIT Mandi leave ordinance alignment
 
-This page follows the shipped permission set in `src/lib/rbac.ts` and the task rules in the brief, and differs from PLAN.md §3.2 in three places: the plan lets office staff raise their own leave, the plan and the shipped set disagree on whether professors raise leave, and the plan lets office staff submit reimbursements. Where a screen and this page disagree, treat the screen as a bug and report it; do not work around it.
+Leave policy and forms follow IIT Mandi Academics Section Notification `IITMandi/Acad/Notf./2022/4706-13`:
+
+- **Academic year:** 1 August – 31 July, split into First Half (1 Aug – 31 Jan) and Second Half (1 Feb – 31 Jul). Unavailed 1st-half Personal Leave carries forward to the 2nd half and lapses on 31 July.
+- **Advance notice:** Non-emergency applications (Personal, Duty, Research, Vacation, Maternity, Paternity) require at least **10 days** advance notice unless an emergency exception with a written reason is recorded.
+- **Pools and caps:** Personal Leave is **30 days/AY** with a **21-day continuous stretch cap** per semester. Medical Leave has a separate **30 days/AY** pool (`counts_against_quota = false`), requiring Institute Medical Officer verification and a fitness certificate (half-scholarship rule for scholars). Maternity Leave (180 days, once per tenure), Paternity Leave (15 days, once per tenure), Duty Leave, and Research Visit do not consume the 30-day Personal Leave pool.
+- **No clubbing:** Two different leave types cannot be clubbed across strictly adjacent calendar days (Saturdays/Sundays/closed holidays may be prefixed or suffixed).
+- **Sanctioning authority:** Personal, Casual, Vacation, and Half-day leaves are sanctioned by the **Chairperson, CQST**. Medical, Maternity, Paternity, Special, Duty, and Research leaves are **endorsed & forwarded by the Chairperson, CQST for Dean (Academics) Sanction**.
 
 ## Related documents
 
@@ -215,9 +225,6 @@ This page follows the shipped permission set in `src/lib/rbac.ts` and the task r
 - The portal is served at `http://172.18.72.31:3000` on the IIT Mandi network.
 - Accounts are invitation-only; public sign-up is disabled in GoTrue.
 - Invitations are limited to `iitmandi.ac.in` and `students.iitmandi.ac.in`.
-- GoTrue has TOTP enabled. Policy requires MFA for **super_admin**, **chair** and **prof**.
-- **Enforcement status:** the application does not yet require an AAL2 session. A privileged
-  user can currently sign in with a password alone. This is a known gap, recorded in
-  [AS-BUILT.md](./AS-BUILT.md).
+- GoTrue has TOTP enabled. Mandatory AAL2 is enforced at `/mfa`, middleware, page guards, and privileged server actions for **super_admin**, **chair**, and **prof** (and any account with an enrolled TOTP factor).
 - The first account, `cqst.internal@gmail.com`, is the super administrator and should have
   its password rotated at first sign-in.

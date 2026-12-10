@@ -27,18 +27,18 @@ If you also hold the professor role, your advisees still route to you as advisor
 - Read every leave record in the centre, including balances, pending days and the full email correspondence on each decision.
 - Download the raw `.eml` evidence for a record when a dispute needs the original message, and recover the unparsed-email triage queue.
 - Broadcast an announcement to the whole centre, and target one to a cohort.
-- Publish and cancel events, and approve a public event.
-- Invite PhD, professor and office accounts; reset passwords; hold, block or reactivate non-administrator accounts with a mandatory reason.
+- Publish and cancel centre-wide or targeted events.
+- Invite M.Tech, PhD, professor and office accounts; grant or revoke roles strictly below `chair` on non-administrator accounts; reset passwords; hold, block or reactivate non-administrator accounts with a mandatory reason.
 - Certify and print a signed decision record, and verify any record's hash.
 - Read the CQST-scoped audit log and export reports.
 - View every project and approve project membership.
 
 ## What you cannot do
 
-- You cannot approve hall bookings. There is no chair step in hall booking: the office confirms, or the booking auto-confirms for senior roles. Do not ask the office to route bookings to you.
+- You cannot approve hall bookings. There is no chair step in hall booking: the office (or a super administrator) confirms or declines bookings. Do not ask the office to route bookings to you.
 - You cannot create a chair account or transfer the chair role. The office or a super administrator does that, atomically, when the chair changes.
 - You cannot grant `super_admin`, and you cannot grant any role at or above your own rank.
-- You cannot submit bills. Your bills view is oversight only; the office reviews and settles claims.
+- You cannot submit bills. Your bills view is oversight for viewing or reviewing; the office handles routine verification and settlement.
 - You cannot raise your own leave through the portal, and you cannot approve your own leave.
 - You cannot edit an approved request's dates. Cancel and re-raise is the only path, and the record keeps both.
 - You cannot change leave policy, email templates or system settings. Those belong to the super administrator.
@@ -48,8 +48,8 @@ If you also hold the professor role, your advisees still route to you as advisor
 ### 1. Decide a leave request
 
 1. **Open Approvals** and open the card under "Awaiting your decision".
-2. Read the request: type, dates, days, reason, destination and contact while away.
-3. Read the **Balance impact** panel. Check the arithmetic yourself: used plus pending plus this request must stay within 30 days for the academic year.
+2. Read the request: type, dates, days, reason, station-leave destination/contact, TA arrangement, and Medical Officer verification where applicable.
+3. Read the **Balance impact** panel. Under IIT Mandi Ordinance `4706-13` (AY 1 August – 31 July), Personal Leave is capped at **30 days/AY** and **21 continuous days** per semester; Medical Leave (separate 30-day pool), Maternity (180 days), Paternity (15 days), Duty, and Research Visit do not consume the 30-day Personal Leave pool. Note whether the request is sanctioned directly by the **Chairperson, CQST** or endorsed & forwarded for **Dean (Academics) Sanction**.
 4. Read the **Approval trail** and the advisor's comment. If the advisor returned it, it should not be in your queue.
 5. Choose **Approve**, **Return** or **Reject**. Write the reason as the sentence you want the applicant to read; it is stored word for word.
 6. Confirm. The applicant receives the decision with an ICS attachment, the advisor and office are copied, and the record is sealed.

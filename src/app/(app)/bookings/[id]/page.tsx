@@ -15,7 +15,7 @@ import { requirePageAccess } from '@/server/auth/guard'
 
 export const metadata: Metadata = { title: 'Booking' }
 
-const DECIDERS = ['office', 'chair', 'super_admin'] as const
+const DECIDERS = ['office', 'super_admin'] as const
 
 export default async function BookingDetailPage({
   params,
@@ -57,8 +57,13 @@ export default async function BookingDetailPage({
     ? people?.find((person) => person.id === booking.decided_by)
     : undefined
 
-  const canDecide = booking.status === 'requested' && hasAnyRole(session.roles, DECIDERS)
-  const canCancel = booking.status === 'requested' && booking.requested_by === session.id
+  const isActive = session.status === 'active'
+  const isDecider = hasAnyRole(session.roles, DECIDERS)
+  const canDecide = isActive && booking.status === 'requested' && isDecider
+  const canCancel =
+    isActive &&
+    ((booking.status === 'requested' && booking.requested_by === session.id) ||
+      (isDecider && (booking.status === 'requested' || booking.status === 'confirmed')))
 
   return (
     <div className="space-y-7">

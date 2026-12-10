@@ -30,6 +30,7 @@ export type RoleKey =
   | 'prof'
   | 'office'
   | 'phd'
+  | 'mtech'
   | 'project_staff'
 
 export type ProfileStatus =
@@ -83,6 +84,8 @@ export type ProfileRow = {
   phone_enc: string | null
   avatar_path: string | null
   status: ProfileStatus
+  joined_on: string | null
+  funding_source: string | null
   consent_at: string | null
   last_seen_at: string | null
   created_at: string
@@ -169,6 +172,9 @@ export type LeaveTypeRow = {
   max_days_per_instance: number | null
   sub_cap_days: number | null
   counts_against_quota: boolean
+  continuous_stretch_cap: number | null
+  advance_notice_days: number
+  applicable_roles: string[] | null
   sort_order: number
   active: boolean
   created_at: string
@@ -214,6 +220,17 @@ export type LeaveRequestRow = {
   raised_by: string
   on_behalf_of: string
   raised_by_note: string | null
+  leaving_station: boolean
+  ta_duty_held: boolean
+  ta_supervisor_name: string | null
+  ta_arrangement: string | null
+  apc_dc_note: string | null
+  medical_officer_verified: boolean
+  fitness_certificate_submitted: boolean
+  emergency_exception: boolean
+  emergency_reason: string | null
+  sanctioning_authority: 'chair' | 'dean_academics'
+  prior_sanction_acknowledged: boolean
   created_at: string
   updated_at: string
 }
@@ -1235,6 +1252,18 @@ export type Database = {
       leave_balance_for: {
         Args: { p_user?: string | null; p_year?: string | null }
         Returns: Json
+      }
+      leave_applicant_is_faculty: {
+        Args: { p_user: string }
+        Returns: boolean
+      }
+      leave_faculty_ids: {
+        Args: { p_users: string[] }
+        Returns: string[]
+      }
+      transfer_chair: {
+        Args: { p_target: string; p_reason: string }
+        Returns: undefined
       }
       verify_approval_chain: {
         Args: { p_request: string }

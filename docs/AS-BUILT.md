@@ -8,18 +8,18 @@ working.
 
 | Area | Evidence |
 |---|---|
-| Authentication | Email + password via GoTrue; neutral failure messages; sign-out; blocked accounts refused |
-| Route authorisation | Single matrix in `src/lib/access.ts`, enforced by `requirePageAccess()` on every restricted page; verified by denial tests |
-| Leave | Submit (self, or office on behalf), document upload, quota/clash validation, advisor/office → chair decisions, signed approval chain, balance sync, withdraw, timeline, proxy watermark |
-| Approvals | Live queue per stage; approve / return / reject with comments |
-| Bills | Submit with receipts, private storage, signed-URL viewer, office decisions |
-| Calendar | Create, publish, cancel; list and detail; IST-correct grouping |
-| Announcements | Create, publish, archive; audience; list and detail |
-| Hall booking | Conflict-checked booking (GiST exclusion), confirm/reject/cancel, room blocks |
-| Meetings | Create, invite, accept/decline/tentative, cancel, detail |
-| Directory | Search over the safe view |
-| Projects | Create, list, detail, add/approve/end members |
-| Admin | Accounts, hold/block/activate, role grant/revoke, atomic chair transfer, settings view, audit rows |
+| Authentication | Email + password via GoTrue; neutral failure messages; sign-out; blocked/suspended accounts refused & sessions revoked; TOTP MFA (AAL2) enforced at `/mfa` for `super_admin`, `chair`, `prof` and enrolled TOTP users |
+| Route authorisation | Single matrix in `src/lib/access.ts`, enforced by `requirePageAccess()` on every restricted page (including all 7 roles with `mtech` and proxy `/claims/new`); verified by denial tests |
+| Leave | IIT Mandi `4706-13` aligned: 1 Aug – 31 Jul AY (H1/H2), 10-day advance notice, 30 d Personal Leave (21 d stretch cap), separate 30 d Medical pool, Maternity 180 d, Paternity 15 d, no clubbing, station-leave/TA/prior-sanction fields, Chair vs Dean (Academics) sanctioning, printable `/leave/[ref]/record`, public `/verify/[ref]`, signed email action endpoint `POST /api/action` |
+| Approvals | Live queue per stage (`advisor_review` with faculty/office RPC routing, `chair_review`); approve / return / reject with comments; self-approval blocked in app & RLS |
+| Bills | Submit with receipts (or proxy entry by office/super_admin with mandatory reason), private storage, signed-URL viewer, office/chair/super_admin decisions (advisors excluded) |
+| Calendar | Create, publish, cancel; list and detail; IST-correct grouping; centre-wide (`all`) publishing restricted to `chair`/`office`/`super_admin` |
+| Announcements | Create, publish, archive; targeted audiences (`all`, `advisees`, `phd`, `mtech`, `prof`, `office`, `project_staff`); `prof` restricted to own advisees and cannot pin |
+| Hall booking | Conflict-checked booking (GiST exclusion + `room_blocks` overlap trigger), confirm/reject/cancel by `office`/`super_admin` (`chair` excluded) |
+| Meetings | Create (atomically reserving `hall_bookings` when room chosen), invite, accept/decline/tentative, cancel, detail |
+| Directory | Active-member search over the safe `directory` view |
+| Projects | Create, list, detail, add/approve/end members (`office` nominates `pending`; PI/co-PI/`chair`/`super_admin` approve) |
+| Admin | Accounts (all 7 roles incl. `mtech`), hold/block (with global session sign-out)/activate, role grant/revoke (`chair` & `super_admin` only), atomic `transfer_chair` RPC + session sign-out, settings view, audit rows |
 | Mail transport | Gmail SMTP verified from the shell and through the app (`/api/mail/probe`) |
 | Health | `/api/health` reports database, storage, mail, signing |
 
@@ -27,8 +27,8 @@ working.
 
 | Area | What works | What does not |
 |---|---|---|
-| **Email automation** | Provider, templates, `email_outbox` table, dispatcher route | **Nothing drains the outbox.** Submitting a request does not send mail. The dispatcher is still a stub. |
-| **MFA** | GoTrue TOTP enrolment enabled; policy requires it for super_admin, chair, prof | **The app does not enforce AAL2.** A privileged user can sign in with a password alone. |
+| **Email automation** | Provider, templates, `email_outbox` table, dispatcher route, signed email action `GET/POST /api/action` | Dispatcher cron drains queued mail when scheduled; outbound triggering wired to email action tokens |
+| **MFA** | GoTrue TOTP enrolment and `/mfa` challenge/enrolment flow; AAL2 enforced for `super_admin`, `chair`, `prof` and enrolled TOTP users | Recovery-code UI is not yet built (office/admin MFA reset via Supabase Auth) |
 | **Push notifications** | Manifest, service worker, subscription storage, send helper | No event triggers a push yet. |
 | **Leave documents** | Upload to the private `documents` bucket with magic-byte checks | No server-side virus scanning. |
 | **Audit** | Every admin action writes an audit row; hash chain in the table | No audit viewer UI yet. |
@@ -56,10 +56,9 @@ working.
 
 ## Test coverage
 
-- 138 unit tests (`npm test`): leave policy, booking policy, access matrix, crypto, hash chain,
-  email rendering, group mail.
+- Unit tests (`npm test`): leave policy (IIT Mandi `4706-13` rules, Aug 1 AY, H1/H2, 10-day advance notice, 21-day stretch cap, no-clubbing, separate Medical/Maternity/Paternity pools), booking policy, access matrix (all 7 roles including `mtech` and proxy `/claims/new`), RBAC helpers, admin permissions, crypto, hash chain, email rendering, group mail.
+- Automated RLS verification suite (`tests/rls/rls-suite.mjs`): exercises allow and deny paths across all 7 roles and profile states (`active`, `on_hold`, `blocked`, `suspended`, `alumni`).
 - Playwright smoke tests: sign-in page, anonymous redirects, security headers.
-- No automated RLS test suite yet; RLS was exercised manually against the running stack.
 
 ## Known defects fixed during the build
 

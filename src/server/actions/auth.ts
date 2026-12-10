@@ -3,7 +3,7 @@
 import { redirect } from 'next/navigation'
 import { z } from 'zod'
 
-import { createClient } from '@/lib/supabase/server'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
 
 /**
  * Authentication actions.
@@ -44,11 +44,25 @@ export async function signInAction(input: {
     return { ok: false, message: 'Email or password is incorrect.' }
   }
 
-  const { data: profile } = await supabase
+  let { data: profile } = await supabase
     .from('profiles')
     .select('status')
     .eq('id', data.user.id)
     .maybeSingle()
+
+  if (!profile) {
+    try {
+      const admin = createAdminClient()
+      const { data: adminProfile } = await admin
+        .from('profiles')
+        .select('status')
+        .eq('id', data.user.id)
+        .maybeSingle()
+      profile = adminProfile
+    } catch {
+      profile = null
+    }
+  }
 
   if (!profile) {
     // Auth user without a profile is a provisioning fault, not a user error.
@@ -59,11 +73,14 @@ export async function signInAction(input: {
     }
   }
 
-  if (profile.status === 'blocked') {
+  if (profile.status === 'blocked' || profile.status === 'suspended') {
     await supabase.auth.signOut()
     return {
       ok: false,
-      message: 'This account is blocked. Contact the CQST office.',
+      message:
+        profile.status === 'blocked'
+          ? 'This account is blocked. Contact the CQST office.'
+          : 'This account is suspended. Contact the CQST office.',
     }
   }
 

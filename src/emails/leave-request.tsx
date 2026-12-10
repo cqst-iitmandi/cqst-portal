@@ -17,14 +17,17 @@ export interface LeaveRequestEmailProps {
   endsOn: string
   totalDays: number
   reason?: string
+  sanctioningAuthority?: 'chair' | 'dean_academics'
+  leavingStation?: boolean
+  taDutyHeld?: boolean
   balance: EmailBalance
   actionUrl: string
   portalUrl: string
 }
 
 /**
- * Submitted → advisor. The first stage: the advisor's approval is a
- * recommendation, the chair makes the decision (PLAN §4.2.1).
+ * Submitted → advisor / office. The first stage: recommendation / verification
+ * before Chairperson decision or Dean (Academics) forwarding (PLAN §4.2.1).
  */
 export function LeaveRequestEmail({
   reference,
@@ -35,10 +38,18 @@ export function LeaveRequestEmail({
   endsOn,
   totalDays,
   reason,
+  sanctioningAuthority,
+  leavingStation,
+  taDutyHeld,
   balance,
   actionUrl,
   portalUrl,
 }: LeaveRequestEmailProps) {
+  const authorityLabel =
+    sanctioningAuthority === 'dean_academics'
+      ? 'Dean (Academics) via Chairperson, CQST'
+      : 'Chairperson, CQST'
+
   return (
     <EmailShell
       previewText={`${applicantName} submitted a request for ${leaveType} (${totalDays} day${
@@ -52,8 +63,9 @@ export function LeaveRequestEmail({
       <p style={emailStyles.paragraph}>Dear {advisorName},</p>
       <p style={emailStyles.paragraph}>
         <strong style={emailStyles.strong}>{applicantName}</strong> has submitted a leave
-        request that needs your recommendation. Every request is recommended by the
-        faculty advisor and then decided by the Chairperson of CQST.
+        request that needs your Stage 1 review. Under IIT Mandi leave rules, every
+        request is recommended or verified at Stage 1 before moving to the Chairperson of
+        CQST.
       </p>
 
       <DataTable
@@ -62,6 +74,25 @@ export function LeaveRequestEmail({
           { label: 'From', value: startsOn },
           { label: 'To', value: endsOn },
           { label: 'Total days', value: String(totalDays), mono: true, emphasis: true },
+          ...(sanctioningAuthority
+            ? [{ label: 'Sanctioning authority', value: authorityLabel }]
+            : []),
+          ...(leavingStation !== undefined
+            ? [
+                {
+                  label: 'Campus / station',
+                  value: leavingStation ? 'Leaving station (details in portal)' : 'On campus',
+                },
+              ]
+            : []),
+          ...(taDutyHeld !== undefined
+            ? [
+                {
+                  label: 'TA duty',
+                  value: taDutyHeld ? 'Held — alternate arrangement in portal' : 'None',
+                },
+              ]
+            : []),
         ]}
       />
 
@@ -98,11 +129,14 @@ export const preview: LeaveRequestEmailProps = {
   reference: 'CQST/LV/2026/0042',
   applicantName: 'Ananya Sharma',
   advisorName: 'Prof. R. Venkatesan',
-  leaveType: 'Casual Leave',
+  leaveType: 'Personal Leave',
   startsOn: 'Mon 12 Jan 2027',
   endsOn: 'Wed 14 Jan 2027',
   totalDays: 3,
-  reason: 'Attending a family function in Kochi.',
+  reason: 'Attending a family function.',
+  sanctioningAuthority: 'chair',
+  leavingStation: true,
+  taDutyHeld: false,
   balance: { entitled: 30, used: 9, pending: 3, available: 18 },
   actionUrl: 'https://portal.example.edu/api/action?t=preview-token',
   portalUrl: 'https://portal.example.edu/leave/CQST-LV-2026-0042',

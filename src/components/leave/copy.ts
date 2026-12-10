@@ -1,19 +1,35 @@
 import type { StampVariant } from '@/components/ui/stamp'
 import type { LeaveStatus } from '@/types/database'
-import { LEAVE_TYPE_CONFIG } from '@/server/services/leave-policy'
+import {
+  LEAVE_TYPE_CONFIG,
+  type SanctioningAuthority,
+} from '@/server/services/leave-policy'
 import { pluralise } from '@/lib/utils'
 
 /**
- * User-facing strings and presentation helpers for the leave module. Keeping
- * them here means a wording change is one file, and the pages read as markup
- * rather than prose.
+ * User-facing strings and presentation helpers for the leave module.
+ * Aligned with IIT Mandi Leave Ordinances (Ref. IITMandi/Acad/Notf./2022/4706-13).
  */
 
 export const LEAVE_COPY = {
   academicYear: 'Academic year',
-  balance: 'Balance',
-  balanceHint: 'Master entitlement · unused days do not carry forward',
+  academicYearSpan: '1 August – 31 July',
+  balance: 'Personal Leave balance',
+  balanceHint:
+    '30 days per academic year (1 Aug – 31 Jul). Unavailed 1st-half leave carries to 2nd half and lapses on 31 July.',
   daysAvailable: 'days available',
+  separatePoolNote:
+    'Does not deduct from the 30-day Personal Leave quota.',
+  medicalNotice:
+    'Medical Leave (up to 30 days/AY, separate pool) is subject to verification by the Institute Medical Officer. Scholarship is paid at half rate upon submitting medical reports and a fitness certificate through your Guide.',
+  projectStaffNote:
+    'Project-funded scholars and staff follow SRIC Project Staff leave norms; unavailed leave lapses at year-end with no encashment.',
+  advanceNoticeNote:
+    'IIT Mandi Clause 1 requires applying at least 10 days before the start date. Emergency cases may be submitted with justification.',
+  noClubbingNote:
+    'Clubbing two different leave types on consecutive days is not permitted (Clause 11). Prefixing or suffixing Saturdays, Sundays, and closed holidays is permitted (Clause 10).',
+  stationLeaveNote:
+    'You must not leave the campus/station before official sanction (Clause 1).',
   emptyTitle: 'Nothing here',
   emptyDescription: 'No requests match this filter.',
   emptyAction: 'New request',
@@ -31,12 +47,14 @@ export const LEAVE_COPY = {
   proxyLabel: 'Raised on behalf',
   approvalsTitle: 'Approvals',
   approvalsIntro:
-    'Every request is recommended at the first stage and decided by the Chairperson. Actions taken here are signed and recorded.',
+    'Every request is recommended at the first stage and decided or forwarded by the Chairperson. Actions taken here are signed into the hash chain.',
   decideApprove: 'Approve',
   decideReturn: 'Return for correction',
   decideReject: 'Reject',
   comments: 'Comments',
   commentsHint: 'Required for a return or a rejection; optional when approving.',
+  printRecord: 'Print / Official Record',
+  verifyLink: 'Verify hash seal',
 } as const
 
 export const STATUS_LABELS: Record<LeaveStatus, string> = {
@@ -73,9 +91,29 @@ export function leaveTypeLabel(key: string): string {
   return key
 }
 
+export function sanctioningAuthorityLabel(
+  authority: SanctioningAuthority | string,
+): string {
+  return authority === 'dean_academics'
+    ? 'Dean (Academics) — endorsed & forwarded via Chairperson, CQST'
+    : 'Chairperson, CQST'
+}
+
+export function sanctioningStampText(
+  authority: SanctioningAuthority | string,
+): string {
+  return authority === 'dean_academics'
+    ? 'Endorsed & Forwarded by Chairperson, CQST for Dean (Academics) Sanction'
+    : 'Sanctioned by Chairperson, CQST'
+}
+
 /** `2026-27` -> `2026–27`. */
 export function academicYearLabel(year: string): string {
   return year.replace('-', '–')
+}
+
+export function academicHalfLabel(half: 1 | 2): string {
+  return half === 1 ? 'First Half (1 Aug – 31 Jan)' : 'Second Half (1 Feb – 31 Jul)'
 }
 
 const DAY = new Intl.DateTimeFormat('en-GB', {

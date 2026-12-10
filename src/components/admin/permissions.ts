@@ -5,17 +5,18 @@ import type { AdminActorShape, AdminTargetShape } from './types'
 /**
  * The admin console authority model.
  *
- * `src/lib/rbac.ts` mirrors the database helpers, but the database deliberately
- * keeps `app.can_grant_role()` restricted to chair/super_admin and
- * `profiles_update_admin` excludes office. PLAN §3.2 nevertheless gives the
- * office account management below the super administrator. The action layer
- * therefore applies the business rules below and, for the office only, writes
- * through the service-role client. The capability helpers are shared by the UI
- * (to hide actions) and by the actions (to enforce them).
+ * Mirrors `PLAN §3.2`, `ROLES.md` and `0015_rbac_and_ordinance_alignment.sql`:
+ * - Role grants and revokes are strictly reserved for `super_admin` (any role
+ *   except transfer-only `chair`, never self) and `chair` (roles strictly below
+ *   `chair` on non-`super_admin` targets, never self). `office` CANNOT grant or
+ *   revoke roles.
+ * - `office` manages account creation, status moderation (hold/block/activate
+ *   below `super_admin`), and atomic chair transfer (`transferChair`).
+ *   `profiles_update_admin` still excludes `office`, so status writes by
+ *   `office` use the service-role client after explicit checks.
  */
 
-/** Roles the office may grant or revoke. `chair` is transfer-only; `super_admin` is out of reach. */
-const OFFICE_GRANTABLE: readonly RoleKey[] = ['prof', 'office', 'phd', 'project_staff']
+const CHAIR_GRANTABLE: readonly RoleKey[] = ['prof', 'office', 'phd', 'mtech', 'project_staff']
 
 function isSuperAdmin(actor: AdminActorShape): boolean {
   return actor.roles.includes('super_admin')
@@ -71,7 +72,7 @@ export function canSetStatus(
 /**
  * Grants. The chair role is never granted here: it has exactly one holder and
  * moves only through `transferChair()`. Super admin is grantable by a super
- * admin only.
+ * admin only. Office staff cannot grant or revoke roles.
  */
 export function canGrant(
   actor: AdminActorShape,
@@ -83,9 +84,9 @@ export function canGrant(
 
   if (isSuperAdmin(actor)) return true
 
-  if (isOffice(actor)) {
+  if (isChair(actor)) {
     if (isAdminAccount(target)) return false
-    return OFFICE_GRANTABLE.includes(role)
+    return CHAIR_GRANTABLE.includes(role)
   }
 
   return false
@@ -108,10 +109,10 @@ export function canTransferChair(
   target: AdminTargetShape,
 ): boolean {
   if (actor.id === target.id) return false
-  if (target.status !== 'active' || isChairAccount(target)) return false
+  if (target.status !== 'active' || isChairAccount(target) || isAdminAccount(target)) return false
 
   if (isSuperAdmin(actor)) return true
-  if (isOffice(actor)) return !isAdminAccount(target)
+  if (isOffice(actor)) return true
 
   return false
 }

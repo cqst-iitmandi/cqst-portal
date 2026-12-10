@@ -20,8 +20,12 @@ export async function requirePageAccess(path: string): Promise<SessionUser> {
     redirect(`/login?next=${encodeURIComponent(path)}`)
   }
 
-  if (session.status === 'blocked') {
-    redirect('/login?error=blocked')
+  if (session.status === 'blocked' || session.status === 'suspended') {
+    redirect(`/login?error=${session.status}`)
+  }
+
+  if (session.mfaRequired && session.aal !== 'aal2' && path !== '/mfa') {
+    redirect(`/mfa?next=${encodeURIComponent(path)}`)
   }
 
   if (!canAccessPath(session.roles, path)) {

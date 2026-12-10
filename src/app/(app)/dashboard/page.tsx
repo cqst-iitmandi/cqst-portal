@@ -12,7 +12,7 @@ import { EventRow } from '@/components/dashboard/event-row'
 import { KpiTile } from '@/components/dashboard/kpi-tile'
 import { PushOptIn } from '@/components/pwa/push-opt-in'
 import { createClient } from '@/lib/supabase/server'
-import { getSession } from '@/server/auth/session'
+import { requirePageAccess } from '@/server/auth/guard'
 
 export const metadata: Metadata = { title: 'Dashboard' }
 
@@ -55,17 +55,29 @@ function time(iso: string) {
     : d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
 }
 
+function currentAcademicYearKey(now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: 'numeric',
+  }).formatToParts(now)
+  const year = Number(parts.find((part) => part.type === 'year')?.value ?? now.getUTCFullYear())
+  const month = Number(parts.find((part) => part.type === 'month')?.value ?? now.getUTCMonth() + 1)
+  const startYear = month >= 8 ? year : year - 1
+  const endShort = String((startYear + 1) % 100).padStart(2, '0')
+  return `${startYear}-${endShort}`
+}
+
 export default async function DashboardPage({
   searchParams,
 }: {
   searchParams: Promise<{ denied?: string }>
 }) {
   const { denied } = await searchParams
-  const session = await getSession()
+  const session = await requirePageAccess('/dashboard')
   const supabase = await createClient()
 
-  if (!session) return null
-
+  const currentAy = currentAcademicYearKey()
   const now = new Date().toISOString()
 
   const [balanceRes, mineRes, queueRes, eventsRes, bookingsRes, announcementsRes] =
@@ -74,8 +86,7 @@ export default async function DashboardPage({
         .from('leave_balances')
         .select('entitled_days, used_days, pending_days, carry_forward_days, academic_year')
         .eq('user_id', session.id)
-        .order('academic_year', { ascending: false })
-        .limit(1)
+        .eq('academic_year', currentAy)
         .maybeSingle(),
       supabase
         .from('leave_requests')
@@ -176,7 +187,7 @@ export default async function DashboardPage({
 
         <div className="flex flex-wrap items-center gap-2">
           <StatusStamp variant="neutral">
-            {balance?.academic_year ?? 'AY 2026–27'}
+            {`AY ${(balance?.academic_year ?? currentAy).replace('-', '–')}`}
           </StatusStamp>
           <PushOptIn />
           <Link

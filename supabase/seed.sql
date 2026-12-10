@@ -26,6 +26,7 @@ insert into public.roles (key, label, rank, description, is_system) values
   ('prof',          'Professor / Faculty Advisor',     60, 'First-stage approval for advisees; owns projects and project staff.', true),
   ('office',        'Office Staff',                    40, 'Operational visibility, notices, printing and certifying records.', true),
   ('phd',           'PhD Scholar',                     20, 'Raises leave and conference requests.', true),
+  ('mtech',         'M.Tech (Research) Scholar',       20, 'M.Tech by research; scholar-level access, same as a PhD scholar', true),
   ('project_staff', 'Project Staff (JRF/SRF/RA)',      20, 'Project-funded staff; leave and reimbursement.', true)
 on conflict (key) do update
   set label       = excluded.label,
@@ -34,29 +35,39 @@ on conflict (key) do update
       is_system   = excluded.is_system;
 
 -- -----------------------------------------------------------------------------
---  Leave types — one master 30-day quota, sub-caps per category.
---  (max_days_per_instance / sub_cap_days / document rule from PLAN §4.2.1)
+--  Leave types — IIT Mandi Academic & Leave Ordinance alignment (`4706-13`).
+--  Personal/Casual/Vacation/Special/Half Day count against the 30-day master
+--  quota; Medical (30 d/AY), Duty, Research Visit, Maternity (180 d) and
+--  Paternity (15 d) sit in separate pools.
 -- -----------------------------------------------------------------------------
 insert into public.leave_types (
   key, label, requires_document, document_required_above_days,
-  max_days_per_instance, sub_cap_days, counts_against_quota, sort_order, active
+  max_days_per_instance, sub_cap_days, counts_against_quota,
+  continuous_stretch_cap, advance_notice_days, applicable_roles,
+  sort_order, active
 ) values
-  ('casual',   'Casual Leave',                       false, null,  3.0,  12.0, true, 10, true),
-  ('medical',  'Medical Leave',                      true,  2.0,   15.0, 20.0, true, 20, true),
-  ('vacation', 'Vacation',                           false, null,  10.0, null, true, 30, true),
-  ('duty',     'Duty Leave (conference, coursework)', false, null,  15.0, null, true, 40, true),
-  ('research', 'Research Visit',                      true,  null,  30.0, null, true, 50, true),
-  ('special',  'Special Leave (bereavement, family)', true,  null,  10.0, 10.0, true, 60, true),
-  ('half_day', 'Half Day',                            false, null,  0.5,  null, true, 70, true)
+  ('personal',  'Personal Leave',                       false, null,  21.0,  null,  true,  21.0,  10, array['phd', 'mtech', 'project_staff'],  5, true),
+  ('casual',    'Casual Leave',                         false, null,   3.0,   8.0,  true,  null,   0, array['prof', 'office'],                10, true),
+  ('medical',   'Medical Leave',                        true,  0.0,   30.0,  30.0,  false, null,   0, null,                                   20, true),
+  ('vacation',  'Vacation',                             false, null,  10.0,  null,  true,  null,  10, array['prof', 'office'],                30, true),
+  ('duty',      'Duty Leave (conference, coursework)',  false, null,  15.0,  null,  false, null,  10, null,                                   40, true),
+  ('research',  'Research Visit',                       true,  null,  30.0,  null,  false, null,  10, array['phd', 'mtech', 'project_staff'], 50, true),
+  ('maternity', 'Maternity Leave',                      true,  0.0,  180.0,  null,  false, 180.0, 10, array['phd', 'mtech', 'project_staff'], 55, true),
+  ('paternity', 'Paternity Leave',                      true,  0.0,   15.0,  null,  false,  15.0, 10, array['phd', 'mtech', 'project_staff'], 56, true),
+  ('special',   'Special Leave (bereavement, family)',  true,  null,  10.0,  10.0,  true,  null,   0, null,                                   60, true),
+  ('half_day',  'Half Day',                             false, null,   0.5,  null,  true,  null,   0, null,                                   70, true)
 on conflict (key) do update
-  set label                      = excluded.label,
-      requires_document          = excluded.requires_document,
+  set label                        = excluded.label,
+      requires_document            = excluded.requires_document,
       document_required_above_days = excluded.document_required_above_days,
-      max_days_per_instance      = excluded.max_days_per_instance,
-      sub_cap_days               = excluded.sub_cap_days,
-      counts_against_quota       = excluded.counts_against_quota,
-      sort_order                 = excluded.sort_order,
-      active                     = excluded.active;
+      max_days_per_instance        = excluded.max_days_per_instance,
+      sub_cap_days                 = excluded.sub_cap_days,
+      counts_against_quota         = excluded.counts_against_quota,
+      continuous_stretch_cap       = excluded.continuous_stretch_cap,
+      advance_notice_days          = excluded.advance_notice_days,
+      applicable_roles             = excluded.applicable_roles,
+      sort_order                   = excluded.sort_order,
+      active                       = excluded.active;
 
 -- -----------------------------------------------------------------------------
 --  Settings — thresholds and timings live in the database so policy can change
@@ -64,9 +75,10 @@ on conflict (key) do update
 -- -----------------------------------------------------------------------------
 insert into public.app_settings (key, value, description) values
   -- Academic calendar
-  ('academic_year_start',        '"07-01"'::jsonb, 'Month-day the academic year begins (July 1 -> June 30).'),
+  ('academic_year_start',        '"08-01"'::jsonb, 'Month-day the academic year begins (August 1 -> July 31).'),
   ('annual_quota_days',          '30'::jsonb,      'Master leave entitlement per academic year.'),
   ('carry_forward_allowed',      'false'::jsonb,   'Unused days do not carry forward without an audited super-admin override.'),
+  ('leave.advance_notice_days',  '10'::jsonb,      'Minimum days prior to start date required for non-emergency leave applications (IIT Mandi Clause 1).'),
 
   -- Leave SLA offsets, in hours from submission (PLAN §4.2.4)
   ('sla.advisor_reminder_hours',       '24'::jsonb, 'Reminder to the advisor.'),

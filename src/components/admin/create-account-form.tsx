@@ -11,6 +11,7 @@ import { createAccount } from '@/server/actions/accounts'
 
 const ROLES = [
   { value: 'phd', label: 'PhD Scholar' },
+  { value: 'mtech', label: 'M.Tech (Research) Scholar' },
   { value: 'project_staff', label: 'Project Staff' },
   { value: 'prof', label: 'Professor / Advisor' },
   { value: 'office', label: 'Office Staff' },
@@ -18,7 +19,13 @@ const ROLES = [
   { value: 'super_admin', label: 'Super Administrator' },
 ] as const
 
-export function CreateAccountForm({ canCreateSuper }: { canCreateSuper: boolean }) {
+export function CreateAccountForm({
+  canCreateSuper,
+  canCreateChair = false,
+}: {
+  canCreateSuper: boolean
+  canCreateChair?: boolean
+}) {
   const [email, setEmail] = useState('')
   const [fullName, setFullName] = useState('')
   const [role, setRole] = useState('phd')
@@ -77,7 +84,11 @@ export function CreateAccountForm({ canCreateSuper }: { canCreateSuper: boolean 
         </Field>
         <Field id="newRole" label="Role" required>
           <Select id="newRole" value={role} onChange={(event) => setRole(event.target.value)}>
-            {ROLES.filter((item) => item.value !== 'super_admin' || canCreateSuper).map((item) => (
+            {ROLES.filter((item) => {
+              if (item.value === 'super_admin') return canCreateSuper
+              if (item.value === 'chair') return canCreateSuper || canCreateChair
+              return true
+            }).map((item) => (
               <option key={item.value} value={item.value}>
                 {item.label}
               </option>

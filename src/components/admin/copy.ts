@@ -39,8 +39,8 @@ export const adminCopy = {
     rulesTitle: 'Rules in force',
     rules: [
       'Nobody may change their own role or status.',
-      'The office manages every account below super administrator.',
-      'The chair may hold or release a non-admin account; it cannot block or touch an administrator.',
+      'The office manages accounts below super administrator (create, hold, block, reactivate, transfer chair); it cannot grant or revoke roles.',
+      'The chair may hold or release a non-admin account, and grant or revoke roles strictly below chair.',
       'The chair role moves only through a reasoned transfer, never a second grant.',
       'A reason is required to hold, block or transfer the chair role.',
       'The last active super administrator cannot be demoted, held or blocked.',

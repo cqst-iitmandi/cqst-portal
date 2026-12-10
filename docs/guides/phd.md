@@ -1,16 +1,16 @@
-# PhD scholar guide
+# PhD & M.Tech (Research) scholar guide
 
 ## Who this is for
 
-You are a PhD scholar at the Centre for Quantum Science and Technologies. You raise your own leave, keep your own record accurate, book the common hall when you need it, submit bills for reimbursement, and take part in the centre's meetings and events.
+You are a PhD or M.Tech (Research) scholar at the Centre for Quantum Science and Technologies. You raise your own leave, keep your own record accurate, book the common hall when you need it, submit bills for reimbursement, and take part in the centre's meetings and events.
 
-Every leave request you submit goes to your Faculty Advisor first and then to the Chairperson. The chair decides every request; your advisor's recommendation is the first step, not the decision. There is no shortcut, whatever the duration or type.
+Every leave request you submit goes to your Faculty Advisor first and then to the Chairperson. Under IIT Mandi Ordinance `4706-13`, Personal Leave is sanctioned by the Chairperson, CQST, while Medical, Maternity, Paternity, Special, Duty and Research leaves are endorsed by the Chairperson for Dean (Academics) sanction. There is no shortcut, whatever the duration or type.
 
 ## Your first 10 minutes
 
-1. **Open Dashboard.** Check the academic year, the notifications prompt, and "This week at CQST" so you know what is happening.
-2. **Open Leave.** Read the Balance card carefully: used, pending and available, against a 30-day annual entitlement. Pending days count against the quota.
-3. **Open Leave → New request.** Fill in nothing yet; read the fields once so you know what a request needs: type, From, To, half-day, reason, destination, contact while away.
+1. **Open Dashboard.** Check the academic year (1 August – 31 July), the notifications prompt, and "Next at CQST" so you know what is happening.
+2. **Open Leave.** Read the Balance card carefully: used, pending and available against your 30-day annual Personal Leave quota (plus your separate 30-day Medical Leave pool). Pending days count against the quota.
+3. **Open Leave → New request.** Fill in nothing yet; read the fields once so you know what a request needs: type, From, To, half-day, leaving-station toggle with destination and contact, TA duty arrangement, prior-sanction declaration, and reason.
 4. **Open Directory.** Check your name, designation, project and advisor. If your advisor is wrong, ask the office; you cannot change it yourself.
 5. **Open Calendar.** Find the next talk or defence and subscribe to the ICS feed if you use a calendar app.
 6. **Open Hall booking.** Read the availability grid and the buffer rule so your first booking does not collide with a seminar.
@@ -46,22 +46,22 @@ Every leave request you submit goes to your Faculty Advisor first and then to th
 ### 1. Request leave
 
 1. **Open Leave** and choose **New request**.
-2. Pick the leave type. Each type has a limit per instance and an optional sub-cap; the binding rule is the 30-day annual total.
-3. Set **From** and **To**, and tick half-day if it applies. The form checks clashes and balance as you type, using the same rules the server applies.
+2. Pick the leave type. Non-emergency Personal, Duty, Research, Maternity and Paternity requests must be submitted at least **10 days prior** to the start date (or declare an emergency exception with a written reason).
+3. Set **From** and **To**, and tick half-day if it applies. Personal Leave has a **21-day continuous stretch cap** per semester, and different leave types cannot be clubbed across strictly adjacent calendar days (weekends/holidays may be prefixed or suffixed).
 4. Write the reason. Be specific enough for your advisor to decide without asking: what, where and why.
-5. Add your destination and a contact number while away. These are for the office in an emergency and are not shown in the email body.
-6. Check the summary: this request's days, available now, and the balance after it.
+5. Complete station-leave details (destination and contact number are mandatory if leaving station), TA duty arrangement (if applicable), and acknowledge the prior-sanction rule (do not leave campus before sanction).
+6. Check the summary: this request's days, available now, and the balance after it (Medical, Maternity 180 d, Paternity 15 d, Duty and Research do not deduct from your 30-day Personal Leave).
 7. Choose **Submit request**. You receive a reference such as `CQST/LV/2026/0041`.
-8. Your advisor gets one email. When they recommend, the chair gets the next one. You can follow every step under **Leave**.
+8. Your advisor gets one email. When they recommend, the chair gets the next one. You can follow every step under **Leave** and print `/leave/[ref]/record` or verify `/verify/[ref]`.
 
 ### 2. Read your balance correctly
 
 1. **Open Leave** and look at the Balance card.
-2. **Used** is leave already approved and taken, or approved and scheduled.
-3. **Pending** is submitted, returned-to-you or awaiting a decision. It counts against the 30 days while it is live.
-4. **Available** is 30 minus used minus pending. Do not plan against a number you have not checked after submitting.
-5. A request that would exceed 30 days is refused at the chair stage with the arithmetic shown, for example: 12 used plus 6 pending plus 15 requested equals 33, over the 30-day quota.
-6. Unused days do not carry into the next academic year unless a super administrator grants a written override.
+2. The academic year runs **1 August – 31 July** (First Half: 1 Aug – 31 Jan; Second Half: 1 Feb – 31 Jul). Unavailed 1st-half Personal Leave carries into the 2nd half and lapses on **31 July**.
+3. **Used** is leave already approved and taken, or approved and scheduled.
+4. **Pending** is submitted, returned-to-you or awaiting a decision. It counts against the 30-day Personal Leave quota while it is live.
+5. **Available** is 30 minus used minus pending. Medical Leave has a separate **30-day/AY** pool (requiring Medical Officer verification and a fitness certificate; half-scholarship applies per ordinance).
+6. Unused Personal Leave never carries into the next academic year unless a super administrator grants a written override.
 
 ### 3. Cancel leave, including approved leave
 

@@ -42,13 +42,14 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
     landsAt: 'Approvals',
     can: [
       'Decide every leave request (approve, return or reject)',
+      'Grant or revoke roles strictly below chair',
       'Broadcast announcements to the whole centre',
       'View every record and its correspondence',
-      'Hold non-administrator accounts',
+      'Hold or block non-administrator accounts',
     ],
     cannot: [
       'Submit bills or leave',
-      'Create or modify a super administrator',
+      'Create or modify a super administrator or another chair',
       'Approve hall bookings — those are confirmed by the office',
     ],
   },
@@ -93,6 +94,25 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
     ],
   },
   {
+    key: 'mtech',
+    title: 'M.Tech (Research) Scholar',
+    purpose:
+      'M.Tech by research scholar. Raises leave requests and bills, and sees the centre calendar and announcements.',
+    landsAt: 'Dashboard',
+    can: [
+      'Submit a leave request with a reason and dates',
+      'Track the advisor and chair stages of their own request',
+      'Submit bills with a receipt for each line',
+      'Book the common hall for centre work',
+      'RSVP to meeting invitations',
+    ],
+    cannot: [
+      'Approve any request, including their own',
+      'See another scholar’s leave or bills',
+      'Change their own role or account status',
+    ],
+  },
+  {
     key: 'office',
     title: 'Office Staff',
     purpose:
@@ -109,6 +129,9 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
     ],
     cannot: [
       'Create or modify a super administrator',
+      'Grant or revoke roles — only the chair or super administrator does that',
+      'Approve project membership — the PI or chair does that',
+      'Submit own bills (may raise on another user’s behalf with a reason)',
       'Decide the chair stage of a leave request',
       'Change system settings or policy',
     ],
@@ -143,6 +166,7 @@ const ALL: RoleKey[] = [
   'prof',
   'office',
   'phd',
+  'mtech',
   'project_staff',
 ]
 
@@ -150,7 +174,7 @@ export const CAPABILITIES: readonly Capability[] = [
   {
     area: 'Leave',
     capability: 'Submit a leave request',
-    roles: ['phd', 'project_staff', 'prof'],
+    roles: ['phd', 'mtech', 'project_staff', 'prof'],
   },
   {
     area: 'Leave',
@@ -160,14 +184,14 @@ export const CAPABILITIES: readonly Capability[] = [
   {
     area: 'Leave',
     capability: 'Recommend at the advisor stage',
-    roles: ['prof'],
+    roles: ['prof', 'chair', 'super_admin'],
   },
   {
     area: 'Leave',
     capability: 'Decide at the chair stage',
     roles: ['chair', 'super_admin'],
   },
-  { area: 'Leave', capability: 'View own requests', roles: ['phd', 'project_staff'] },
+  { area: 'Leave', capability: 'View own requests', roles: ['phd', 'mtech', 'project_staff', 'prof'] },
   {
     area: 'Leave',
     capability: 'View every request across the centre',
@@ -176,7 +200,7 @@ export const CAPABILITIES: readonly Capability[] = [
   {
     area: 'Bills',
     capability: 'Submit bills with receipts',
-    roles: ['phd', 'project_staff', 'prof'],
+    roles: ['phd', 'mtech', 'project_staff', 'prof'],
   },
   {
     area: 'Bills',
@@ -210,14 +234,20 @@ export const CAPABILITIES: readonly Capability[] = [
   {
     area: 'Accounts',
     capability: 'Block, hold or reactivate an account',
-    roles: ['office', 'super_admin'],
+    roles: ['office', 'chair', 'super_admin'],
   },
   {
     area: 'Accounts',
     capability: 'Transfer the chair role',
     roles: ['office', 'super_admin'],
   },
+  { area: 'Accounts', capability: 'Grant roles below chair', roles: ['chair', 'super_admin'] },
   { area: 'Accounts', capability: 'Grant super administrator', roles: ['super_admin'] },
+  {
+    area: 'Projects',
+    capability: 'Approve project membership',
+    roles: ['prof', 'chair', 'super_admin'],
+  },
   {
     area: 'Records',
     capability: 'Print and certify a decision record',
@@ -235,11 +265,11 @@ export interface UseCase {
 
 export const USE_CASES: readonly UseCase[] = [
   {
-    title: 'A scholar applies for three days of casual leave',
-    actor: 'PhD → Advisor → Chair',
+    title: 'A scholar applies for three days of personal leave',
+    actor: 'PhD / M.Tech → Advisor → Chair',
     steps: [
-      'The scholar opens Leave → New request, picks dates and writes a reason.',
-      'The portal shows the days, the balance impact and any clash before submission.',
+      'The scholar opens Leave → New request at least 10 days ahead, picks dates and writes a reason.',
+      'The portal shows the days, the 30-day Personal Leave balance and any clash before submission.',
       'The advisor receives one email and recommends or returns it.',
       'The chair receives the recommended request and decides.',
       'The scholar sees the decision and receives a reference for the record.',
@@ -304,6 +334,7 @@ export const USE_CASES: readonly UseCase[] = [
 
 export const ROLE_ORDER: readonly RoleKey[] = [
   'phd',
+  'mtech',
   'project_staff',
   'prof',
   'chair',
@@ -317,5 +348,6 @@ export const ROLE_SHORT: Record<RoleKey, string> = {
   prof: 'Professor',
   office: 'Office',
   phd: 'PhD',
+  mtech: 'M.Tech',
   project_staff: 'Project staff',
 }

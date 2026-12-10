@@ -8,20 +8,24 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp } from '@/components/ui/stamp'
 import {
+  academicHalfLabel,
   academicYearLabel,
   daysLabel,
-  formatRange,
   formatMoment,
+  formatRange,
   LEAVE_COPY,
   leaveTypeLabel,
   STATUS_LABELS,
   statusVariant,
 } from '@/components/leave/copy'
 import {
+  academicHalfFor,
   academicYearFor,
   isProxyRequest,
   listLeaveRequests,
   namesFor,
+  proratedEntitlement,
+  readApplicantMeta,
   readBalance,
   type LeaveRecord,
   type PersonRef,
@@ -82,17 +86,20 @@ export default async function LeavePage({
   const supabase = await createClient()
 
   const year = academicYearFor()
+  const half = academicHalfFor()
   const canSeeAll = hasAnyRole(session.roles, ['office', 'chair', 'super_admin'])
-  const canRaise = canAccessPath(session.roles, '/leave/new')
+  const canRaise =
+    session.status === 'active' && canAccessPath(session.roles, '/leave/new')
   const scope: 'mine' | 'all' = canSeeAll && params.scope === 'all' ? 'all' : 'mine'
   const filter = FILTERS.find((item) => item.key === params.status) ?? ALL_FILTER
 
-  const [balance, records] = await Promise.all([
+  const [balance, records, meta] = await Promise.all([
     readBalance(supabase, session.id, year),
     listLeaveRequests(
       supabase,
       scope === 'all' ? { limit: 200 } : { applicantId: session.id, limit: 100 },
     ),
+    readApplicantMeta(session.id),
   ])
 
   const names =
@@ -105,19 +112,21 @@ export default async function LeavePage({
 
   const visible = records.filter((record) => filter.match(record.status))
   const available = availableDays(balance)
+  const prorated = proratedEntitlement(meta.joinedOn, year, balance.entitled)
 
   return (
     <div className="space-y-8">
       <header className="flex flex-col gap-4 border-b border-line pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-stamp text-gold-700">
-            {LEAVE_COPY.academicYear} {academicYearLabel(year)}
+            {LEAVE_COPY.academicYear} {academicYearLabel(year)} ·{' '}
+            {academicHalfLabel(half)}
           </p>
           <h1 className="mt-2 font-display text-3xl leading-tight text-ink">Leave</h1>
-          <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-ink-500">
-            One balance for all leave types. A scholar&rsquo;s request is recommended by
-            their advisor; a professor&rsquo;s is verified by the office. Every request is
-            decided by the Chairperson.
+          <p className="mt-1.5 max-w-2xl text-[13px] leading-relaxed text-ink-500">
+            30 days/AY Personal Leave quota (1 Aug – 31 Jul, 21-day continuous stretch cap).
+            Medical (30 d/AY), Duty, Research Visit, Maternity, and Paternity leave draw
+            from separate pools and do not reduce Personal Leave.
           </p>
         </div>
 
@@ -137,6 +146,12 @@ export default async function LeavePage({
           <div>
             <CardTitle>{LEAVE_COPY.balance}</CardTitle>
             <p className="mt-1 text-[12px] text-ink-400">{LEAVE_COPY.balanceHint}</p>
+            {prorated < balance.entitled && meta.joinedOn ? (
+              <p className="mt-1 text-[12px] text-warning">
+                Mid-year joining ({meta.joinedOn}): informational pro-rata entitlement is{' '}
+                {prorated} d.
+              </p>
+            ) : null}
           </div>
           <div className="text-right">
             <p className="tnum font-mono text-[22px] leading-none text-ink">

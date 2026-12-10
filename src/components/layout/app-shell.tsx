@@ -8,7 +8,22 @@ export interface AppShellUser {
   fullName: string
   email: string
   role: Role
+  roles?: readonly Role[]
   roleLabel: string
+}
+
+/** IIT Mandi academic year runs 1 August – 31 July (IST). */
+function currentAcademicYearLabel(now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: 'numeric',
+  }).formatToParts(now)
+  const year = Number(parts.find((part) => part.type === 'year')?.value ?? now.getUTCFullYear())
+  const month = Number(parts.find((part) => part.type === 'month')?.value ?? now.getUTCMonth() + 1)
+  const startYear = month >= 8 ? year : year - 1
+  const endShort = String((startYear + 1) % 100).padStart(2, '0')
+  return `Academic year ${startYear}–${endShort}`
 }
 
 export interface AppShellProps {
@@ -23,6 +38,8 @@ export interface AppShellProps {
  * props), so the shell itself stays a Server Component.
  */
 export function AppShell({ user, children }: AppShellProps) {
+  const navRoles = user.roles && user.roles.length > 0 ? user.roles : [user.role]
+  const academicYear = currentAcademicYearLabel()
   return (
     <div className="min-h-dvh bg-paper">
       <a
@@ -38,7 +55,7 @@ export function AppShell({ user, children }: AppShellProps) {
         </div>
 
         <div className="flex-1 overflow-y-auto px-2 py-6">
-          <Sidebar roles={[user.role]} />
+          <Sidebar roles={navRoles} />
         </div>
 
         <div className="flex shrink-0 items-center gap-3 border-t border-line px-4 py-4">
@@ -47,7 +64,7 @@ export function AppShell({ user, children }: AppShellProps) {
             <p className="truncate text-[11px] font-medium text-ink-500">
               IIT Mandi · CQST
             </p>
-            <p className="text-[10px] text-ink-400">Academic year 2026–27</p>
+            <p className="text-[10px] text-ink-400">{academicYear}</p>
           </div>
         </div>
       </aside>

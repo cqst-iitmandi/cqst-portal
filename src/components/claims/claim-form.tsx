@@ -41,10 +41,16 @@ function makeItem(key: string): ItemDraft {
 export interface ClaimFormProps {
   /** True for the office and super admin. */
   canRaiseFor: boolean
+  /** True when the caller does not hold a claimant role and must pick a member. */
+  requireOnBehalfOf?: boolean
   people: ReadonlyArray<{ id: string; full_name: string; email: string }>
 }
 
-export function ClaimForm({ canRaiseFor, people }: ClaimFormProps) {
+export function ClaimForm({
+  canRaiseFor,
+  requireOnBehalfOf = false,
+  people,
+}: ClaimFormProps) {
   const router = useRouter()
   const [onBehalfOf, setOnBehalfOf] = useState('')
   const [raisedByNote, setRaisedByNote] = useState('')
@@ -72,7 +78,12 @@ export function ClaimForm({ canRaiseFor, people }: ClaimFormProps) {
       return
     }
 
-    if (canRaiseFor && onBehalfOf && raisedByNote.trim().length < 5) {
+    if (requireOnBehalfOf && !onBehalfOf) {
+      setError('Select the member this claim is raised for.')
+      return
+    }
+
+    if (canRaiseFor && (onBehalfOf || requireOnBehalfOf) && raisedByNote.trim().length < 5) {
       setError('Say why you are raising this bill on their behalf.')
       return
     }
@@ -150,14 +161,22 @@ export function ClaimForm({ canRaiseFor, people }: ClaimFormProps) {
             <Field
               id="onBehalfOf"
               label="Raising for"
-              hint="Leave as myself for your own bills."
+              required={requireOnBehalfOf}
+              hint={
+                requireOnBehalfOf
+                  ? 'Required: your role submits bills on behalf of members only.'
+                  : 'Leave as myself for your own bills.'
+              }
             >
               <Select
                 id="onBehalfOf"
                 value={onBehalfOf}
                 onChange={(event) => setOnBehalfOf(event.target.value)}
+                required={requireOnBehalfOf}
               >
-                <option value="">Myself</option>
+                <option value="">
+                  {requireOnBehalfOf ? 'Select a member' : 'Myself'}
+                </option>
                 {people.map((person) => (
                   <option key={person.id} value={person.id}>
                     {person.full_name} — {person.email}
@@ -166,13 +185,14 @@ export function ClaimForm({ canRaiseFor, people }: ClaimFormProps) {
               </Select>
             </Field>
 
-            {onBehalfOf ? (
+            {onBehalfOf || requireOnBehalfOf ? (
               <Field id="raisedByNote" label="Reason" required>
                 <Input
                   id="raisedByNote"
                   value={raisedByNote}
                   onChange={(event) => setRaisedByNote(event.target.value)}
                   placeholder="Entered at the student's request"
+                  required={requireOnBehalfOf}
                 />
               </Field>
             ) : null}

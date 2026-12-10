@@ -3,9 +3,11 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 
+import { evaluateSlot } from '@/components/bookings/policy'
 import { createClient } from '@/lib/supabase/server'
 import { hasAnyRole } from '@/lib/rbac'
 import { getSession } from '@/server/auth/session'
+import type { BookingWindow } from '@/server/services/booking-policy'
 
 /**
  * Meetings: called by academic staff, answered by invitees.
@@ -22,6 +24,7 @@ const CALLERS = ['prof', 'chair', 'office', 'super_admin'] as const
 const MANAGERS = ['office', 'chair', 'super_admin'] as const
 const MAX_DURATION_MS = 12 * 60 * 60 * 1000
 const START_GRACE_MS = 5 * 60 * 1000
+const EXISTING_WINDOW_MS = 3 * 60 * 60 * 1000
 const MAX_INVITEES = 200
 
 export type MeetingActionResult =
@@ -69,6 +72,9 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
   const session = await getSession()
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only active members can call a meeting.' }
   }
   if (!isCaller(session.roles)) {
     return {
@@ -142,18 +148,6 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
 
   const supabase = await createClient()
 
-  if (parsed.data.roomId) {
-    const { data: room } = await supabase
-      .from('rooms')
-      .select('id, active')
-      .eq('id', parsed.data.roomId)
-      .maybeSingle()
-
-    if (!room || !room.active) {
-      return { ok: false, message: 'That room is not available.' }
-    }
-  }
-
   if (guestIds.length > 0) {
     const { data: people, error } = await supabase
       .from('directory')
@@ -173,6 +167,99 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
     }
   }
 
+  let roomBookingId: string | null = null
+
+  if (parsed.data.roomId) {
+    const { data: room } = await supabase
+      .from('rooms')
+      .select('id, name, buffer_minutes, active')
+      .eq('id', parsed.data.roomId)
+      .maybeSingle()
+
+    if (!room || !room.active) {
+      return { ok: false, message: 'That room is not available.' }
+    }
+
+    const horizonStart = new Date(start - EXISTING_WINDOW_MS).toISOString()
+    const horizonEnd = new Date(end + EXISTING_WINDOW_MS).toISOString()
+
+    const [{ data: bookings }, { data: blocks }] = await Promise.all([
+      supabase
+        .from('hall_bookings')
+        .select('id, room_id, starts_at, ends_at, status, title, ref')
+        .eq('room_id', room.id)
+        .in('status', ['requested', 'confirmed', 'completed'])
+        .lt('starts_at', horizonEnd)
+        .gt('ends_at', horizonStart),
+      supabase
+        .from('room_blocks')
+        .select('id, room_id, starts_at, ends_at, reason')
+        .eq('room_id', room.id)
+        .lt('starts_at', horizonEnd)
+        .gt('ends_at', horizonStart),
+    ])
+
+    const existing: BookingWindow[] = [
+      ...(bookings ?? []).map((row) => ({
+        id: row.id,
+        roomId: row.room_id,
+        startsAt: row.starts_at,
+        endsAt: row.ends_at,
+        status: row.status,
+        purpose: row.title,
+        reference: row.ref ?? undefined,
+      })),
+      ...(blocks ?? []).map((block) => ({
+        id: `block-${block.id}`,
+        roomId: block.room_id,
+        startsAt: block.starts_at,
+        endsAt: block.ends_at,
+        status: 'confirmed' as const,
+        purpose: `Room blocked — ${block.reason}`,
+      })),
+    ]
+
+    const verdict = evaluateSlot(
+      { roomId: room.id, startsAt: parsed.data.startsAt, endsAt: parsed.data.endsAt },
+      existing,
+      room.buffer_minutes,
+    )
+
+    if (!verdict.ok) {
+      return {
+        ok: false,
+        message: `${verdict.message ?? 'That room is taken.'} Pick another time or hold the meeting online.`,
+      }
+    }
+
+    const { data: booking, error: bookingError } = await supabase
+      .from('hall_bookings')
+      .insert({
+        room_id: room.id,
+        requested_by: session.id,
+        title: parsed.data.title,
+        purpose: 'Meeting',
+        starts_at: new Date(start).toISOString(),
+        ends_at: new Date(end).toISOString(),
+        status: 'requested',
+      })
+      .select('id')
+      .single()
+
+    if (bookingError || !booking) {
+      if (bookingError?.code === '23P01') {
+        return {
+          ok: false,
+          message: 'That room was booked or blocked for the selected window. Pick another time.',
+        }
+      }
+      console.error('createMeeting room booking failed', bookingError?.message)
+      return { ok: false, message: 'The room booking for this meeting could not be saved.' }
+    }
+
+    roomBookingId = booking.id
+  }
+
   const { data: meeting, error } = await supabase
     .from('meetings')
     .insert({
@@ -189,6 +276,12 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
     .single()
 
   if (error || !meeting) {
+    if (roomBookingId) {
+      await supabase
+        .from('hall_bookings')
+        .update({ status: 'cancelled' })
+        .eq('id', roomBookingId)
+    }
     if (error?.code === '42501') {
       return { ok: false, message: 'You are not permitted to call a meeting.' }
     }
@@ -206,6 +299,12 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
       // policy on meetings, but the caller may cancel their own row.
       console.error('createMeeting invitees failed', inviteError.message)
       await supabase.from('meetings').update({ status: 'cancelled' }).eq('id', meeting.id)
+      if (roomBookingId) {
+        await supabase
+          .from('hall_bookings')
+          .update({ status: 'cancelled' })
+          .eq('id', roomBookingId)
+      }
       return {
         ok: false,
         message: 'The invitees could not be saved. The meeting was withdrawn.',
@@ -213,6 +312,7 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
     }
   }
 
+  if (roomBookingId) revalidatePath('/bookings')
   revalidatePath('/meetings')
   return { ok: true, id: meeting.id }
 }
@@ -224,6 +324,9 @@ export async function respondToMeeting(
   const session = await getSession()
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only active members can RSVP to meetings.' }
   }
   if (!UUID.test(meetingId)) {
     return { ok: false, message: 'That meeting could not be found.' }
@@ -275,6 +378,9 @@ export async function cancelMeeting(id: string): Promise<ActionResult> {
   const session = await getSession()
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Your account is not active.' }
   }
   if (!UUID.test(id)) {
     return { ok: false, message: 'That meeting could not be found.' }

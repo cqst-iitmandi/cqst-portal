@@ -22,9 +22,14 @@ export interface LeaveDecisionEmailProps {
   decidedBy: string
   decidedAt?: string
   decisionNote?: string
+  sanctioningAuthority?: 'chair' | 'dean_academics'
+  leavingStation?: boolean
+  taDutyHeld?: boolean
   balance: EmailBalance
   /** Present for `returned`, where the applicant must edit and resubmit. */
   actionUrl?: string
+  /** Optional direct link to `/leave/[ref]/record` on approval. */
+  recordUrl?: string
   portalUrl: string
 }
 
@@ -69,11 +74,20 @@ export function LeaveDecisionEmail({
   decidedBy,
   decidedAt,
   decisionNote,
+  sanctioningAuthority,
+  leavingStation,
+  taDutyHeld,
   balance,
   actionUrl,
+  recordUrl,
   portalUrl,
 }: LeaveDecisionEmailProps) {
   const copy = DECISION_COPY[decision]
+  const authorityLabel =
+    sanctioningAuthority === 'dean_academics'
+      ? 'Endorsed by Chairperson, CQST (for Dean (Academics) sanction)'
+      : 'Sanctioned by Chairperson, CQST'
+  const approvedRecordUrl = recordUrl ?? `${portalUrl.replace(/\/+$/, '')}/record`
 
   return (
     <EmailShell
@@ -91,9 +105,9 @@ export function LeaveDecisionEmail({
 
       {decision === 'approved' ? (
         <p style={emailStyles.paragraph}>
-          The leave is now recorded. Once approved, the dates are frozen: a change must be
-          raised as a cancellation and a new request, so the record always shows what was
-          actually approved.
+          The leave is now recorded ({authorityLabel}). Once approved, the dates are
+          frozen: a change must be raised as a cancellation and a new request, so the
+          record always shows what was actually approved.
         </p>
       ) : null}
 
@@ -117,6 +131,25 @@ export function LeaveDecisionEmail({
           { label: 'From', value: startsOn },
           { label: 'To', value: endsOn },
           { label: 'Total days', value: String(totalDays), mono: true, emphasis: true },
+          ...(sanctioningAuthority
+            ? [{ label: 'Authority', value: authorityLabel }]
+            : []),
+          ...(leavingStation !== undefined
+            ? [
+                {
+                  label: 'Campus / station',
+                  value: leavingStation ? 'Leaving station' : 'On campus',
+                },
+              ]
+            : []),
+          ...(taDutyHeld !== undefined
+            ? [
+                {
+                  label: 'TA duty',
+                  value: taDutyHeld ? 'Alternate arrangement recorded' : 'None',
+                },
+              ]
+            : []),
           { label: 'Decided by', value: decidedBy },
           ...(decidedAt ? [{ label: 'Decided at', value: decidedAt, mono: true }] : []),
         ]}
@@ -134,7 +167,7 @@ export function LeaveDecisionEmail({
       ) : null}
 
       {decision === 'approved' ? (
-        <ActionButton href={portalUrl} label="View the decision record" />
+        <ActionButton href={approvedRecordUrl} label="View official decision record" />
       ) : null}
 
       {decision === 'rejected' ? (
@@ -161,7 +194,7 @@ export default LeaveDecisionEmail
 export const preview: LeaveDecisionEmailProps = {
   reference: 'CQST/LV/2026/0042',
   applicantName: 'Ananya Sharma',
-  leaveType: 'Casual Leave',
+  leaveType: 'Personal Leave',
   startsOn: 'Mon 12 Jan 2027',
   endsOn: 'Wed 14 Jan 2027',
   totalDays: 3,
@@ -169,6 +202,9 @@ export const preview: LeaveDecisionEmailProps = {
   decidedBy: 'Prof. Meera Iyer, Chairperson',
   decidedAt: '09 Dec 2026, 10:42 IST',
   decisionNote: 'Approved. Please inform the group before travelling.',
+  sanctioningAuthority: 'chair',
+  leavingStation: true,
+  taDutyHeld: false,
   balance: { entitled: 30, used: 12, pending: 0, available: 18 },
   portalUrl: 'https://portal.example.edu/leave/CQST-LV-2026-0042',
 }

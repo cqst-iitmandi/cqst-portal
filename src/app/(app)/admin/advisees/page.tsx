@@ -4,17 +4,28 @@ import { ArrowLeft } from 'lucide-react'
 
 import { AdvisorForm } from '@/components/admin/advisor-form'
 import { EmptyState } from '@/components/ui/empty-state'
-import { createClient } from '@/lib/supabase/server'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
 
 export const metadata: Metadata = { title: 'Advisors' }
 
+function isLiveGrant(expiresAt: string | null): boolean {
+  if (!expiresAt) return true
+  const ms = Date.parse(expiresAt)
+  return Number.isNaN(ms) || ms > Date.now()
+}
+
 export default async function AdvisorsPage() {
-  await requirePageAccess('/admin')
+  const session = await requirePageAccess('/admin/advisees')
   const supabase = await createClient()
 
+  // `user_roles_select` excludes office; use admin client only for role list read when office.
+  const canReadRoles =
+    session.roles.includes('super_admin') || session.roles.includes('chair')
+  const roleClient = canReadRoles ? supabase : createAdminClient()
+
   const [{ data: roles }, { data: assignments }] = await Promise.all([
-    supabase.from('user_roles').select('user_id, role_key'),
+    roleClient.from('user_roles').select('user_id, role_key, expires_at'),
     supabase
       .from('advisor_assignments')
       .select('student_id, advisor_id')
@@ -22,22 +33,42 @@ export default async function AdvisorsPage() {
       .is('effective_to', null),
   ])
 
-  const scholarIds = (roles ?? [])
-    .filter((row) => row.role_key === 'phd' || row.role_key === 'project_staff')
-    .map((row) => row.user_id)
-  const advisorIds = (roles ?? []).filter((row) => row.role_key === 'prof').map((row) => row.user_id)
+  const liveRoles = (roles ?? []).filter((row) => isLiveGrant(row.expires_at))
+
+  const scholarIds = [
+    ...new Set(
+      liveRoles
+        .filter(
+          (row) =>
+            row.role_key === 'phd' ||
+            row.role_key === 'mtech' ||
+            row.role_key === 'project_staff',
+        )
+        .map((row) => row.user_id),
+    ),
+  ]
+  const advisorIds = [
+    ...new Set(
+      liveRoles
+        .filter((row) => row.role_key === 'prof' || row.role_key === 'chair')
+        .map((row) => row.user_id),
+    ),
+  ]
 
   const ids = [...new Set([...scholarIds, ...advisorIds])]
   const { data: people } = ids.length
-    ? await supabase.from('profiles').select('id, full_name').in('id', ids)
+    ? await supabase.from('profiles').select('id, full_name, status').in('id', ids)
     : { data: [] }
 
-  const nameOf = new Map((people ?? []).map((person) => [person.id, person.full_name]))
+  const activePeople = (people ?? []).filter((person) => person.status === 'active')
+  const nameOf = new Map(activePeople.map((person) => [person.id, person.full_name]))
 
   const scholars = scholarIds
+    .filter((id) => nameOf.has(id))
     .map((id) => ({ id, name: nameOf.get(id) ?? id.slice(0, 8) }))
     .sort((a, b) => a.name.localeCompare(b.name))
   const advisors = advisorIds
+    .filter((id) => nameOf.has(id))
     .map((id) => ({ id, name: nameOf.get(id) ?? id.slice(0, 8) }))
     .sort((a, b) => a.name.localeCompare(b.name))
   const current = (assignments ?? []).map((row) => ({

@@ -243,6 +243,9 @@ export async function createEvent(formData: FormData): Promise<EventActionResult
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
   }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only active members can create events.' }
+  }
   if (!canCreate(session.roles)) {
     return { ok: false, message: 'Only faculty and the office can create events.' }
   }
@@ -252,6 +255,13 @@ export async function createEvent(formData: FormData): Promise<EventActionResult
 
   const { state, ...fields } = parsed.value
   const published = state === 'published'
+  if (published && fields.audience === 'all' && !canOversee(session.roles)) {
+    return {
+      ok: false,
+      message:
+        'Only the chair, office or an administrator may publish a centre-wide event. Save it as a draft or target a group.',
+    }
+  }
   const base = slugBase(fields.title)
   const supabase = await createClient()
 
@@ -291,6 +301,9 @@ export async function updateEvent(
   if (!session) {
     return { ok: false, message: 'Your session expired. Sign in again.' }
   }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Your account is not active.' }
+  }
   if (!UUID.test(id)) {
     return { ok: false, message: 'That event could not be found.' }
   }
@@ -315,6 +328,13 @@ export async function updateEvent(
 
   const { state, ...fields } = parsed.value
   const publishNow = existing.status === 'draft' && state === 'published'
+  if ((publishNow || existing.status === 'published') && fields.audience === 'all' && !canOversee(session.roles)) {
+    return {
+      ok: false,
+      message:
+        'Only the chair, office or an administrator may publish a centre-wide event.',
+    }
+  }
 
   const { error } = await supabase
     .from('events')
@@ -343,17 +363,22 @@ export async function publishEvent(formData: FormData): Promise<void> {
 
   const id = text(formData, 'id')
   if (!UUID.test(id)) redirect('/calendar?error=not-found')
+  if (session.status !== 'active') redirect('/calendar?error=not-allowed')
 
   const supabase = await createClient()
   const { data: event } = await supabase
     .from('events')
-    .select('id, slug, status, created_by')
+    .select('id, slug, status, audience, created_by')
     .eq('id', id)
     .maybeSingle()
 
   if (!event) redirect('/calendar?error=not-found')
 
   if (event.created_by !== session.id && !canOversee(session.roles)) {
+    redirect(`/calendar/${event.slug}?error=not-allowed`)
+  }
+
+  if (event.audience === 'all' && !canOversee(session.roles)) {
     redirect(`/calendar/${event.slug}?error=not-allowed`)
   }
 
@@ -382,6 +407,7 @@ export async function cancelEvent(formData: FormData): Promise<void> {
 
   const id = text(formData, 'id')
   if (!UUID.test(id)) redirect('/calendar?error=not-found')
+  if (session.status !== 'active') redirect('/calendar?error=not-allowed')
 
   const supabase = await createClient()
   const { data: event } = await supabase
