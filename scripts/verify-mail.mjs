@@ -31,15 +31,18 @@ try {
 }
 
 if (process.argv.includes('--send')) {
+  const toArg = process.argv.find((value) => value.startsWith('--to='))
+  const recipient = toArg ? toArg.slice('--to='.length) : user
+
   try {
     const info = await transport.sendMail({
       from: `"CQST Portal" <${user}>`,
-      to: user,
+      to: recipient,
       subject: '[CQST Portal] SMTP verification',
       text: 'This message confirms that the CQST Portal can send mail from this account.',
       html: '<p>This message confirms that the <strong>CQST Portal</strong> can send mail from this account.</p>',
     })
-    console.log(`Test message sent: ${info.messageId}`)
+    console.log(`Test message sent to ${recipient}: ${info.messageId}`)
   } catch (error) {
     console.error(`Send failed: ${error.message}`)
     process.exit(1)
