@@ -53,28 +53,35 @@ restart.
 
 ## Deploy and update
 
-Manual, as currently used:
+The GitHub Actions workflow cannot reach `172.18.72.31` from cloud runners (SSH times out), so the
+current production rollout is manual from a workstation on the LAN:
+
+```powershell
+# 1. package the source (no node_modules, .next, .git, or local env)
+tar --exclude=node_modules --exclude=.next --exclude=.git --exclude=.env.local -czf app.tgz .
+
+# 2. upload
+$env:SSH_HOST='172.18.72.31'; $env:SSH_USER='cqst_server'; $env:SSH_PASSWORD='<server password>'
+node scripts/upload.mjs app.tgz /home/cqst_server/app.tgz
+
+# 3. extract, migrate, build, restart, health-check
+node scripts/remote.mjs "tar xzf /home/cqst_server/app.tgz -C /opt/cqst-services/cqst-portal"
+node scripts/remote.mjs "bash /opt/cqst-services/cqst-portal/deploy/rollout-0024-0032.sh"
+```
+
+`deploy/rollout-0024-0032.sh` applies migrations `0024`-`0032` to the local Postgres, runs
+`npm ci && npm run build`, restarts PM2 and prints `/api/health`. Every migration is idempotent, so
+a failed rollout can be re-run after deleting the stale paths it names.
+
+For a single migration:
 
 ```bash
-ssh cqst_server@172.18.72.31
 cd /opt/cqst-services/cqst-portal
-git pull            # once git is installed; otherwise use the Actions workflow
-npm ci
-npm run build
-pm2 restart cqst-nextjs
-pm2 save
+DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres \
+  node scripts/apply-sql.mjs supabase/migrations/0030_name.sql
 ```
 
-Automated, via `.github/workflows/deploy.yml`: on every push to `main` it packages the source,
-uploads it, runs `npm ci && npm run build`, and restarts PM2. It needs three repository secrets:
-
-```
-SSH_HOST      = 172.18.72.31
-SSH_USER      = cqst_server
-SSH_PASSWORD  = <server password>
-```
-
-Until those exist the workflow skips cleanly with a notice instead of failing.
+`pm2 save` after a successful start so the process list survives a reboot.
 
 ## First administrator
 

@@ -46,6 +46,13 @@ export const ROLES = {
     description:
       'First-stage approval for advisees; owns projects, project staff and their own events.',
   },
+  resources_manager: {
+    key: 'resources_manager',
+    label: 'Resources Manager',
+    rank: 45,
+    description:
+      'Secondary role: controls shared/role-based resources, access approvals, and computation job scheduling.',
+  },
   office: {
     key: 'office',
     label: 'Office Staff',
@@ -84,9 +91,11 @@ export const ROLE_KEYS = [
   'super_admin',
   'chair',
   'prof',
+  'resources_manager',
   'office',
   'phd',
   'mtech',
+  'postdoc',
   'project_staff',
 ] as const satisfies readonly RoleKey[]
 
@@ -115,6 +124,16 @@ export const PERMISSIONS = {
   'leave.decide.email': 'Decide from a signed email link',
   'leave.reply.email': 'Reply by email with the reply recorded',
   'leave.override': 'Force a decision outside the normal chain',
+  'leave.return.office': 'Raise back a leave request with a strong reason',
+  'leave.support.time_based': 'Support or approve time-based leave requests',
+
+  // Tickets, resources & compute
+  'tickets.create': 'Raise complaint or improvement tickets',
+  'tickets.manage': 'Triage, assign, and resolve tickets',
+  'resources.manage': 'Create and manage shared or restricted resources',
+  'resources.approve': 'Approve resource access requests',
+  'compute.submit': 'Submit computation jobs',
+  'compute.schedule': 'Schedule and manage computation jobs',
 
   // Email ledger and records
   'email.view.thread': 'Read the correspondence on a record',
@@ -178,6 +197,14 @@ export const ROLE_PERMISSIONS: Record<RoleKey, readonly PermissionKey[]> = {
     'leave.decide.email',
     'leave.reply.email',
     'leave.override',
+    'leave.return.office',
+    'leave.support.time_based',
+    'tickets.create',
+    'tickets.manage',
+    'resources.manage',
+    'resources.approve',
+    'compute.submit',
+    'compute.schedule',
     'email.view.thread',
     'email.download.raw',
     'triage.view',
@@ -239,6 +266,21 @@ export const ROLE_PERMISSIONS: Record<RoleKey, readonly PermissionKey[]> = {
     'projects.view.all',
     'audit.view',
     'reports.export',
+    'tickets.create',
+    'tickets.manage',
+    'compute.submit',
+  ],
+  resources_manager: [
+    'profile.update',
+    'profile.view.directory',
+    'events.register',
+    'tickets.create',
+    'tickets.manage',
+    'resources.manage',
+    'resources.approve',
+    'compute.submit',
+    'compute.schedule',
+    'reports.export',
   ],
   prof: [
     'profile.update',
@@ -246,6 +288,7 @@ export const ROLE_PERMISSIONS: Record<RoleKey, readonly PermissionKey[]> = {
     'accounts.invite.project_staff',
     'accounts.reset_password',
     'leave.cancel.own',
+    'leave.request',
     'leave.view.own',
     'leave.view.advisees',
     'leave.approve.advisor',
@@ -268,12 +311,21 @@ export const ROLE_PERMISSIONS: Record<RoleKey, readonly PermissionKey[]> = {
     'projects.members.approve',
     'audit.view',
     'reports.export',
+    'tickets.create',
+    'compute.submit',
   ],
   office: [
     'profile.update',
     'profile.view.directory',
     'leave.view.all',
+    'leave.request',
+    'leave.cancel.own',
+    'leave.view.own',
+    'leave.return.office',
+    'leave.support.time_based',
     'leave.reply.email',
+    'tickets.create',
+    'tickets.manage',
     'email.view.thread',
     'email.download.raw',
     'triage.view',
@@ -296,6 +348,7 @@ export const ROLE_PERMISSIONS: Record<RoleKey, readonly PermissionKey[]> = {
     'profile.view.directory',
     'leave.request',
     'leave.cancel.own',
+    'leave.request',
     'leave.view.own',
     'email.view.thread',
     'records.print',
@@ -304,12 +357,15 @@ export const ROLE_PERMISSIONS: Record<RoleKey, readonly PermissionKey[]> = {
     'conferences.request',
     'reimbursements.submit',
     'reports.export',
+    'tickets.create',
+    'compute.submit',
   ],
   mtech: [
     'profile.update',
     'profile.view.directory',
     'leave.request',
     'leave.cancel.own',
+    'leave.request',
     'leave.view.own',
     'email.view.thread',
     'records.print',
@@ -318,12 +374,15 @@ export const ROLE_PERMISSIONS: Record<RoleKey, readonly PermissionKey[]> = {
     'conferences.request',
     'reimbursements.submit',
     'reports.export',
+    'tickets.create',
+    'compute.submit',
   ],
   postdoc: [
     'profile.update',
     'profile.view.directory',
     'leave.request',
     'leave.cancel.own',
+    'leave.request',
     'leave.view.own',
     'email.view.thread',
     'records.print',
@@ -332,12 +391,15 @@ export const ROLE_PERMISSIONS: Record<RoleKey, readonly PermissionKey[]> = {
     'conferences.request',
     'reimbursements.submit',
     'reports.export',
+    'tickets.create',
+    'compute.submit',
   ],
   project_staff: [
     'profile.update',
     'profile.view.directory',
     'leave.request',
     'leave.cancel.own',
+    'leave.request',
     'leave.view.own',
     'email.view.thread',
     'records.print',
@@ -346,6 +408,8 @@ export const ROLE_PERMISSIONS: Record<RoleKey, readonly PermissionKey[]> = {
     'conferences.request',
     'reimbursements.submit',
     'reports.export',
+    'tickets.create',
+    'compute.submit',
   ],
 }
 
@@ -425,7 +489,7 @@ export function canGrantRole(grantorRoles: RoleList, targetRole: RoleKey): boole
 
 /** Roles that carry MFA, step-up re-authentication and audit obligations. */
 export function isPrivileged(roles: RoleList): boolean {
-  return highestRank(roles) >= ROLES.prof.rank
+  return hasAnyRole(roles, ['super_admin', 'chair', 'prof', 'office'])
 }
 
 /** Label for a role key, for stamps and tables. Falls back to the raw key. */

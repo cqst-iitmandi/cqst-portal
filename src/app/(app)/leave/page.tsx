@@ -4,6 +4,7 @@ import { ArrowRight, Plus } from 'lucide-react'
 
 import { BalanceMeter } from '@/components/dashboard/balance-meter'
 import { buttonVariants } from '@/components/ui/button'
+import { CustomExportForm } from '@/components/ui/custom-export-form'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp } from '@/components/ui/stamp'
@@ -130,15 +131,20 @@ export default async function LeavePage({
           </p>
         </div>
 
-        {canRaise ? (
-          <Link
-            href="/leave/new"
-            className={buttonVariants({ variant: 'primary', size: 'md' })}
-          >
-            <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
-            {LEAVE_COPY.newRequest}
-          </Link>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {canSeeAll ? (
+            <CustomExportForm endpoint="/api/export/leave" label="Leave register:" />
+          ) : null}
+          {canRaise ? (
+            <Link
+              href="/leave/new"
+              className={buttonVariants({ variant: 'primary', size: 'md' })}
+            >
+              <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
+              {LEAVE_COPY.newRequest}
+            </Link>
+          ) : null}
+        </div>
       </header>
 
       <Card>

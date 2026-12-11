@@ -50,7 +50,7 @@ export interface LeaveTypeConfig {
   applicableRoles: readonly RoleKey[] | null
 }
 
-const SCHOLAR_ROLES: readonly RoleKey[] = ['phd', 'mtech', 'project_staff']
+const SCHOLAR_ROLES: readonly RoleKey[] = ['phd', 'mtech', 'postdoc', 'project_staff']
 const STAFF_FACULTY_ROLES: readonly RoleKey[] = ['prof', 'office']
 
 /** Mirror of `leave_types` in `0015` and `seed.sql`. Keep them in step. */
@@ -1088,4 +1088,67 @@ function formatDay(iso: string) {
         month: 'short',
         timeZone: 'UTC',
       })
+}
+
+const BRIDGE_EXEMPT_TYPES = new Set<string>(['personal', 'casual', 'half_day', 'special'])
+
+export interface BridgeExemptionResult {
+  eligible: boolean
+  isFriToMon: boolean
+  weekendDays: number
+  holidayDays: number
+  exemptDays: number
+}
+
+/**
+ * Computes whether a short consecutive leave (<= 7 calendar days, not a long
+ * leave type such as maternity/paternity/research/vacation/medical/duty)
+ * bridges Saturday+Sunday (e.g. Friday to Monday) or academic public holidays.
+ * Only when the office accepts the exemption are those days excluded from count.
+ */
+export function computeBridgeExemption(
+  startsOn: string,
+  endsOn: string,
+  leaveType: string,
+  holidayDates: ReadonlySet<string> = new Set(),
+): BridgeExemptionResult {
+  if (!BRIDGE_EXEMPT_TYPES.has(leaveType)) {
+    return { eligible: false, isFriToMon: false, weekendDays: 0, holidayDays: 0, exemptDays: 0 }
+  }
+
+  const start = new Date(`${startsOn}T00:00:00Z`)
+  const end = new Date(`${endsOn}T00:00:00Z`)
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
+    return { eligible: false, isFriToMon: false, weekendDays: 0, holidayDays: 0, exemptDays: 0 }
+  }
+
+  const spanDays = Math.round((end.getTime() - start.getTime()) / 86_400_000) + 1
+  if (spanDays > 7) {
+    // Only for consecutive short exceptions — not long leaves.
+    return { eligible: false, isFriToMon: false, weekendDays: 0, holidayDays: 0, exemptDays: 0 }
+  }
+
+  let weekendDays = 0
+  let holidayDays = 0
+  const isFriToMon = start.getUTCDay() === 5 && end.getUTCDay() === 1 && spanDays === 4
+
+  for (let i = 0; i < spanDays; i++) {
+    const d = new Date(start.getTime() + i * 86_400_000)
+    const dow = d.getUTCDay()
+    const iso = d.toISOString().slice(0, 10)
+    if (dow === 0 || dow === 6) {
+      weekendDays += 1
+    } else if (holidayDates.has(iso)) {
+      holidayDays += 1
+    }
+  }
+
+  const exemptDays = weekendDays + holidayDays
+  return {
+    eligible: isFriToMon || exemptDays > 0,
+    isFriToMon,
+    weekendDays,
+    holidayDays,
+    exemptDays,
+  }
 }

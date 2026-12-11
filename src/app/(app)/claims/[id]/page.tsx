@@ -1,7 +1,8 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { ArrowLeft, FileText, Route } from 'lucide-react'
+import { ArrowLeft, Download, FileText, Route } from 'lucide-react'
+import { buttonVariants } from '@/components/ui/button'
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
@@ -150,7 +151,16 @@ export default async function ClaimDetailPage({
               {day(claim.incurred_on)} · {inr(Number(claim.total_amount))}
             </p>
           </div>
-          <StatusStamp variant={stamp(claim.status)}>{LABELS[claim.status]}</StatusStamp>
+          <div className="flex items-center gap-2">
+            <a
+              href={`/claims/${claim.id}/record/pdf`}
+              className={buttonVariants({ variant: 'outline', size: 'sm' })}
+            >
+              <Download aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
+              Export PDF
+            </a>
+            <StatusStamp variant={stamp(claim.status)}>{LABELS[claim.status]}</StatusStamp>
+          </div>
         </div>
       </div>
 

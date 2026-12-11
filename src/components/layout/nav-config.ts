@@ -3,14 +3,19 @@ import {
   Building2,
   CalendarDays,
   ClipboardCheck,
+  Cpu,
   DoorOpen,
   FileText,
   FolderKanban,
   GraduationCap,
+  KanbanSquare,
   LayoutDashboard,
   Megaphone,
+  MessageSquare,
+  Package,
   ReceiptIndianRupee,
   ShieldCheck,
+  Ticket,
   UserPlus,
   Users,
   UsersRound,
@@ -21,6 +26,7 @@ export type Role =
   | 'super_admin'
   | 'chair'
   | 'prof'
+  | 'resources_manager'
   | 'office'
   | 'phd'
   | 'mtech'
@@ -44,6 +50,7 @@ const EVERYONE: readonly Role[] = [
   'super_admin',
   'chair',
   'prof',
+  'resources_manager',
   'office',
   'phd',
   'mtech',
@@ -70,8 +77,14 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     label: 'Centre',
     items: [
       { href: '/calendar', label: 'Calendar', icon: CalendarDays, roles: EVERYONE },
+      { href: '/calendar/academic', label: 'Academic calendar', icon: CalendarDays, roles: EVERYONE },
       { href: '/bookings', label: 'Hall booking', icon: DoorOpen, roles: EVERYONE },
       { href: '/meetings', label: 'Meetings', icon: Users, roles: EVERYONE },
+      { href: '/tasks', label: 'Tasks & Kanban', icon: KanbanSquare, roles: EVERYONE },
+      { href: '/chat', label: 'Chat & WhatsApp', icon: MessageSquare, roles: EVERYONE },
+      { href: '/resources', label: 'Resources', icon: Package, roles: EVERYONE },
+      { href: '/compute', label: 'Compute jobs', icon: Cpu, roles: EVERYONE },
+      { href: '/tickets', label: 'Tickets', icon: Ticket, roles: EVERYONE },
       { href: '/announcements', label: 'Announcements', icon: Megaphone, roles: EVERYONE },
       { href: '/directory', label: 'Directory', icon: Building2, roles: EVERYONE },
     ],

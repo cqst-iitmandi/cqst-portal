@@ -9,12 +9,20 @@ import {
 } from '@/lib/access'
 
 describe('route access', () => {
-  it('lets PhD and M.Tech scholars raise leave but not decide it', () => {
-    for (const role of ['phd', 'mtech'] as const) {
+  it('lets PhD, M.Tech, and postdoc scholars raise leave but not decide it', () => {
+    for (const role of ['phd', 'mtech', 'postdoc'] as const) {
       expect(canAccessPath([role], '/leave')).toBe(true)
       expect(canAccessPath([role], '/leave/new')).toBe(true)
       expect(canAccessPath([role], '/approvals')).toBe(false)
     }
+  })
+
+  it('allows prof into /admin/groups while blocking /admin', () => {
+    expect(canAccessPath(['prof'], '/admin/groups')).toBe(true)
+    expect(canAccessPath(['prof'], '/admin')).toBe(false)
+    expect(canAccessPath(['resources_manager'], '/resources')).toBe(true)
+    expect(canAccessPath(['resources_manager'], '/compute')).toBe(true)
+    expect(canAccessPath(['resources_manager'], '/tickets')).toBe(true)
   })
 
   it('keeps the chair out of the leave request form', () => {

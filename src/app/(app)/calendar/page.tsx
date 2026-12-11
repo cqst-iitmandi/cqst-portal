@@ -186,15 +186,23 @@ export default async function CalendarPage({
           </p>
         </div>
 
-        {canCreate ? (
+        <div className="flex flex-wrap items-center gap-2">
           <Link
-            href="/calendar/new"
-            className={buttonVariants({ variant: 'primary', size: 'md' })}
+            href="/calendar/academic"
+            className={buttonVariants({ variant: 'outline', size: 'md' })}
           >
-            <CalendarPlus aria-hidden="true" strokeWidth={1.75} className="size-4" />
-            {CALENDAR_COPY.newAction}
+            Academic calendar
           </Link>
-        ) : null}
+          {canCreate ? (
+            <Link
+              href="/calendar/new"
+              className={buttonVariants({ variant: 'primary', size: 'md' })}
+            >
+              <CalendarPlus aria-hidden="true" strokeWidth={1.75} className="size-4" />
+              {CALENDAR_COPY.newAction}
+            </Link>
+          ) : null}
+        </div>
       </header>
 
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">

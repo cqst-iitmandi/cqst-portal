@@ -1,4 +1,3 @@
-import { renderReportHtml } from './html'
 import { renderReportPdf } from './pdf'
 import {
   INSTITUTE,
@@ -408,14 +407,6 @@ export function buildClaimRecordDocument(input: ClaimRecordInput): ReportDocumen
       note: 'The verification seal is a zero-PII check of the recorded claim.',
     },
   }
-}
-
-/** Standalone HTML for a claim record (for a print route or an email attachment). */
-export function renderClaimRecordHtml(
-  input: ClaimRecordInput,
-  qrDataUrl?: string,
-): string {
-  return renderReportHtml(buildClaimRecordDocument(input), qrDataUrl)
 }
 
 /** A4 PDF bytes for a claim record. */

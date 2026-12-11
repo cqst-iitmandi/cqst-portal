@@ -55,6 +55,13 @@ export const LEAVE_COPY = {
   commentsHint: 'Required for a return or a rejection; optional when approving.',
   printRecord: 'Print / Official Record',
   verifyLink: 'Verify hash seal',
+  resubmitTitle: 'Correct and resubmit',
+  resubmitHint:
+    'Change the dates, the half-day marks, or the reason, then send the request back to the first approver.',
+  resubmitAction: 'Resubmit for review',
+  resubmitPending: 'Resubmitting…',
+  resubmitReset: 'Discard changes',
+  resubmitReasonLabel: 'Reason for leave',
 } as const
 
 export const STATUS_LABELS: Record<LeaveStatus, string> = {

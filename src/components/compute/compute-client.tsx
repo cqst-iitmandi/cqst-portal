@@ -1,0 +1,275 @@
+'use client'
+
+import { useState, useTransition } from 'react'
+import { useRouter } from 'next/navigation'
+import { Button } from '@/components/ui/button'
+import { Input, Textarea } from '@/components/ui/input'
+import {
+  cancelComputeJobAction,
+  readComputeJobLogAction,
+  submitComputeJobAction,
+  updateComputeJobAction,
+} from '@/server/actions/compute'
+
+const PRESETS = [
+  {
+    label: 'GPU Training / QML (RTX A1000 8 GB)',
+    cpuCores: 8,
+    gpuCount: 1,
+    memoryGb: 12,
+    estimatedHours: 4,
+    command: '~/miniconda3/bin/python train.py',
+  },
+  {
+    label: 'CPU Parallel Sweep (OpenMP/MPI)',
+    cpuCores: 32,
+    gpuCount: 0,
+    memoryGb: 16,
+    estimatedHours: 6,
+    command: '~/miniconda3/bin/python sweep.py',
+  },
+  {
+    label: 'Light Post-Processing',
+    cpuCores: 4,
+    gpuCount: 0,
+    memoryGb: 4,
+    estimatedHours: 1,
+    command: 'python3 analyze.py',
+  },
+] as const
+
+export function SubmitComputeJobForm() {
+  const router = useRouter()
+  const [pending, startTransition] = useTransition()
+  const [title, setTitle] = useState('')
+  const [commandSummary, setCommandSummary] = useState('')
+  const [cpuCores, setCpuCores] = useState(8)
+  const [gpuCount, setGpuCount] = useState(0)
+  const [memoryGb, setMemoryGb] = useState(8)
+  const [estimatedHours, setEstimatedHours] = useState(2)
+  const [priority, setPriority] = useState<'low' | 'normal' | 'high'>('normal')
+  const [msg, setMsg] = useState<string | null>(null)
+
+  function applyPreset(preset: (typeof PRESETS)[number]) {
+    setCpuCores(preset.cpuCores)
+    setGpuCount(preset.gpuCount)
+    setMemoryGb(preset.memoryGb)
+    setEstimatedHours(preset.estimatedHours)
+    if (!commandSummary) setCommandSummary(preset.command)
+  }
+
+  function onSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    setMsg(null)
+    startTransition(async () => {
+      const res = await submitComputeJobAction({
+        title,
+        commandSummary,
+        cpuCores,
+        gpuCount,
+        memoryGb,
+        estimatedHours,
+        priority,
+      })
+      if (!res.ok) {
+        setMsg(res.message)
+        return
+      }
+      setTitle('')
+      setCommandSummary('')
+      setMsg('Computation job queued in Pueue/portal scheduler.')
+      router.refresh()
+    })
+  }
+
+  return (
+    <form onSubmit={onSubmit} className="space-y-4 rounded-sm border border-line bg-surface p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-display text-lg text-ink">Submit HPC computation job</h2>
+        <div className="flex flex-wrap gap-1.5">
+          {PRESETS.map((p) => (
+            <button
+              key={p.label}
+              type="button"
+              onClick={() => applyPreset(p)}
+              className="rounded-xs border border-line bg-paper px-2.5 py-1 text-[11px] text-ink hover:bg-gold-100"
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Input
+          required
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="Job title (e.g. VQE Circuit Simulation)"
+        />
+        <select
+          value={priority}
+          onChange={(e) => setPriority(e.target.value as typeof priority)}
+          className="rounded-xs border border-line bg-paper px-3 py-2 text-[13px] text-ink"
+        >
+          <option value="low">Low priority</option>
+          <option value="normal">Normal priority</option>
+          <option value="high">High priority</option>
+        </select>
+      </div>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div>
+          <label className="mb-1 block text-[11px] text-ink-500">CPU cores (max 96)</label>
+          <Input
+            type="number"
+            min={1}
+            max={96}
+            value={cpuCores}
+            onChange={(e) => setCpuCores(Number(e.target.value))}
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] text-ink-500">GPUs (0 or 1 · 8 GB)</label>
+          <Input
+            type="number"
+            min={0}
+            max={1}
+            value={gpuCount}
+            onChange={(e) => setGpuCount(Number(e.target.value))}
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] text-ink-500">RAM GB (max 22)</label>
+          <Input
+            type="number"
+            min={1}
+            max={22}
+            value={memoryGb}
+            onChange={(e) => setMemoryGb(Number(e.target.value))}
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] text-ink-500">Est. hours</label>
+          <Input
+            type="number"
+            min={0.5}
+            step={0.5}
+            max={720}
+            value={estimatedHours}
+            onChange={(e) => setEstimatedHours(Number(e.target.value))}
+          />
+        </div>
+      </div>
+      <Textarea
+        required
+        rows={3}
+        value={commandSummary}
+        onChange={(e) => setCommandSummary(e.target.value)}
+        placeholder="Command to run (e.g. cd ~/pavan/code && ~/miniconda3/bin/python train.py)"
+      />
+      <p className="text-[11px] text-ink-400">
+        Fair-use limits enforced automatically: 75% ceiling (96/128 threads, 22/30 GiB RAM),
+        `OMP_NUM_THREADS` / `MKL_NUM_THREADS` pinned, and 1 GPU job at a time.
+      </p>
+      {msg ? <p className="text-[12px] text-ink-600">{msg}</p> : null}
+      <Button type="submit" size="sm" disabled={pending}>
+        {pending ? 'Submitting…' : 'Queue HPC job'}
+      </Button>
+    </form>
+  )
+}
+
+export function ComputeJobActions({
+  jobId,
+  canCancel,
+}: {
+  jobId: string
+  canCancel: boolean
+}) {
+  const router = useRouter()
+  const [pending, startTransition] = useTransition()
+  const [logText, setLogText] = useState<string | null>(null)
+
+  function onViewLog() {
+    startTransition(async () => {
+      const res = await readComputeJobLogAction(jobId)
+      setLogText(res.ok ? res.log : res.message)
+    })
+  }
+
+  function onCancel() {
+    startTransition(async () => {
+      await cancelComputeJobAction(jobId)
+      router.refresh()
+    })
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="flex gap-2">
+        <Button type="button" size="sm" variant="outline" disabled={pending} onClick={onViewLog}>
+          View log
+        </Button>
+        {canCancel ? (
+          <Button type="button" size="sm" variant="outline" disabled={pending} onClick={onCancel}>
+            Cancel / Kill
+          </Button>
+        ) : null}
+      </div>
+      {logText !== null ? (
+        <pre className="max-h-48 overflow-auto rounded-xs border border-line bg-paper p-2.5 font-mono text-[11px] whitespace-pre-wrap text-ink">
+          {logText}
+        </pre>
+      ) : null}
+    </div>
+  )
+}
+
+export function ComputeManagerControls({
+  jobId,
+  currentStatus,
+}: {
+  jobId: string
+  currentStatus: string
+}) {
+  const router = useRouter()
+  const [pending, startTransition] = useTransition()
+  const [status, setStatus] = useState(currentStatus)
+  const [scheduledStart, setScheduledStart] = useState('')
+
+  function onUpdate() {
+    startTransition(async () => {
+      await updateComputeJobAction({
+        jobId,
+        status,
+        scheduledStart: scheduledStart || undefined,
+      })
+      router.refresh()
+    })
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Input
+        type="datetime-local"
+        value={scheduledStart}
+        onChange={(e) => setScheduledStart(e.target.value)}
+        className="w-44 text-[12px]"
+      />
+      <select
+        value={status}
+        onChange={(e) => setStatus(e.target.value)}
+        className="rounded-xs border border-line bg-paper px-2 py-1.5 text-[12px] text-ink"
+      >
+        <option value="queued">Queued</option>
+        <option value="scheduled">Scheduled</option>
+        <option value="running">Running</option>
+        <option value="completed">Completed</option>
+        <option value="failed">Failed</option>
+        <option value="cancelled">Cancelled</option>
+      </select>
+      <Button size="sm" variant="outline" disabled={pending} onClick={onUpdate}>
+        Update
+      </Button>
+    </div>
+  )
+}

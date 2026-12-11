@@ -28,7 +28,15 @@ import type { AdminActorShape, AdminTargetShape } from './types'
  *   `office` use the service-role client after explicit checks.
  */
 
-const CHAIR_GRANTABLE: readonly RoleKey[] = ['prof', 'office', 'phd', 'mtech', 'project_staff']
+const CHAIR_GRANTABLE: readonly RoleKey[] = [
+  'prof',
+  'resources_manager',
+  'office',
+  'phd',
+  'mtech',
+  'postdoc',
+  'project_staff',
+]
 
 /** Every role, highest rank first. Creation walks this list top-down. */
 const ROLE_ORDER: readonly RoleKey[] = (Object.keys(ROLES) as RoleKey[]).sort(

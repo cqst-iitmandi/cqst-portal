@@ -203,7 +203,7 @@ export function RequestForm({
   const crossYear = startYear !== null && startYear !== academicYear
   const proRataDays = proratedEntitlement(joinedOn, effectiveYear, balance.entitled)
   const isScholar = applicantRoles.some((r) =>
-    r === 'phd' || r === 'mtech' || r === 'project_staff',
+    r === 'phd' || r === 'mtech' || r === 'postdoc' || r === 'project_staff',
   )
   const isProjectFunded =
     applicantRoles.includes('project_staff') ||

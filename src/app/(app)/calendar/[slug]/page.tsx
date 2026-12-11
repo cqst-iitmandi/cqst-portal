@@ -4,6 +4,8 @@ import { notFound } from 'next/navigation'
 import { ArrowLeft, Clock, Link2, MapPin, Users } from 'lucide-react'
 
 import { eventError, EVENT_STATUS_LABELS, eventKindLabel } from '@/components/events/copy'
+import { ExternalInvitePanel } from '@/components/events/external-invite-panel'
+import { MinutesPanel } from '@/components/meetings/minutes-panel'
 import { whenLabel } from '@/components/events/format'
 import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -259,11 +261,39 @@ export default async function EventDetailPage({
                 <p className="w-full text-[11px] leading-relaxed text-ink-400">
                   Cancelling keeps the record and hides the event from the calendar.
                 </p>
+                {event.audience === 'public' && event.status === 'published' ? (
+                  <p className="w-full text-[12px] text-ink-600">
+                    Public page:{' '}
+                    <Link href={`/events/${event.slug}`} className="underline">
+                      /events/{event.slug}
+                    </Link>
+                  </p>
+                ) : null}
               </CardContent>
             </Card>
           ) : null}
         </div>
       </div>
+
+      {canManage ? <ExternalInvitePanel eventId={event.id} /> : null}
+
+      <MinutesPanel
+        eventId={event.id}
+        canSubmit={session.status === 'active'}
+        canApprove={
+          event.created_by === session.id ||
+          hasAnyRole(session.roles, ['chair', 'super_admin'])
+        }
+        entries={
+          (
+            await supabase
+              .from('meeting_minutes')
+              .select('id, summary, decisions, action_items, status, created_at')
+              .eq('event_id', event.id)
+              .order('created_at', { ascending: false })
+          ).data ?? []
+        }
+      />
     </div>
   )
 }

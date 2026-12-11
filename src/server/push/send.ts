@@ -1,6 +1,7 @@
 import 'server-only'
 
-import webpush, { type PushSubscription } from 'web-push'
+import * as webpush from 'web-push'
+import type { PushSubscription } from 'web-push'
 
 /**
  * Web push delivery.
@@ -105,4 +106,32 @@ export function pushReady(): boolean {
   return Boolean(
     process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY,
   )
+}
+
+/**
+ * Looks up push subscriptions for `userIds`, sends the notification, and
+ * removes expired (404/410) subscriptions. Safe to call fire-and-forget.
+ */
+export async function notifyUsersPush(
+  userIds: readonly string[],
+  payload: PushPayload,
+): Promise<void> {
+  if (!pushReady() || userIds.length === 0) return
+
+  try {
+    const { createAdminClient } = await import('@/lib/supabase/server')
+    const admin = createAdminClient()
+    const { data: subs } = await admin
+      .from('push_subscriptions')
+      .select('id, endpoint, p256dh, auth')
+      .in('user_id', [...new Set(userIds)])
+
+    if (!subs || subs.length === 0) return
+    const result = await sendPushToSubscriptions(subs, payload)
+    if (result.gone.length > 0) {
+      await admin.from('push_subscriptions').delete().in('id', result.gone)
+    }
+  } catch {
+    // Push is best-effort; never fail the primary action.
+  }
 }

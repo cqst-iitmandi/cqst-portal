@@ -24,6 +24,6 @@ export async function proxy(request: NextRequest) {
  */
 export const config = {
   matcher: [
-    '/((?!api/cron(?:/|$)|api/inbound(?:/|$)|api/action(?:/|$)|api/ics(?:/|$)|verify(?:/|$)|_next/static|_next/image|favicon\\.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|avif|ico|bmp|css|js|map|txt|xml|woff2?|ttf|otf)$).*)',
+    '/((?!api/cron(?:/|$)|api/inbound(?:/|$)|api/action(?:/|$)|api/ics(?:/|$)|api/checkin(?:/|$)|verify(?:/|$)|events(?:/|$)|_next/static|_next/image|favicon\\.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|avif|ico|bmp|css|js|map|txt|xml|woff2?|ttf|otf)$).*)',
   ],
 }

@@ -28,6 +28,7 @@ export type RoleKey =
   | 'super_admin'
   | 'chair'
   | 'prof'
+  | 'resources_manager'
   | 'office'
   | 'phd'
   | 'mtech'
@@ -254,6 +255,9 @@ export type LeaveRequestRow = {
   emergency_reason: string | null
   sanctioning_authority: 'chair' | 'dean_academics'
   prior_sanction_acknowledged: boolean
+  bridge_exempt_requested: boolean
+  office_exempt_weekends: boolean
+  exempt_days: number
   created_at: string
   updated_at: string
 }
@@ -469,9 +473,15 @@ export type EventSpeakerRow = {
 export type EventRegistrationRow = {
   id: string
   event_id: string
-  user_id: string
+  user_id: string | null
   occurrence_id: string | null
   status: string
+  guest_name: string | null
+  guest_email: string | null
+  invite_role: 'viewer' | 'public' | 'speaker' | 'dc'
+  qr_token: string | null
+  checked_in_at: string | null
+  checked_in_by: string | null
   registered_at: string
   cancelled_at: string | null
 }
@@ -854,11 +864,194 @@ export type HallBookingRow = {
   starts_at: string
   ends_at: string
   status: HallBookingStatus
+  recurrence_rule: 'none' | 'daily' | 'weekly' | 'monthly'
+  recurrence_count: number
+  parent_booking_id: string | null
   decided_by: string | null
   decided_at: string | null
   decision_note: string | null
   created_at: string
   updated_at: string
+}
+
+export type TicketRow = {
+  id: string
+  ref: string | null
+  created_by: string
+  category: 'complaint' | 'improvement' | 'maintenance' | 'it_support' | 'other'
+  priority: 'low' | 'normal' | 'high' | 'urgent'
+  subject: string
+  description: string
+  status: 'open' | 'in_progress' | 'resolved' | 'closed'
+  assigned_to: string | null
+  resolution_note: string | null
+  resolved_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type TicketCommentRow = {
+  id: string
+  ticket_id: string
+  author_id: string
+  body: string
+  is_internal: boolean
+  created_at: string
+}
+
+export type BookingInviteRow = {
+  id: string
+  booking_id: string
+  guest_name: string
+  guest_email: string
+  invite_role: 'outsider' | 'viewer' | 'speaker' | 'dc'
+  qr_token: string
+  checked_in_at: string | null
+  checked_in_by: string | null
+  invited_by: string
+  created_at: string
+}
+
+export type ResourceRow = {
+  id: string
+  code: string
+  name: string
+  category:
+    | 'lab_equipment'
+    | 'server'
+    | 'room_asset'
+    | 'software'
+    | 'book'
+    | 'pdf'
+    | 'dataset'
+    | 'document'
+    | 'other'
+  description: string | null
+  resource_url: string | null
+  metadata: Json
+  access_scope: 'common' | 'role_based' | 'user_specific'
+  allowed_roles: string[]
+  allowed_user_ids: string[]
+  requires_approval: boolean
+  active: boolean
+  managed_by: string | null
+  created_by: string
+  created_at: string
+  updated_at: string
+}
+
+export type ResourceRequestRow = {
+  id: string
+  resource_id: string
+  requester_id: string
+  purpose: string
+  starts_at: string
+  ends_at: string
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled'
+  decided_by: string | null
+  decided_at: string | null
+  decision_note: string | null
+  created_at: string
+}
+
+export type ComputeJobRow = {
+  id: string
+  ref: string | null
+  submitted_by: string
+  resource_id: string | null
+  title: string
+  command_summary: string
+  cpu_cores: number
+  gpu_count: number
+  memory_gb: number
+  estimated_hours: number
+  scheduled_start: string | null
+  scheduled_end: string | null
+  priority: 'low' | 'normal' | 'high'
+  status: 'queued' | 'scheduled' | 'running' | 'completed' | 'failed' | 'cancelled'
+  assigned_manager: string | null
+  manager_note: string | null
+  started_at: string | null
+  finished_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type MeetingMinutesRow = {
+  id: string
+  meeting_id: string | null
+  event_id: string | null
+  submitted_by: string
+  summary: string
+  decisions: string | null
+  action_items: string | null
+  status: 'pending_approval' | 'approved' | 'rejected'
+  approved_by: string | null
+  approved_at: string | null
+  approval_note: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type AcademicCalendarItemRow = {
+  id: string
+  item_type: 'holiday' | 'deadline' | 'exam' | 'notice'
+  title: string
+  description: string | null
+  starts_on: string
+  ends_on: string
+  target_group_id: string | null
+  target_roles: string[]
+  notify_email: boolean
+  created_by: string
+  created_at: string
+}
+
+export type WorkspaceTaskRow = {
+  id: string
+  title: string
+  description: string | null
+  category: 'task' | 'deadline' | 'submission' | 'reading' | 'assignment'
+  status: 'todo' | 'in_progress' | 'review' | 'done'
+  priority: 'low' | 'normal' | 'high' | 'urgent'
+  due_at: string | null
+  group_id: string | null
+  project_id: string | null
+  assigned_to: string | null
+  submission_note: string | null
+  submission_url: string | null
+  submitted_at: string | null
+  created_by: string
+  created_at: string
+  updated_at: string
+}
+
+export type ChatChannelRow = {
+  id: string
+  channel_type: 'group' | 'whatsapp_bridge' | 'support' | 'direct'
+  name: string
+  description: string | null
+  group_id: string | null
+  whatsapp_group_link: string | null
+  whatsapp_number: string | null
+  created_by: string
+  created_at: string
+}
+
+export type ChatMessageRow = {
+  id: string
+  channel_id: string
+  sender_id: string
+  body: string
+  created_at: string
+}
+
+export type ChatChannelMemberRow = {
+  id: string
+  channel_id: string
+  user_id: string
+  added_by: string | null
+  created_at: string
 }
 
 export type MeetingStatus = 'scheduled' | 'cancelled' | 'completed'
@@ -1086,7 +1279,7 @@ export type Database = {
       }
       event_registrations: {
         Row: EventRegistrationRow
-        Insert: InsertShape<EventRegistrationRow, 'event_id' | 'user_id'>
+        Insert: InsertShape<EventRegistrationRow, 'event_id'>
         Update: Partial<EventRegistrationRow>
         Relationships: []
       }
@@ -1284,6 +1477,78 @@ export type Database = {
         Row: MeetingInviteeRow
         Insert: InsertShape<MeetingInviteeRow, 'meeting_id' | 'user_id'>
         Update: Partial<MeetingInviteeRow>
+        Relationships: []
+      }
+      tickets: {
+        Row: TicketRow
+        Insert: InsertShape<TicketRow, 'created_by' | 'category' | 'subject' | 'description'>
+        Update: Partial<TicketRow>
+        Relationships: []
+      }
+      ticket_comments: {
+        Row: TicketCommentRow
+        Insert: InsertShape<TicketCommentRow, 'ticket_id' | 'author_id' | 'body'>
+        Update: Partial<TicketCommentRow>
+        Relationships: []
+      }
+      booking_invites: {
+        Row: BookingInviteRow
+        Insert: InsertShape<BookingInviteRow, 'booking_id' | 'guest_name' | 'guest_email' | 'invited_by'>
+        Update: Partial<BookingInviteRow>
+        Relationships: []
+      }
+      resources: {
+        Row: ResourceRow
+        Insert: InsertShape<ResourceRow, 'code' | 'name' | 'category' | 'created_by'>
+        Update: Partial<ResourceRow>
+        Relationships: []
+      }
+      resource_requests: {
+        Row: ResourceRequestRow
+        Insert: InsertShape<ResourceRequestRow, 'resource_id' | 'requester_id' | 'purpose' | 'starts_at' | 'ends_at'>
+        Update: Partial<ResourceRequestRow>
+        Relationships: []
+      }
+      compute_jobs: {
+        Row: ComputeJobRow
+        Insert: InsertShape<ComputeJobRow, 'submitted_by' | 'title' | 'command_summary'>
+        Update: Partial<ComputeJobRow>
+        Relationships: []
+      }
+      meeting_minutes: {
+        Row: MeetingMinutesRow
+        Insert: InsertShape<MeetingMinutesRow, 'submitted_by' | 'summary'>
+        Update: Partial<MeetingMinutesRow>
+        Relationships: []
+      }
+      academic_calendar_items: {
+        Row: AcademicCalendarItemRow
+        Insert: InsertShape<AcademicCalendarItemRow, 'item_type' | 'title' | 'starts_on' | 'ends_on' | 'created_by'>
+        Update: Partial<AcademicCalendarItemRow>
+        Relationships: []
+      }
+      workspace_tasks: {
+        Row: WorkspaceTaskRow
+        Insert: InsertShape<WorkspaceTaskRow, 'title' | 'created_by'>
+        Update: Partial<WorkspaceTaskRow>
+        Relationships: []
+      }
+      chat_channels: {
+        Row: ChatChannelRow
+        Insert: InsertShape<ChatChannelRow, 'name' | 'created_by'>
+        Update: Partial<ChatChannelRow>
+        Relationships: []
+      }
+      chat_messages: {
+        Row: ChatMessageRow
+        Insert: InsertShape<ChatMessageRow, 'channel_id' | 'sender_id' | 'body'>
+        Update: Partial<ChatMessageRow>
+        Relationships: []
+      }
+      chat_channel_members: {
+        Row: ChatChannelMemberRow
+        Insert: InsertShape<ChatChannelMemberRow, 'channel_id' | 'user_id'>
+        Update: Partial<ChatChannelMemberRow>
         Relationships: []
       }
     }

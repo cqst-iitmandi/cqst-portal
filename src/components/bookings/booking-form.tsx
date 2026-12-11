@@ -9,7 +9,10 @@ import { Field } from '@/components/ui/field'
 import { Input, Textarea } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { createBooking } from '@/server/actions/bookings'
-import type { BookingWindow } from '@/server/services/booking-policy'
+import {
+  checkBooking,
+  type BookingWindow,
+} from '@/server/services/booking-policy'
 
 import {
   bookingDayShort,
@@ -18,7 +21,12 @@ import {
   isoFromLocalInput,
   toDateTimeLocalValue,
 } from './format'
-import { evaluateSlot } from './policy'
+import { evaluateSlot, HALL_UTC_OFFSET_MINUTES } from './policy'
+import {
+  expandRecurrence,
+  MAX_OCCURRENCES,
+  type RecurrenceRule,
+} from './recurrence'
 
 export interface BookingRoomOption {
   id: string
@@ -65,6 +73,8 @@ export function BookingForm({
   )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [recurrenceRule, setRecurrenceRule] = useState<RecurrenceRule>('none')
+  const [recurrenceCount, setRecurrenceCount] = useState(1)
 
   const room = rooms.find((item) => item.id === roomId) ?? null
   const startsAt = isoFromLocalInput(start)
@@ -90,6 +100,47 @@ export function BookingForm({
   }, [room, startsAt, endsAt, existing])
 
   const duration = startsAt && endsAt ? bookingDurationMinutes(startsAt, endsAt) : null
+
+  // A repeat only makes sense with a repeat pattern; keep the pair consistent.
+  const effectiveCount = recurrenceRule === 'none' ? 1 : recurrenceCount
+
+  const seriesConflict = (() => {
+    if (!room || !startsAt || !endsAt) return null
+    if (recurrenceRule === 'none' || effectiveCount <= 1) return null
+    if (Date.parse(endsAt) <= Date.parse(startsAt)) return null
+
+    const occurrences = expandRecurrence({
+      startsAt,
+      endsAt,
+      rule: recurrenceRule,
+      count: effectiveCount,
+    })
+
+    for (let index = 0; index < occurrences.length; index += 1) {
+      const occurrence = occurrences[index]
+      if (!occurrence) continue
+
+      const verdict = checkBooking(
+        { roomId: room.id, startsAt: occurrence.startsAt, endsAt: occurrence.endsAt },
+        existing,
+        {
+          bufferMinutes: room.bufferMinutes,
+          timeZoneOffsetMinutes: HALL_UTC_OFFSET_MINUTES,
+        },
+      )
+
+      if (!verdict.ok) {
+        return {
+          index,
+          total: occurrences.length,
+          occurrence,
+          message: verdict.conflict.message,
+        }
+      }
+    }
+
+    return null
+  })()
 
   function applySuggestion(slot: { startsAt: string; endsAt: string }) {
     setStart(toDateTimeLocalValue(slot.startsAt))
@@ -121,6 +172,8 @@ export function BookingForm({
       formData.set('purpose', purpose)
       formData.set('startsAt', startsAt)
       formData.set('endsAt', endsAt)
+      formData.set('recurrenceRule', recurrenceRule)
+      formData.set('recurrenceCount', String(effectiveCount))
 
       const result = await createBooking(formData)
       if (!result.ok) {
@@ -262,6 +315,80 @@ export function BookingForm({
           <CalendarCheck aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
           {room ? `${room.name} is free for that window.` : null}
         </p>
+      ) : null}
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div>
+          <label htmlFor="recurrenceRule" className="mb-1 block text-[12px] font-medium text-ink">
+            Repeat (recursive booking)
+          </label>
+          <select
+            id="recurrenceRule"
+            name="recurrenceRule"
+            value={recurrenceRule}
+            onChange={(event) => {
+              const next = event.target.value as RecurrenceRule
+              setRecurrenceRule(next)
+              if (next === 'none') setRecurrenceCount(1)
+            }}
+            className="w-full rounded-xs border border-line bg-paper px-3 py-2 text-[13px] text-ink"
+          >
+            <option value="none">One-time booking</option>
+            <option value="daily">Daily</option>
+            <option value="weekly">Weekly</option>
+            <option value="monthly">Monthly</option>
+          </select>
+          {recurrenceRule === 'monthly' ? (
+            <p className="mt-1 text-[11px] text-ink-400">
+              Repeats on the same day each month; short months use their last day.
+            </p>
+          ) : null}
+        </div>
+        <div>
+          <label htmlFor="recurrenceCount" className="mb-1 block text-[12px] font-medium text-ink">
+            Occurrences (1–{MAX_OCCURRENCES})
+          </label>
+          <input
+            id="recurrenceCount"
+            name="recurrenceCount"
+            type="number"
+            min={1}
+            max={MAX_OCCURRENCES}
+            value={effectiveCount}
+            disabled={recurrenceRule === 'none'}
+            onChange={(event) => {
+              const next = Number(event.target.value)
+              setRecurrenceCount(
+                Number.isFinite(next)
+                  ? Math.min(MAX_OCCURRENCES, Math.max(1, Math.trunc(next)))
+                  : 1,
+              )
+            }}
+            className="w-full rounded-xs border border-line bg-paper px-3 py-2 text-[13px] text-ink disabled:opacity-50"
+          />
+          {recurrenceRule !== 'none' && effectiveCount > 1 ? (
+            <p className="mt-1 text-[11px] text-ink-400">
+              {effectiveCount} bookings, same time and duration, starting on the date above.
+            </p>
+          ) : null}
+        </div>
+      </div>
+
+      {seriesConflict ? (
+        <div
+          role="alert"
+          className="border-l-2 border-danger bg-danger-soft/40 px-4 py-3"
+        >
+          <p className="text-[13px] font-medium text-danger">
+            Occurrence {seriesConflict.index + 1} of {seriesConflict.total} clashes ·{' '}
+            {bookingDayShort(seriesConflict.occurrence.startsAt)}{' '}
+            {bookingTimeRange(seriesConflict.occurrence.startsAt, seriesConflict.occurrence.endsAt)}
+          </p>
+          <p className="mt-1 text-[12px] leading-relaxed text-ink-600">
+            {seriesConflict.message} Adjust the series before submitting; nothing is booked
+            until every occurrence fits.
+          </p>
+        </div>
       ) : null}
 
       {error ? (

@@ -3,6 +3,7 @@ import Link from 'next/link'
 import { Download, Plus, ReceiptIndianRupee } from 'lucide-react'
 
 import { buttonVariants } from '@/components/ui/button'
+import { CustomExportForm } from '@/components/ui/custom-export-form'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
 import { routeSummary } from '@/components/claims/routing'
@@ -116,13 +117,16 @@ export default async function ClaimsPage({
 
         <div className="flex flex-wrap items-center gap-2 sm:justify-end">
           {canExport ? (
-            <a
-              href={`/api/export/leave?quarter=${quarter}&year=${year}`}
-              className={buttonVariants({ variant: 'outline', size: 'md' })}
-            >
-              <Download aria-hidden="true" strokeWidth={1.75} className="size-4" />
-              Export leave Q{quarter} {year}
-            </a>
+            <>
+              <a
+                href={`/api/export/claims?quarter=${quarter}&year=${year}`}
+                className={buttonVariants({ variant: 'outline', size: 'md' })}
+              >
+                <Download aria-hidden="true" strokeWidth={1.75} className="size-4" />
+                Export bills Q{quarter} {year}
+              </a>
+              <CustomExportForm endpoint="/api/export/claims" label="Custom range:" />
+            </>
           ) : null}
 
           {canOpenForm ? (

@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation'
 import { ArrowLeft, ExternalLink, MapPin, Users, Video } from 'lucide-react'
 
 import { CancelMeetingButton } from '@/components/meetings/cancel-button'
+import { MinutesPanel } from '@/components/meetings/minutes-panel'
 import { meetingDay, meetingStamp, meetingTimeRange } from '@/components/meetings/format'
 import { RsvpButtons } from '@/components/meetings/rsvp-buttons'
 import {
@@ -323,6 +324,28 @@ export default async function MeetingDetailPage({
           </p>
         </div>
       ) : null}
+
+      <MinutesPanel
+        meetingId={meeting.id}
+        canSubmit={
+          Boolean(myInvite) ||
+          meeting.called_by === session.id ||
+          hasAnyRole(session.roles, ['prof', 'chair', 'office', 'super_admin'])
+        }
+        canApprove={
+          meeting.called_by === session.id ||
+          hasAnyRole(session.roles, ['chair', 'super_admin'])
+        }
+        entries={
+          (
+            await supabase
+              .from('meeting_minutes')
+              .select('id, summary, decisions, action_items, status, created_at')
+              .eq('meeting_id', meeting.id)
+              .order('created_at', { ascending: false })
+          ).data ?? []
+        }
+      />
     </div>
   )
 }

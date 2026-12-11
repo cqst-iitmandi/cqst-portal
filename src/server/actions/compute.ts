@@ -1,0 +1,209 @@
+'use server'
+
+import { revalidatePath } from 'next/cache'
+import { z } from 'zod'
+
+import { hasAnyRole } from '@/lib/rbac'
+import { createClient } from '@/lib/supabase/server'
+import { getSession } from '@/server/auth/session'
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const COMPUTE_MANAGERS = ['resources_manager', 'super_admin'] as const
+
+// Enforces the CQST Workstation 75% fair-use ceiling (128 threads -> 96, 30 GB RAM -> 22 GB, 1x RTX A1000 8 GB)
+const submitJobSchema = z.object({
+  title: z.string().trim().min(3).max(200),
+  commandSummary: z.string().trim().min(3).max(2000),
+  resourceId: z.string().regex(UUID).optional(),
+  cpuCores: z.coerce.number().int().min(1).max(96, 'Max 96 CPU cores (75% fair-use cap on 128 threads).').default(8),
+  gpuCount: z.coerce.number().int().min(0).max(1, 'This workstation has 1 NVIDIA RTX A1000 (8 GB).').default(0),
+  memoryGb: z.coerce.number().int().min(1).max(22, 'Max 22 GB RAM (75% fair-use cap on 30 GiB).').default(8),
+  estimatedHours: z.coerce.number().positive().max(720).default(2),
+  priority: z.enum(['low', 'normal', 'high']).default('normal'),
+})
+
+const scheduleJobSchema = z.object({
+  jobId: z.string().regex(UUID),
+  status: z.enum(['queued', 'scheduled', 'running', 'completed', 'failed', 'cancelled']),
+  scheduledStart: z.string().optional(),
+  scheduledEnd: z.string().optional(),
+  managerNote: z.string().trim().max(1000).optional(),
+})
+
+export async function submitComputeJobAction(
+  input: unknown,
+): Promise<{ ok: true; id: string } | { ok: false; message: string }> {
+  const session = await getSession()
+  if (!session || session.status !== 'active') {
+    return { ok: false, message: 'Active session required.' }
+  }
+
+  const parsed = submitJobSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Invalid job parameters.' }
+  }
+
+  const supabase = await createClient()
+  const ref = `JOB-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`
+
+  const { data, error } = await supabase
+    .from('compute_jobs')
+    .insert({
+      ref,
+      submitted_by: session.id,
+      resource_id: parsed.data.resourceId ?? null,
+      title: parsed.data.title,
+      command_summary: parsed.data.commandSummary,
+      cpu_cores: parsed.data.cpuCores,
+      gpu_count: parsed.data.gpuCount,
+      memory_gb: parsed.data.memoryGb,
+      estimated_hours: parsed.data.estimatedHours,
+      priority: parsed.data.priority,
+      status: 'queued',
+    })
+    .select('id')
+    .single()
+
+  if (error || !data) {
+    return { ok: false, message: error?.message ?? 'Could not submit computation job.' }
+  }
+
+  revalidatePath('/compute')
+  return { ok: true, id: data.id }
+}
+
+export async function updateComputeJobAction(
+  input: unknown,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const session = await getSession()
+  if (!session || session.status !== 'active') {
+    return { ok: false, message: 'Active session required.' }
+  }
+
+  const parsed = scheduleJobSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Invalid update.' }
+  }
+
+  const isManager = hasAnyRole(session.roles, COMPUTE_MANAGERS)
+  if (!isManager && parsed.data.status !== 'cancelled') {
+    return {
+      ok: false,
+      message: 'Only a Resources Manager or Super Admin can schedule or update compute jobs.',
+    }
+  }
+
+  const supabase = await createClient()
+  const nowIso = new Date().toISOString()
+
+  const { error } = await supabase
+    .from('compute_jobs')
+    .update({
+      status: parsed.data.status,
+      scheduled_start: parsed.data.scheduledStart
+        ? new Date(parsed.data.scheduledStart).toISOString()
+        : undefined,
+      scheduled_end: parsed.data.scheduledEnd
+        ? new Date(parsed.data.scheduledEnd).toISOString()
+        : undefined,
+      assigned_manager: isManager ? session.id : undefined,
+      manager_note: parsed.data.managerNote ?? undefined,
+      started_at: parsed.data.status === 'running' ? nowIso : undefined,
+      finished_at:
+        parsed.data.status === 'completed' || parsed.data.status === 'failed'
+          ? nowIso
+          : undefined,
+      updated_at: nowIso,
+    })
+    .eq('id', parsed.data.jobId)
+
+  if (error) return { ok: false, message: error.message }
+
+  if (parsed.data.status === 'running' || parsed.data.status === 'scheduled') {
+    const { data: job } = await supabase
+      .from('compute_jobs')
+      .select('ref, command_summary, cpu_cores, gpu_count')
+      .eq('id', parsed.data.jobId)
+      .maybeSingle()
+    if (job) {
+      const { dispatchToPueue } = await import('@/server/services/compute-runner')
+      await dispatchToPueue({
+        ref: job.ref ?? parsed.data.jobId.slice(0, 8),
+        command: job.command_summary,
+        cpuCores: job.cpu_cores,
+        gpuCount: job.gpu_count,
+      }).catch(() => {})
+    }
+  }
+
+  revalidatePath('/compute')
+  return { ok: true }
+}
+
+export async function cancelComputeJobAction(
+  jobId: string,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const session = await getSession()
+  if (!session || session.status !== 'active') {
+    return { ok: false, message: 'Active session required.' }
+  }
+  if (!UUID.test(jobId)) {
+    return { ok: false, message: 'Invalid job ID.' }
+  }
+
+  const supabase = await createClient()
+  const { data: job } = await supabase
+    .from('compute_jobs')
+    .select('id, ref, submitted_by, status')
+    .eq('id', jobId)
+    .maybeSingle()
+
+  if (!job) return { ok: false, message: 'Job not found.' }
+  const isManager = hasAnyRole(session.roles, COMPUTE_MANAGERS)
+  if (job.submitted_by !== session.id && !isManager) {
+    return { ok: false, message: 'You can only cancel your own jobs.' }
+  }
+
+  const { error } = await supabase
+    .from('compute_jobs')
+    .update({ status: 'cancelled', updated_at: new Date().toISOString() })
+    .eq('id', job.id)
+
+  if (error) return { ok: false, message: error.message }
+
+  if (job.ref) {
+    const { killPueueTask } = await import('@/server/services/compute-runner')
+    await killPueueTask(job.ref).catch(() => {})
+  }
+
+  revalidatePath('/compute')
+  return { ok: true }
+}
+
+export async function readComputeJobLogAction(
+  jobId: string,
+): Promise<{ ok: true; log: string } | { ok: false; message: string }> {
+  const session = await getSession()
+  if (!session || session.status !== 'active') {
+    return { ok: false, message: 'Active session required.' }
+  }
+  if (!UUID.test(jobId)) {
+    return { ok: false, message: 'Invalid job ID.' }
+  }
+
+  const supabase = await createClient()
+  const { data: job } = await supabase
+    .from('compute_jobs')
+    .select('id, ref, manager_note')
+    .eq('id', jobId)
+    .maybeSingle()
+
+  if (!job) return { ok: false, message: 'Job not found.' }
+
+  const { readPueueLog } = await import('@/server/services/compute-runner')
+  const pueueLog = await readPueueLog(job.ref ?? job.id.slice(0, 8))
+  return {
+    ok: true,
+    log: job.manager_note ? `Manager note: ${job.manager_note}\n\n${pueueLog}` : pueueLog,
+  }
+}

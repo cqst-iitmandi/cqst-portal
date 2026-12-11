@@ -354,6 +354,12 @@ export async function decideClaim(
   if (session.status !== 'active') {
     return { ok: false, message: 'Your account is not active.' }
   }
+  if (session.mfaRequired && session.aal !== 'aal2') {
+    return {
+      ok: false,
+      message: 'Complete two-factor authentication (AAL2) before deciding claims.',
+    }
+  }
 
   const parsed = decideSchema.safeParse({ claimId, decision, comments })
   if (!parsed.success) {

@@ -16,6 +16,7 @@ import {
   todayIST,
   validateLeaveRequest,
   type Balance,
+  type LeaveTypeKey,
   type LeaveWindow,
 } from '@/server/services/leave-policy'
 import type { TablesInsert, TablesUpdate } from '@/types/database'
@@ -32,6 +33,7 @@ import type {
   CancelLeaveResult,
   DecideLeaveResult,
   PreviewLeaveResult,
+  ResubmitLeaveResult,
   SubmitLeaveResult,
 } from '@/components/leave/types'
 
@@ -53,14 +55,30 @@ const MIME_EXTENSION: Record<string, string> = {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const SCHOLAR_ROLES: readonly RoleKey[] = ['phd', 'mtech', 'project_staff']
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
+const SCHOLAR_ROLES: readonly RoleKey[] = ['phd', 'mtech', 'postdoc', 'project_staff']
 const SELF_LEAVE_ROLES: readonly RoleKey[] = [
   'phd',
   'mtech',
+  'postdoc',
   'project_staff',
   'prof',
   'office',
 ]
+
+/**
+ * Mirror of `app.leave_balance_bucket`: only these statuses still hold days in
+ * `leave_balances`. Used when a request is edited in place so its previous days
+ * are not counted twice.
+ */
+const HOLDING_STATUSES: ReadonlySet<string> = new Set([
+  'submitted',
+  'advisor_review',
+  'chair_review',
+  'approved',
+  'active',
+  'completed',
+])
 
 const decisionSchema = z.object({
   requestId: z.string().regex(UUID, 'Unknown request.'),
@@ -71,6 +89,23 @@ const decisionSchema = z.object({
 const cancelSchema = z.object({
   requestId: z.string().regex(UUID, 'Unknown request.'),
   reason: z.string().trim().min(5, 'Say why you are withdrawing the request.').max(500),
+})
+
+/**
+ * Correction of a returned request. The leave type and the declarations are
+ * carried over from the stored row, so only the terms an approver asked to
+ * correct travel from the browser.
+ */
+const resubmitSchema = z.object({
+  startsOn: z.string().regex(ISO_DATE, 'Use YYYY-MM-DD'),
+  endsOn: z.string().regex(ISO_DATE, 'Use YYYY-MM-DD'),
+  halfDayStart: z.boolean().default(false),
+  halfDayEnd: z.boolean().default(false),
+  reason: z
+    .string()
+    .trim()
+    .min(10, 'Give at least a sentence so the approver has context.')
+    .max(2000),
 })
 
 function inactiveStatusMessage(status: SessionUser['status']): string {
@@ -473,7 +508,232 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
   revalidatePath('/leave')
   revalidatePath('/approvals')
 
+  // Best-effort email + push notification to applicant/advisors
+  try {
+    const admin = createAdminClient()
+    const { data: applicantProfile } = await admin
+      .from('profiles')
+      .select('email, full_name')
+      .eq('id', applicantId)
+      .maybeSingle()
+
+    if (applicantProfile?.email) {
+      const { queueAndSendEmail } = await import('@/server/email/queue')
+      const { env } = await import('@/lib/env')
+      const refLabel = draft.ref ?? draft.id
+      await queueAndSendEmail({
+        to: [{ email: applicantProfile.email, name: applicantProfile.full_name }],
+        subject: `[CQST/${refLabel}] Leave request submitted`,
+        template: 'leave-request',
+        entityType: 'leave_request',
+        entityId: draft.id,
+        text: `Your leave request (${refLabel}) for ${parsed.data.startsOn} to ${parsed.data.endsOn} has been submitted for review.\n\nView: ${env.appUrl}/leave/${refTail(draft.ref, draft.id)}`,
+        html: `<p>Your leave request (<strong>${refLabel}</strong>) for ${parsed.data.startsOn} to ${parsed.data.endsOn} has been submitted for review.</p><p><a href="${env.appUrl}/leave/${refTail(draft.ref, draft.id)}">View request in CQST Portal</a></p>`,
+      })
+    }
+  } catch {
+    // Email notification is best-effort.
+  }
+
   return { ok: true, id: draft.id, ref: draft.ref ?? draft.id }
+}
+
+/**
+ * Correct a returned request and send it back for review.
+ *
+ * The applicant owns this transition (the update guard permits `returned` ->
+ * `advisor_review`), and the attempt is bumped so the fresh stage-1 decision
+ * cannot collide with the row that recorded the return on
+ * `leave_approvals (request_id, stage, attempt)`.
+ */
+export async function resubmitLeave(
+  requestId: string,
+  input: unknown,
+): Promise<ResubmitLeaveResult> {
+  const session = await getSession()
+  if (!session) {
+    return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (session.status !== 'active') {
+    return { ok: false, message: inactiveStatusMessage(session.status) }
+  }
+
+  if (!UUID.test(requestId)) {
+    return { ok: false, message: 'Unknown request.' }
+  }
+
+  const parsed = resubmitSchema.safeParse(input)
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? 'Check the form.',
+    }
+  }
+
+  const supabase = await createClient()
+
+  const { data: request } = await supabase
+    .from('leave_requests')
+    .select(
+      'id, ref, applicant_id, raised_by, on_behalf_of, status, attempt, leave_type, total_days, academic_year, emergency_exception, emergency_reason',
+    )
+    .eq('id', requestId)
+    .maybeSingle()
+
+  if (!request) {
+    return { ok: false, message: 'That request no longer exists.' }
+  }
+
+  if (request.applicant_id !== session.id) {
+    return {
+      ok: false,
+      message: 'Only the applicant can correct and resubmit this request.',
+    }
+  }
+
+  if (request.raised_by !== request.on_behalf_of) {
+    return {
+      ok: false,
+      message:
+        'This request was raised by the CQST office. Ask the office to correct it.',
+    }
+  }
+
+  // Captured before the `returned` gate narrows the type: the release below is
+  // decided from the status the row held when it was read.
+  const previousStatus: string = request.status
+
+  if (request.status !== 'returned') {
+    return {
+      ok: false,
+      message: 'Only a returned request can be corrected and resubmitted.',
+    }
+  }
+
+  const applicantMeta = await readApplicantMeta(session.id)
+  if (applicantMeta.status !== 'active') {
+    return {
+      ok: false,
+      message: 'Your account is not active and cannot resubmit leave.',
+    }
+  }
+
+  const academicYear = academicYearOf(parsed.data.startsOn)
+
+  const [{ balance, existing }, typeUsage, attachments] = await Promise.all([
+    contextFor(session.id, academicYear, request.id),
+    readTypeUsage(supabase, session.id, request.leave_type, academicYear),
+    supabase.from('leave_attachments').select('id').eq('request_id', request.id).limit(1),
+  ])
+
+  // The request is edited in place, so whichever days it still holds must not
+  // be counted a second time. `readBalance` reads `leave_balances` and
+  // `readTypeUsage` reads the request rows; both follow
+  // `app.leave_balance_bucket`, which releases a `returned` request (bucket
+  // `none`). The release is derived from that same rule rather than assumed,
+  // so it is zero for `returned` and stays correct if the row ever reaches this
+  // path while still holding days.
+  const releasedDays =
+    request.academic_year === academicYear && HOLDING_STATUSES.has(previousStatus)
+      ? Number(request.total_days)
+      : 0
+  const pendingAfterRelease: Balance =
+    releasedDays > 0
+      ? { ...balance, pending: Math.max(0, balance.pending - releasedDays) }
+      : balance
+
+  const validation = validateLeaveRequest(
+    {
+      leaveType: request.leave_type as LeaveTypeKey,
+      startsOn: parsed.data.startsOn,
+      endsOn: parsed.data.endsOn,
+      halfDayStart: parsed.data.halfDayStart,
+      halfDayEnd: parsed.data.halfDayEnd,
+    },
+    {
+      balance: pendingAfterRelease,
+      existing,
+      hasDocument: (attachments.data?.length ?? 0) > 0,
+      ignoreId: request.id,
+      typeUsedDays: Math.max(0, typeUsage.ayDays - releasedDays),
+      priorLifetimeUses: typeUsage.lifetimeCount,
+      today: todayIST(),
+      applicantRoles: applicantMeta.roles,
+      emergencyException: request.emergency_exception,
+      emergencyReason: request.emergency_reason ?? undefined,
+    },
+  )
+
+  if (!validation.ok) {
+    return {
+      ok: false,
+      message: validation.issues.map((issue) => issue.message).join(' '),
+    }
+  }
+
+  const { data: updated, error } = await supabase
+    .from('leave_requests')
+    .update({
+      starts_on: parsed.data.startsOn,
+      ends_on: parsed.data.endsOn,
+      half_day_start: parsed.data.halfDayStart,
+      half_day_end: parsed.data.halfDayEnd,
+      reason: parsed.data.reason,
+      status: 'advisor_review',
+      current_stage: 1,
+      attempt: request.attempt + 1,
+      submitted_at: new Date().toISOString(),
+    })
+    .eq('id', request.id)
+    .eq('applicant_id', session.id)
+    .eq('status', 'returned')
+    .select('id, ref')
+    .maybeSingle()
+
+  if (error || !updated) {
+    return {
+      ok: false,
+      message:
+        error?.code === '23514'
+          ? 'The balance or the dates could not hold this request. Nothing was resubmitted.'
+          : (error?.message ?? 'The request could not be resubmitted.'),
+    }
+  }
+
+  const refLabel = request.ref ?? request.id
+  const tail = refTail(request.ref, request.id)
+
+  revalidatePath('/leave')
+  revalidatePath(`/leave/${tail}`)
+  revalidatePath('/approvals')
+
+  // Best-effort confirmation to the applicant.
+  try {
+    const admin = createAdminClient()
+    const { data: applicantProfile } = await admin
+      .from('profiles')
+      .select('email, full_name')
+      .eq('id', session.id)
+      .maybeSingle()
+
+    if (applicantProfile?.email) {
+      const { queueAndSendEmail } = await import('@/server/email/queue')
+      const { env } = await import('@/lib/env')
+      await queueAndSendEmail({
+        to: [{ email: applicantProfile.email, name: applicantProfile.full_name }],
+        subject: `[CQST/${refLabel}] Leave request resubmitted`,
+        template: 'leave-request',
+        entityType: 'leave_request',
+        entityId: request.id,
+        text: `Your corrected leave request (${refLabel}) for ${parsed.data.startsOn} to ${parsed.data.endsOn} has been resubmitted for review.\n\nView: ${env.appUrl}/leave/${tail}`,
+        html: `<p>Your corrected leave request (<strong>${refLabel}</strong>) for ${parsed.data.startsOn} to ${parsed.data.endsOn} has been resubmitted for review.</p><p><a href="${env.appUrl}/leave/${tail}">View request in CQST Portal</a></p>`,
+      })
+    }
+  } catch {
+    // Email notification is best-effort.
+  }
+
+  return { ok: true }
 }
 
 /**
@@ -520,7 +780,7 @@ export async function decideLeave(
 
   const { data: request } = await supabase
     .from('leave_requests')
-    .select('id, ref, applicant_id, status, current_stage, attempt')
+    .select('id, ref, applicant_id, status, current_stage, attempt, emergency_exception')
     .eq('id', input.requestId)
     .maybeSingle()
 
@@ -535,19 +795,46 @@ export async function decideLeave(
     }
   }
 
-  if (request.status !== 'advisor_review' && request.status !== 'chair_review') {
+  const isOfficeRaiseBack =
+    input.decision === 'return' &&
+    hasAnyRole(session.roles, ['office', 'super_admin']) &&
+    (request.status === 'advisor_review' ||
+      request.status === 'chair_review' ||
+      request.status === 'approved')
+
+  if (isOfficeRaiseBack && input.comments.length < 15) {
+    return {
+      ok: false,
+      message:
+        'Raising a leave request back from the office requires a strong reason (at least 15 characters).',
+    }
+  }
+
+  if (
+    !isOfficeRaiseBack &&
+    request.status !== 'advisor_review' &&
+    request.status !== 'chair_review'
+  ) {
     return {
       ok: false,
       message: 'This request is no longer awaiting a decision.',
     }
   }
 
-  const stage = request.current_stage
-  if (stage !== 1 && stage !== 2) {
+  const stage = isOfficeRaiseBack && request.current_stage === 0 ? 2 : request.current_stage
+  if (!isOfficeRaiseBack && stage !== 1 && stage !== 2) {
     return { ok: false, message: 'This request is not at a decidable stage.' }
   }
 
-  const allowed = await canDecideNow(supabase, session, request.applicant_id, stage)
+  const allowed = isOfficeRaiseBack
+    ? true
+    : await canDecideNow(
+        supabase,
+        session,
+        request.applicant_id,
+        stage,
+        Boolean(request.emergency_exception),
+      )
 
   if (!allowed) {
     return {
@@ -561,12 +848,18 @@ export async function decideLeave(
 
   const decidedAt = new Date().toISOString()
 
+  // An office raise-back reverses a decision that already occupies
+  // (request_id, stage, attempt); writing it one attempt ahead keeps the
+  // UNIQUE constraint satisfied and lets the resubmission start cleanly at
+  // stage 1.
+  const approvalAttempt = isOfficeRaiseBack ? request.attempt + 1 : request.attempt
+
   const { data: approval, error: approvalError } = await supabase
     .from('leave_approvals')
     .insert({
       request_id: request.id,
       stage,
-      attempt: request.attempt,
+      attempt: approvalAttempt,
       approver_id: session.id,
       approver_role: session.primaryRole,
       decision: input.decision,
@@ -595,7 +888,11 @@ export async function decideLeave(
         ? { status: 'chair_review', current_stage: 2 }
         : { status: 'approved', current_stage: 2, decided_at: decidedAt }
   } else if (input.decision === 'return') {
-    advance = { status: 'returned' }
+    // A raise-back restarts at stage 1 on the bumped attempt, so the next
+    // approver records a decision without colliding with the old one.
+    advance = isOfficeRaiseBack
+      ? { status: 'returned', current_stage: 0, attempt: approvalAttempt }
+      : { status: 'returned' }
   } else {
     advance = { status: 'rejected', decided_at: decidedAt }
   }
@@ -629,6 +926,50 @@ export async function decideLeave(
   revalidatePath(`/leave/${tail}`)
   revalidatePath(`/leave/${tail}/record`)
   revalidatePath(`/verify/${tail}`)
+
+  // Notify applicant by email + push
+  try {
+    const admin = createAdminClient()
+    const { data: applicantProfile } = await admin
+      .from('profiles')
+      .select('email, full_name')
+      .eq('id', request.applicant_id)
+      .maybeSingle()
+
+    if (applicantProfile?.email) {
+      const { queueAndSendEmail } = await import('@/server/email/queue')
+      const { notifyUsersPush } = await import('@/server/push/send')
+      const { env } = await import('@/lib/env')
+      const refLabel = request.ref ?? request.id
+      const verb =
+        input.decision === 'approve'
+          ? updated.status === 'approved'
+            ? 'approved'
+            : 'recommended to Chairperson'
+          : input.decision === 'return'
+            ? 'returned for revision'
+            : 'rejected'
+
+      await Promise.all([
+        queueAndSendEmail({
+          to: [{ email: applicantProfile.email, name: applicantProfile.full_name }],
+          subject: `[CQST/${refLabel}] Leave request ${verb}`,
+          template: 'leave-decision',
+          entityType: 'leave_request',
+          entityId: request.id,
+          text: `Your leave request (${refLabel}) has been ${verb}.${input.comments ? `\n\nComments: ${input.comments}` : ''}\n\nView: ${env.appUrl}/leave/${tail}`,
+          html: `<p>Your leave request (<strong>${refLabel}</strong>) has been <strong>${verb}</strong>.</p>${input.comments ? `<p><strong>Comments:</strong> ${input.comments}</p>` : ''}<p><a href="${env.appUrl}/leave/${tail}">View in CQST Portal</a></p>`,
+        }),
+        notifyUsersPush([request.applicant_id], {
+          title: `Leave ${refLabel} ${verb}`,
+          body: input.comments || `Status: ${updated.status}`,
+          url: `/leave/${tail}`,
+        }),
+      ])
+    }
+  } catch {
+    // Notification is best-effort.
+  }
 
   return { ok: true, status: updated.status }
 }
@@ -713,4 +1054,82 @@ export async function cancelLeave(
   revalidatePath('/approvals')
 
   return { ok: true }
+}
+
+/**
+ * Office accepts the weekend / academic-holiday bridge exemption on a
+ * consecutive short leave (e.g. Friday to Monday) so Saturday, Sunday, and
+ * academic public holidays in that span are not counted against the quota.
+ */
+export async function grantBridgeExemptionAction(
+  requestId: string,
+): Promise<{ ok: true; exemptDays: number } | { ok: false; message: string }> {
+  const session = await getSession()
+  if (!session || session.status !== 'active') {
+    return { ok: false, message: 'Active session required.' }
+  }
+  if (!hasAnyRole(session.roles, ['office', 'chair', 'super_admin'])) {
+    return { ok: false, message: 'Only the office or chair can grant weekend/holiday exemptions.' }
+  }
+  if (!UUID.test(requestId)) {
+    return { ok: false, message: 'Invalid leave request.' }
+  }
+
+  const admin = createAdminClient()
+  const { data: req } = await admin
+    .from('leave_requests')
+    .select('id, ref, starts_on, ends_on, leave_type, total_days, office_exempt_weekends')
+    .eq('id', requestId)
+    .maybeSingle()
+
+  if (!req) return { ok: false, message: 'Leave request not found.' }
+  if (req.office_exempt_weekends) {
+    return { ok: false, message: 'Weekend/holiday exemption was already applied.' }
+  }
+
+  const { data: holidays } = await admin
+    .from('academic_calendar_items')
+    .select('starts_on, ends_on')
+    .eq('item_type', 'holiday')
+    .lte('starts_on', req.ends_on)
+    .gte('ends_on', req.starts_on)
+
+  const holidayDates = new Set<string>()
+  for (const h of holidays ?? []) {
+    const s = new Date(`${h.starts_on}T00:00:00Z`)
+    const e = new Date(`${h.ends_on}T00:00:00Z`)
+    for (let t = s.getTime(); t <= e.getTime(); t += 86_400_000) {
+      holidayDates.add(new Date(t).toISOString().slice(0, 10))
+    }
+  }
+
+  const { computeBridgeExemption } = await import('@/server/services/leave-policy')
+  const bridge = computeBridgeExemption(req.starts_on, req.ends_on, req.leave_type, holidayDates)
+
+  if (!bridge.eligible || bridge.exemptDays <= 0) {
+    return {
+      ok: false,
+      message: 'This request does not qualify as a consecutive weekend/holiday bridge leave.',
+    }
+  }
+
+  const adjustedTotal = Math.max(0.5, Number(req.total_days) - bridge.exemptDays)
+
+  const { error } = await admin
+    .from('leave_requests')
+    .update({
+      bridge_exempt_requested: true,
+      office_exempt_weekends: true,
+      exempt_days: bridge.exemptDays,
+      total_days: adjustedTotal,
+    })
+    .eq('id', req.id)
+
+  if (error) return { ok: false, message: error.message }
+
+  const tail = refTail(req.ref, req.id)
+  revalidatePath('/leave')
+  revalidatePath(`/leave/${tail}`)
+  revalidatePath('/approvals')
+  return { ok: true, exemptDays: bridge.exemptDays }
 }

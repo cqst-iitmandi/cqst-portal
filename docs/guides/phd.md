@@ -59,7 +59,7 @@ Every leave request you submit goes to your Faculty Advisor first and then to th
 1. **Open Leave** and look at the Balance card.
 2. The academic year runs **1 August – 31 July** (First Half: 1 Aug – 31 Jan; Second Half: 1 Feb – 31 Jul). Unavailed 1st-half Personal Leave carries into the 2nd half and lapses on **31 July**.
 3. **Used** is leave already approved and taken, or approved and scheduled.
-4. **Pending** is submitted, returned-to-you or awaiting a decision. It counts against the 30-day Personal Leave quota while it is live.
+4. **Pending** is submitted or awaiting a decision. It counts against the 30-day Personal Leave quota while it is live. A request **returned to you for correction** is released from the quota; choose **Correct and resubmit** on the request page to put the corrected days back into pending.
 5. **Available** is 30 minus used minus pending. Medical Leave has a separate **30-day/AY** pool (requiring Medical Officer verification and a fitness certificate; half-scholarship applies per ordinance).
 6. Unused Personal Leave never carries into the next academic year unless a super administrator grants a written override.
 

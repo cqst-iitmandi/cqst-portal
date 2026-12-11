@@ -81,6 +81,7 @@ interface LeaveRequestCompatRow {
   emergency_reason: string | null
   sanctioning_authority: SanctioningAuthority
   prior_sanction_acknowledged: boolean
+  public_token: string | null
 }
 
 const LEAVE_COLUMNS =
@@ -91,7 +92,7 @@ const LEAVE_COLUMNS =
   'raised_by, on_behalf_of, raised_by_note, leaving_station, ta_duty_held, ' +
   'ta_supervisor_name, ta_arrangement, apc_dc_note, medical_officer_verified, ' +
   'fitness_certificate_submitted, emergency_exception, emergency_reason, ' +
-  'sanctioning_authority, prior_sanction_acknowledged'
+  'sanctioning_authority, prior_sanction_acknowledged, public_token'
 
 export interface LeaveRecord {
   id: string
@@ -129,6 +130,7 @@ export interface LeaveRecord {
   emergencyReason: string | null
   sanctioningAuthority: SanctioningAuthority
   priorSanctionAcknowledged: boolean
+  publicToken: string | null
 }
 
 function mapLeaveRow(row: LeaveRequestCompatRow): LeaveRecord {
@@ -169,6 +171,7 @@ function mapLeaveRow(row: LeaveRequestCompatRow): LeaveRecord {
     sanctioningAuthority:
       row.sanctioning_authority === 'dean_academics' ? 'dean_academics' : 'chair',
     priorSanctionAcknowledged: row.prior_sanction_acknowledged ?? true,
+    publicToken: row.public_token ?? null,
   }
 }
 
@@ -606,12 +609,14 @@ export interface AuthorityFacts {
   isAdvisee: boolean
   isDelegate: boolean
   isChairDelegate: boolean
+  /** True when the request is a time-based / emergency request that office can support. */
+  isTimeBased?: boolean
   /** Optional self-approval check (mirrors `v_applicant <> auth.uid()` in `0015`). */
   isSelf?: boolean
 }
 
 /**
- * TypeScript mirror of `app.can_approve_leave()` (migration 0015). Postgres is
+ * TypeScript mirror of `app.can_approve_leave()` (migration 0015 + 0024). Postgres is
  * the authority — this only decides what to show and lets an action fail with a
  * clear sentence before the insert is attempted.
  */
@@ -622,12 +627,15 @@ export function mayDecide(facts: AuthorityFacts): boolean {
   const isOffice = hasAnyRole(facts.roles, ['office', 'super_admin'])
   const isProf = hasAnyRole(facts.roles, ['prof'])
 
-  if (facts.stage === 2) return isChair || facts.isChairDelegate
+  if (facts.stage === 2) {
+    return isChair || facts.isChairDelegate || (Boolean(facts.isTimeBased) && isOffice)
+  }
   if (facts.stage !== 1) return false
 
   if (isChair) return true
   if (facts.isDelegate) return true
   if (facts.applicantIsFaculty) return isOffice
+  if (isOffice && (facts.isAdvisee || facts.isTimeBased)) return true
   return isProf && facts.isAdvisee
 }
 
@@ -737,6 +745,7 @@ export async function canDecideNow(
   session: SessionUser,
   applicantId: string,
   stage: number,
+  isTimeBased = false,
 ): Promise<boolean> {
   if (applicantId === session.id) return false
   const facts = await applicantFacts(client, session, applicantId, stage)
@@ -744,6 +753,7 @@ export async function canDecideNow(
     roles: session.roles,
     stage,
     ...facts,
+    isTimeBased,
     isSelf: applicantId === session.id,
   })
 }
@@ -850,6 +860,7 @@ export async function loadLeaveQueue(
       isAdvisee: adviseeIds.has(record.applicantId),
       isDelegate: delegatedStudentIds.has(record.applicantId),
       isChairDelegate: callerIsChairDelegate,
+      isTimeBased: record.emergencyException,
       isSelf,
     })
 

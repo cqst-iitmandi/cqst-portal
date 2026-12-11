@@ -177,6 +177,24 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
     ],
     cannot: ['Approve any request', 'See records outside their own'],
   },
+  {
+    key: 'resources_manager',
+    title: 'Resources Manager',
+    summary: 'Secondary role: shared/role-based resources and compute job scheduling.',
+    purpose:
+      'Controls lab/server resources, approves resource access requests, and schedules computation jobs.',
+    landsAt: 'Resources',
+    can: [
+      'Create and configure common, role-based, and user-specific resources',
+      'Approve or reject resource access requests',
+      'Schedule, start, complete, or manage computation jobs',
+      'Triage and resolve tickets assigned to resources',
+    ],
+    cannot: [
+      'Grant or revoke user roles or change account statuses',
+      'Approve leave requests or financial claims',
+    ],
+  },
 ]
 
 export interface Capability {
@@ -189,6 +207,7 @@ const ALL: RoleKey[] = [
   'super_admin',
   'chair',
   'prof',
+  'resources_manager',
   'office',
   'phd',
   'mtech',
@@ -388,6 +407,7 @@ export const ROLE_ORDER: readonly RoleKey[] = [
   'postdoc',
   'project_staff',
   'prof',
+  'resources_manager',
   'chair',
   'office',
   'super_admin',
@@ -397,6 +417,7 @@ export const ROLE_SHORT: Record<RoleKey, string> = {
   super_admin: 'Super admin',
   chair: 'Chair',
   prof: 'Professor',
+  resources_manager: 'Resources mgr',
   office: 'Office',
   phd: 'PhD',
   postdoc: 'Postdoc',

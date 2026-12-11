@@ -14,6 +14,8 @@ export type DecideLeaveResult =
 
 export type CancelLeaveResult = { ok: true } | { ok: false; message: string }
 
+export type ResubmitLeaveResult = { ok: true } | { ok: false; message: string }
+
 export interface TypeUsage {
   ayDays: number
   lifetimeCount: number

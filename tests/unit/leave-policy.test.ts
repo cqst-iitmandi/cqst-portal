@@ -11,6 +11,7 @@ import {
   checkClubbing,
   checkContinuousStretch,
   checkQuota,
+  computeBridgeExemption,
   computeTotalDays,
   findOverlap,
   isFinal,
@@ -742,5 +743,30 @@ describe('transitions', () => {
     expect(isFinal('rejected')).toBe(true)
     expect(isFinal('cancelled')).toBe(true)
     expect(isFinal('approved')).toBe(false)
+  })
+})
+
+describe('weekend & academic holiday bridge exemption', () => {
+  it('detects Friday-to-Monday personal leave and counts Sat+Sun as exempt', () => {
+    // 2026-12-11 is Friday, 2026-12-14 is Monday
+    const res = computeBridgeExemption('2026-12-11', '2026-12-14', 'personal')
+    expect(res.eligible).toBe(true)
+    expect(res.isFriToMon).toBe(true)
+    expect(res.weekendDays).toBe(2)
+    expect(res.exemptDays).toBe(2)
+  })
+
+  it('also exempts academic calendar public holidays in the short bridge span', () => {
+    const holidays = new Set(['2026-12-14'])
+    const res = computeBridgeExemption('2026-12-11', '2026-12-14', 'personal', holidays)
+    expect(res.eligible).toBe(true)
+    expect(res.weekendDays).toBe(2)
+    expect(res.holidayDays).toBe(1)
+    expect(res.exemptDays).toBe(3)
+  })
+
+  it('does not apply to long leaves (>7 days) or non-bridge leave types', () => {
+    expect(computeBridgeExemption('2026-12-01', '2026-12-15', 'personal').eligible).toBe(false)
+    expect(computeBridgeExemption('2026-12-11', '2026-12-14', 'maternity').eligible).toBe(false)
   })
 })

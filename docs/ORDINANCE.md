@@ -63,13 +63,14 @@ Source: *Approval for reimbursement from PhD Grant*.
 ## 4. Gaps between the forms and the portal
 
 1. **TA supervisor approval** is printed but not enforced.
-2. **Project staff entitlement should be 20 days**, not the 30 granted to scholars. The policy is
-   role-independent today.
-3. **Date of resumption on duty** is not stored.
-4. **Per-item justification** is missing from `claim_items`; the official reimbursement sheet
+2. **Date of resumption on duty** is not stored.
+3. **Per-item justification** is missing from `claim_items`; the official reimbursement sheet
    requires it.
-5. **School office arithmetic block** (availed / available / balance-if-approved) is computed on
+4. **School office arithmetic block** (availed / available / balance-if-approved) is computed on
    screen but not frozen onto the printed record at decision time.
+
+Resolved: project staff now receive the official **20-day** entitlement (migration `0032`),
+derived from their role at balance creation; scholars keep 30.
 
 Each gap is a small, contained change. None blocks current use; they matter for a record that
 matches the signed paper form exactly.

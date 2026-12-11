@@ -9,6 +9,7 @@ export const EVENT_KIND_VALUES = [
   'seminar',
   'defence',
   'workshop',
+  'conference',
   'meeting',
   'holiday',
   'exam',
@@ -22,6 +23,7 @@ export const EVENT_KINDS: ReadonlyArray<{ value: EventKind; label: string }> = [
   { value: 'seminar', label: 'Seminar' },
   { value: 'defence', label: 'Defence' },
   { value: 'workshop', label: 'Workshop' },
+  { value: 'conference', label: 'Conference' },
   { value: 'meeting', label: 'Meeting' },
   { value: 'holiday', label: 'Holiday' },
   { value: 'exam', label: 'Exam' },
@@ -32,7 +34,7 @@ export function eventKindLabel(kind: string): string {
   return EVENT_KINDS.find((entry) => entry.value === kind)?.label ?? 'Event'
 }
 
-export const AUDIENCE_VALUES = ['all', 'phd', 'prof', 'office', 'project_staff'] as const
+export const AUDIENCE_VALUES = ['all', 'public', 'phd', 'prof', 'office', 'project_staff'] as const
 
 export type AudiencePreset = (typeof AUDIENCE_VALUES)[number]
 
@@ -41,6 +43,7 @@ export const AUDIENCES: ReadonlyArray<{
   label: string
 }> = [
   { value: 'all', label: 'Everyone at the centre' },
+  { value: 'public', label: 'Public — anyone with the link' },
   { value: 'phd', label: 'PhD scholars' },
   { value: 'prof', label: 'Faculty' },
   { value: 'office', label: 'Office staff' },
@@ -52,11 +55,21 @@ export const AUDIENCES: ReadonlyArray<{
  * `all | role | advisor_group | project | list` (0001_schema.sql), not role
  * keys. A single-role preset therefore stores `role`; the announcement action
  * records the exact role in `announcement_targets`, events have no such table.
+ *
+ * `public` is a distinct value: it is what `/events/[slug]` and the public
+ * opt-in action filter on, so an internal audience can never leak onto the
+ * public page. Migration `0031` adds `public` to the `events_audience` check.
  */
 export function audienceColumn(preset: AudiencePreset): string {
   if (preset === 'all') return 'all'
+  if (preset === 'public') return 'public'
   if (preset === 'project_staff') return 'project'
   return 'role'
+}
+
+/** Audiences that are visible outside the centre membership. */
+export function isWideAudience(audience: string): boolean {
+  return audience === 'all' || audience === 'public'
 }
 
 export const EVENT_STATUS_LABELS: Record<string, string> = {

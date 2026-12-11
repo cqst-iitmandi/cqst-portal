@@ -1,0 +1,111 @@
+import QRCode from 'qrcode'
+
+import { claimPeople } from '@/components/claims/data'
+import { day } from '@/components/claims/format'
+import { env } from '@/lib/env'
+import { createClient } from '@/lib/supabase/server'
+import { requirePageAccess } from '@/server/auth/guard'
+import { buildClaimRecordDocument } from '@/server/reports/claim'
+import { renderReportPdf } from '@/server/reports/pdf'
+
+export const runtime = 'nodejs'
+export const dynamic = 'force-dynamic'
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export async function GET(
+  _request: Request,
+  context: { params: Promise<{ id: string }> },
+): Promise<Response> {
+  await requirePageAccess('/claims')
+  const { id } = await context.params
+  if (!UUID.test(id)) {
+    return new Response('Claim not found.', { status: 404 })
+  }
+
+  const supabase = await createClient()
+
+  // RLS enforces role-based visibility: claimant, accepted guide, office, chair, super_admin.
+  const { data: claim } = await supabase
+    .from('claims')
+    .select(
+      'id, ref, kind, scheme, title, purpose, incurred_on, total_amount, status, submitted_at, decided_at, decided_by, decision_note, claimant_id, raised_by',
+    )
+    .eq('id', id)
+    .maybeSingle()
+
+  if (!claim) {
+    return new Response('Claim not found or not accessible to your role.', { status: 404 })
+  }
+
+  const [{ data: items }, people] = await Promise.all([
+    supabase
+      .from('claim_items')
+      .select('description, category, amount')
+      .eq('claim_id', claim.id)
+      .order('created_at', { ascending: true }),
+    claimPeople(
+      supabase,
+      [claim.claimant_id, claim.decided_by, claim.raised_by].filter(
+        (p): p is string => typeof p === 'string',
+      ),
+    ),
+  ])
+
+  const claimant = people.get(claim.claimant_id)
+  const decider = claim.decided_by ? people.get(claim.decided_by) : null
+  const raiser = claim.raised_by ? people.get(claim.raised_by) : null
+
+  const verifyUrl = `${env.appUrl}/claims/${claim.id}`
+  const qrPng = await QRCode.toBuffer(verifyUrl, {
+    type: 'png',
+    margin: 1,
+    width: 240,
+    color: { dark: '#0B2545', light: '#FFFFFF' },
+  })
+
+  const doc = buildClaimRecordDocument({
+    claim: {
+      reference: claim.ref ?? claim.id,
+      status: claim.status,
+      statusLabel: claim.status.replace('_', ' '),
+      kind: claim.kind,
+      scheme: claim.scheme,
+      title: claim.title,
+      purpose: claim.purpose,
+      incurredOn: day(claim.incurred_on),
+      submittedAt: claim.submitted_at ? day(claim.submitted_at) : '—',
+      totalAmount: Number(claim.total_amount),
+      decidedAt: claim.decided_at ? day(claim.decided_at) : null,
+      decidedBy: decider?.fullName ?? null,
+      decisionNote: claim.decision_note,
+    },
+    claimant: {
+      name: claimant?.fullName ?? 'Member',
+      programme: claimant?.roleTitle ?? null,
+    },
+    items: (items ?? []).map((item) => ({
+      description: item.description,
+      category: item.category,
+      amount: Number(item.amount),
+    })),
+    verifyUrl,
+    proxy:
+      claim.raised_by !== claim.claimant_id
+        ? { raiserName: raiser?.fullName ?? 'CQST Office' }
+        : null,
+  })
+
+  const pdf = await renderReportPdf(doc, new Uint8Array(qrPng))
+  const filename = `${(claim.ref ?? claim.id).replace(/[^A-Za-z0-9]+/g, '-')}-claim-record.pdf`
+
+  return new Response(new Uint8Array(pdf), {
+    status: 200,
+    headers: {
+      'content-type': 'application/pdf',
+      'content-disposition': `attachment; filename="${filename}"`,
+      'cache-control': 'private, no-store',
+      'x-robots-tag': 'noindex, nofollow',
+    },
+  })
+}

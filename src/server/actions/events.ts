@@ -12,6 +12,7 @@ import {
   AUDIENCE_VALUES,
   EVENT_KIND_VALUES,
   audienceColumn,
+  isWideAudience,
 } from '@/components/events/copy'
 import { getSession } from '@/server/auth/session'
 
@@ -255,11 +256,11 @@ export async function createEvent(formData: FormData): Promise<EventActionResult
 
   const { state, ...fields } = parsed.value
   const published = state === 'published'
-  if (published && fields.audience === 'all' && !canOversee(session.roles)) {
+  if (published && isWideAudience(fields.audience) && !canOversee(session.roles)) {
     return {
       ok: false,
       message:
-        'Only the chair, office or an administrator may publish a centre-wide event. Save it as a draft or target a group.',
+        'Only the chair, office or an administrator may publish a centre-wide or public event. Save it as a draft or target a group.',
     }
   }
   const base = slugBase(fields.title)
@@ -283,6 +284,13 @@ export async function createEvent(formData: FormData): Promise<EventActionResult
 
     // 23505 is a unique violation: only the slug can collide on this row.
     if (error.code !== '23505') {
+      if (error.code === '23514') {
+        return {
+          ok: false,
+          message:
+            'That audience is not enabled in this deployment yet. Choose another audience or ask the office to apply the latest migration.',
+        }
+      }
       return { ok: false, message: error.message }
     }
   }
@@ -328,11 +336,15 @@ export async function updateEvent(
 
   const { state, ...fields } = parsed.value
   const publishNow = existing.status === 'draft' && state === 'published'
-  if ((publishNow || existing.status === 'published') && fields.audience === 'all' && !canOversee(session.roles)) {
+  if (
+    (publishNow || existing.status === 'published') &&
+    isWideAudience(fields.audience) &&
+    !canOversee(session.roles)
+  ) {
     return {
       ok: false,
       message:
-        'Only the chair, office or an administrator may publish a centre-wide event.',
+        'Only the chair, office or an administrator may publish a centre-wide or public event.',
     }
   }
 
@@ -346,7 +358,16 @@ export async function updateEvent(
     })
     .eq('id', existing.id)
 
-  if (error) return { ok: false, message: error.message }
+  if (error) {
+    if (error.code === '23514') {
+      return {
+        ok: false,
+        message:
+          'That audience is not enabled in this deployment yet. Choose another audience or ask the office to apply the latest migration.',
+      }
+    }
+    return { ok: false, message: error.message }
+  }
 
   revalidatePath('/calendar')
   revalidatePath(`/calendar/${existing.slug}`)
@@ -378,7 +399,7 @@ export async function publishEvent(formData: FormData): Promise<void> {
     redirect(`/calendar/${event.slug}?error=not-allowed`)
   }
 
-  if (event.audience === 'all' && !canOversee(session.roles)) {
+  if (isWideAudience(event.audience) && !canOversee(session.roles)) {
     redirect(`/calendar/${event.slug}?error=not-allowed`)
   }
 

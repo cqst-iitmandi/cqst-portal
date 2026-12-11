@@ -276,3 +276,98 @@ export async function buildLeaveExport(
     to: range.to,
   }
 }
+
+export interface ClaimExportRow {
+  ref: string
+  claimant: string
+  roll: string
+  kind: string
+  scheme: string
+  title: string
+  incurredOn: string
+  amount: number
+  status: string
+  route: string
+  submitted: string
+  decided: string
+}
+
+export interface ClaimExportResult {
+  rows: ClaimExportRow[]
+  totalAmount: number
+  from: string
+  to: string
+}
+
+export async function buildClaimsExport(
+  range: LeaveExportRange,
+): Promise<ClaimExportResult> {
+  const session = await getSession()
+  if (!session) {
+    throw new Error('Sign in to export the claims register.')
+  }
+  if (session.status === 'blocked' || session.status === 'suspended') {
+    throw new Error('This account cannot export records.')
+  }
+  if (!hasAnyRole(session.roles, ['super_admin', 'chair', 'office'])) {
+    throw new Error('Only the office, chair or a super admin may export bills and claims.')
+  }
+
+  const admin = createAdminClient()
+
+  const { data: claimRows, error } = await admin
+    .from('claims')
+    .select(
+      'id, ref, claimant_id, kind, scheme, title, incurred_on, total_amount, status, route, submitted_at, decided_at',
+    )
+    .gte('incurred_on', range.from)
+    .lte('incurred_on', range.to)
+    .order('incurred_on', { ascending: true })
+    .limit(5000)
+
+  if (error) {
+    throw new Error(error.message)
+  }
+
+  const claims = claimRows ?? []
+  if (claims.length === 0) {
+    return { rows: [], totalAmount: 0, from: range.from, to: range.to }
+  }
+
+  const claimantIds = [...new Set(claims.map((c) => c.claimant_id))]
+  const { data: profileRows } = await admin
+    .from('profiles')
+    .select('id, full_name, roll_number')
+    .in('id', claimantIds)
+
+  const profiles = new Map<string, { full_name: string; roll_number: string | null }>()
+  for (const p of profileRows ?? []) {
+    profiles.set(p.id, { full_name: p.full_name, roll_number: p.roll_number })
+  }
+
+  const rows: ClaimExportRow[] = claims.map((c) => {
+    const person = profiles.get(c.claimant_id)
+    return {
+      ref: c.ref ?? c.id.slice(0, 8),
+      claimant: person?.full_name ?? '—',
+      roll: person?.roll_number ?? '—',
+      kind: c.kind === 'contingency' ? 'Contingency' : 'Bill',
+      scheme: c.scheme ?? '—',
+      title: c.title,
+      incurredOn: c.incurred_on,
+      amount: Number(c.total_amount),
+      status: c.status,
+      route: c.route,
+      submitted: timestampLabel(c.submitted_at),
+      decided: timestampLabel(c.decided_at),
+    }
+  })
+
+  const totalAmount = rows.reduce((sum, r) => sum + r.amount, 0)
+  return {
+    rows,
+    totalAmount: Math.round(totalAmount * 100) / 100,
+    from: range.from,
+    to: range.to,
+  }
+}

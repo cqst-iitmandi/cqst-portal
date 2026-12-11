@@ -18,11 +18,21 @@ import {
 describe('ROLES & mtech parity', () => {
   it('includes mtech at rank 20 with scholar permissions matching phd', () => {
     expect(ROLE_KEYS).toContain('mtech')
+    expect(ROLE_KEYS).toContain('postdoc')
+    expect(ROLE_KEYS).toContain('resources_manager')
     expect(isRoleKey('mtech')).toBe(true)
+    expect(isRoleKey('postdoc')).toBe(true)
+    expect(isRoleKey('resources_manager')).toBe(true)
     expect(ROLES.mtech.rank).toBe(20)
     expect(ROLES.phd.rank).toBe(20)
+    expect(ROLES.postdoc.rank).toBe(20)
+    expect(ROLES.resources_manager.rank).toBe(45)
     expect(ROLES.project_staff.rank).toBe(20)
     expect(ROLE_PERMISSIONS.mtech).toEqual(ROLE_PERMISSIONS.phd)
+    expect(hasPermission(['resources_manager'], 'resources.manage')).toBe(true)
+    expect(hasPermission(['resources_manager'], 'compute.schedule')).toBe(true)
+    expect(hasPermission(['office'], 'leave.return.office')).toBe(true)
+    expect(hasPermission(['office'], 'leave.support.time_based')).toBe(true)
   })
 
   it('computes highestRank and ignores unknown role strings', () => {
@@ -64,11 +74,12 @@ describe('canGrantRole', () => {
 })
 
 describe('isPrivileged & multi-role permissionsOf', () => {
-  it('marks super_admin, chair, and prof as privileged and keeps office/scholars non-privileged', () => {
+  it('marks super_admin, chair, prof, and office as privileged and keeps scholars non-privileged', () => {
     expect(isPrivileged(['super_admin'])).toBe(true)
     expect(isPrivileged(['chair'])).toBe(true)
     expect(isPrivileged(['prof'])).toBe(true)
-    expect(isPrivileged(['office'])).toBe(false)
+    expect(isPrivileged(['office'])).toBe(true)
+    expect(isPrivileged(['resources_manager'])).toBe(false)
     expect(isPrivileged(['phd'])).toBe(false)
     expect(isPrivileged(['mtech'])).toBe(false)
     expect(isPrivileged(['project_staff'])).toBe(false)

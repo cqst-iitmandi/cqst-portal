@@ -140,6 +140,7 @@ export async function canDecideClaim(
     return hasAnyRole(session.roles, ['chair', 'super_admin'])
   }
 
+  if (hasAnyRole(session.roles, ['super_admin'])) return true
   return isAcceptedGuideOf(client, session.id, target.claimantId)
 }
 

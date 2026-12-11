@@ -112,6 +112,7 @@ function slugBase(title: string): string {
 function roleTarget(preset: AudiencePreset): string | null {
   return preset === 'phd' ||
     preset === 'mtech' ||
+    preset === 'postdoc' ||
     preset === 'prof' ||
     preset === 'office' ||
     preset === 'project_staff'

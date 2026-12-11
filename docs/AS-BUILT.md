@@ -10,16 +10,24 @@ working.
 |---|---|
 | Authentication | Email + password via GoTrue; neutral failure messages; sign-out; blocked/suspended accounts refused & sessions revoked; TOTP MFA (AAL2) enforced at `/mfa` for `super_admin`, `chair`, `prof` and enrolled TOTP users |
 | Route authorisation | Single matrix in `src/lib/access.ts`, enforced by `requirePageAccess()` on every restricted page (including all 7 roles with `mtech` and proxy `/claims/new`); verified by denial tests |
-| Leave | IIT Mandi `4706-13` aligned: 1 Aug – 31 Jul AY (H1/H2), 10-day advance notice, 30 d Personal Leave (21 d stretch cap), separate 30 d Medical pool, Maternity 180 d, Paternity 15 d, no clubbing, station-leave/TA/prior-sanction fields, Chair vs Dean (Academics) sanctioning, printable `/leave/[ref]/record`, public `/verify/[ref]`, signed email action endpoint `POST /api/action` |
+| Leave | IIT Mandi `4706-13` aligned: 1 Aug – 31 Jul AY (H1/H2), 10-day advance notice, 30 d Personal Leave (21 d stretch cap), separate 30 d Medical pool, Maternity 180 d, Paternity 15 d, no clubbing, station-leave/TA/prior-sanction fields, Chair vs Dean (Academics) sanctioning, office weekend/holiday bridge exemption, office raise-back with a strong reason, returned requests corrected and resubmitted (attempt-versioned), printable `/leave/[ref]/record`, public `/verify/[ref]`, signed email action endpoint `POST /api/action` |
 | Approvals | Live queue per stage (`advisor_review` with faculty/office RPC routing, `chair_review`); approve / return / reject with comments; self-approval blocked in app & RLS |
 | Bills | Submit with receipts (or proxy entry by office/super_admin with mandatory reason), private storage, signed-URL viewer, office/chair/super_admin decisions (advisors excluded) |
 | Calendar | Create, publish, cancel; list and detail; IST-correct grouping; centre-wide (`all`) publishing restricted to `chair`/`office`/`super_admin` |
 | Announcements | Create, publish, archive; targeted audiences (`all`, `advisees`, `phd`, `mtech`, `prof`, `office`, `project_staff`); `prof` restricted to own advisees and cannot pin |
-| Hall booking | Conflict-checked booking (GiST exclusion + `room_blocks` overlap trigger), confirm/reject/cancel by `office`/`super_admin` (`chair` excluded) |
-| Meetings | Create (atomically reserving `hall_bookings` when room chosen), invite, accept/decline/tentative, cancel, detail |
+| Hall booking | Conflict-checked booking (GiST exclusion + `room_blocks` overlap trigger), confirm/reject/cancel by `office`/`chair`/`super_admin` (0020); recurring series (daily/weekly/monthly, up to 26), outsider invites with QR tickets |
+| Meetings | Create (atomically reserving `hall_bookings` when room chosen), invite, accept/decline/tentative, cancel, detail, minutes submitted by invitees and approved by the convener |
+| Academic calendar | Office/chair maintain holidays, exams and notices; holidays feed the leave weekend/holiday bridge exemption; notices email the targeted group or role |
+| Tasks & Kanban | Group/project tasks with categories (task, deadline, submission, reading, assignment), assignee, priority, due date and submission note/URL; scoped to group members and project members |
+| Tickets | Complaints, improvements, maintenance and IT support; priority, assignment, status, resolution note, public and internal comments (internal hidden from the creator) |
+| Resources | Books, PDFs, datasets, links and equipment; `common`, role-scoped or user-specific access; time-boxed resource requests approved by a resources manager |
+| Compute jobs | Submit a job against the CQST workstation with the 75% fair-use caps (96 CPU, 22 GB, 1 GPU), queue/schedule/run/complete lifecycle, manager notes, live telemetry at `/api/compute/status` |
+| Chat | Research-group, WhatsApp-bridge, support and direct channels; membership-scoped visibility (direct/support private), creator auto-enrolled, group channels follow the research group |
+| Public events | `/events/[slug]` renders published public events without login; guest opt-in issues a QR ticket; check-in is staff-only |
 | Directory | Active-member search over the safe `directory` view |
 | Projects | Create, list, detail, add/approve/end members (`office` nominates `pending`; PI/co-PI/`chair`/`super_admin` approve) |
 | Admin | Accounts (all 7 roles incl. `mtech`), hold/block (with global session sign-out)/activate, role grant/revoke (`chair` & `super_admin` only), atomic `transfer_chair` RPC + session sign-out, settings view, audit rows |
+| Reports & exports | Official-style leave record and claim report (HTML + PDF), quarterly claims Excel export, public `/verify/[token]` |
 | Mail transport | Gmail SMTP verified from the shell and through the app (`/api/mail/probe`) |
 | Health | `/api/health` reports database, storage, mail, signing |
 
@@ -35,13 +43,8 @@ working.
 
 ## Not built
 
-- Event registration and attendance (events exist; sign-up does not).
-- Recurring events / RRULE expansion.
-- Email template editor.
 - Full-text search / command palette.
 - Publication tracking.
-- Meeting minutes and action items.
-- CSV/XLSX exports.
 - Delegation UI (the table and helper exist; no screen).
 - TLS / reverse proxy (the app is served over plain HTTP on the LAN).
 
@@ -56,8 +59,8 @@ working.
 
 ## Test coverage
 
-- Unit tests (`npm test`): leave policy (IIT Mandi `4706-13` rules, Aug 1 AY, H1/H2, 10-day advance notice, 21-day stretch cap, no-clubbing, separate Medical/Maternity/Paternity pools), booking policy, access matrix (all 7 roles including `mtech` and proxy `/claims/new`), RBAC helpers, admin permissions, crypto, hash chain, email rendering, group mail.
-- Automated RLS verification suite (`tests/rls/rls-suite.mjs`): exercises allow and deny paths across all 7 roles and profile states (`active`, `on_hold`, `blocked`, `suspended`, `alumni`).
+- Unit tests (`npm test`): 194 tests covering leave policy (IIT Mandi `4706-13` rules, Aug 1 AY, H1/H2, 10-day advance notice, 21-day stretch cap, no-clubbing, weekend/holiday bridge exemption, separate Medical/Maternity/Paternity pools, project-staff 20-day entitlement), booking policy and recurrence expansion, access matrix (all roles including `mtech`, `postdoc` and `resources_manager`), RBAC helpers, admin permissions, crypto, hash chain, email rendering, group mail, HTML escaping.
+- Automated RLS verification suite (`tests/rls/rls-suite.mjs`): 27 checks exercising allow **and** deny paths across all roles and profile states, including the operational tables (calendar, tasks, tickets, resources, compute, minutes, invites, chat), office raise-back, returned-leave resubmission, public events and the leave exemption arithmetic.
 - Playwright smoke tests: sign-in page, anonymous redirects, security headers.
 
 ## Known defects fixed during the build
@@ -72,3 +75,22 @@ Worth recording because each would have broken production:
    chunks. Cache policy rewritten.
 4. `[auth.email] enable_signup = false` disabled the email provider entirely, rejecting every
    password login. Corrected to `enabled = true` with global sign-ups off.
+5. The weekend/holiday exemption was stored but the day trigger recomputed `total_days` from the
+   calendar span, so the quota never shrank. Fixed in `0027`.
+6. `transfer_chair()` could never appoint a professor: it granted `chair` while `prof` was still
+   present, tripping the 0021 exclusivity trigger. Fixed in `0027`.
+7. `meetings` and `meeting_invitees` SELECT policies referenced each other, so every invitee hit
+   "infinite recursion detected in policy". Broken with security-definer helpers in `0027`.
+8. `INSERT ... RETURNING` failed on meetings, events, announcements, projects, invitations and chat
+   channels because their SELECT policies were pure helper calls that cannot see the new row.
+   Owner fallbacks added in `0028`.
+9. The claims proxy branch allowed office/chair/super_admin to raise a claim for themselves,
+   making them claimant and decider. Fixed in `0029`.
+10. Chat channels were readable by the whole centre, including direct and support channels.
+    Membership scoping added in `0027`.
+11. The leave update guard rejected every `approved -> returned` transition, so the office
+    raise-back button always failed. Fixed in `0030` (office/super_admin only).
+12. `events.audience` did not allow `public`, so the public event page and QR opt-in could never
+    find an event. Fixed in `0031`, which also restricts publishing a world-readable event.
+13. Project staff drew the 30-day scholar quota; the official form grants 20. Fixed in `0032` at
+    balance creation and in `leave_balance_for()`.

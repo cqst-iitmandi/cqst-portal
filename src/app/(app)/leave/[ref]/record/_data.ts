@@ -99,11 +99,12 @@ export async function loadLeaveRecordReport(
       ? LEAVE_TYPE_CONFIG[record.leaveType as LeaveTypeKey]
       : null
 
+  const verifyToken = record.publicToken ?? tail
   const verifyUrl = headApproval
-    ? `${env.appUrl}/verify/${encodeURIComponent(tail)}?h=${encodeURIComponent(
+    ? `${env.appUrl}/verify/${encodeURIComponent(verifyToken)}?h=${encodeURIComponent(
         headApproval.signatureHash.slice(0, 16),
       )}`
-    : `${env.appUrl}/verify/${encodeURIComponent(tail)}`
+    : `${env.appUrl}/verify/${encodeURIComponent(verifyToken)}`
 
   const doc = buildLeaveRecordDocument({
     record: {

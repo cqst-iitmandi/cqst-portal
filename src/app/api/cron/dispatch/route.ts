@@ -1,5 +1,7 @@
 import { constantTimeEqual } from '@/lib/crypto'
 import { env } from '@/lib/env'
+import { NotConfiguredError } from '@/server/email'
+import { processEmailOutbox } from '@/server/email/queue'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -43,27 +45,14 @@ async function dispatch(request: Request): Promise<Response> {
   const denied = guard(request)
   if (denied) return denied
 
-  // TODO(email phase): replace this probe with the outbox processor.
-  //
-  // Intended loop, in one transaction per batch:
-  //   1. SELECT id FROM email_outbox
-  //        WHERE status = 'queued' AND scheduled_at <= now()
-  //        ORDER BY priority DESC, scheduled_at ASC
-  //        LIMIT 20
-  //        FOR UPDATE SKIP LOCKED;
-  //   2. Claim each row (status = 'sending', attempt = attempt + 1, locked_at),
-  //      commit, then send outside the transaction so a slow SMTP call never
-  //      holds a row lock.
-  //   3. Mark 'sent' with the provider id, or 'failed' with the mapped
-  //      retryable flag and exponential backoff; after the attempt ceiling move
-  //      to 'dead' and raise the delivery banner (PLAN §4.1.8, §4.1.10).
-  //   4. Throttle to Gmail's messages/minute limit across batches, and honour
-  //      the suppression list before every send.
-  // `SKIP LOCKED` is what keeps two concurrent cron invocations from sending
-  // the same message twice.
-  return Response.json({
-    ok: true,
-    processed: 0,
-    note: 'outbox processor lands with the email phase',
-  })
+  try {
+    const result = await processEmailOutbox(20)
+    return Response.json({ ok: true, ...result })
+  } catch (error) {
+    if (error instanceof NotConfiguredError) {
+      return Response.json({ ok: false, error: error.message }, { status: 503 })
+    }
+    const message = error instanceof Error ? error.message : 'Outbox dispatch failed.'
+    return Response.json({ ok: false, error: message }, { status: 500 })
+  }
 }

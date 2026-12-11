@@ -8,6 +8,9 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp } from '@/components/ui/stamp'
 import { CancelLeaveForm } from '@/components/leave/cancel-leave-form'
+import { OfficeLeaveControls } from '@/components/leave/office-controls'
+import { ResubmitForm } from '@/components/leave/resubmit-form'
+import { computeBridgeExemption } from '@/server/services/leave-policy'
 import { DecisionForm } from '@/components/leave/decision-form'
 import {
   academicYearLabel,
@@ -34,6 +37,7 @@ import {
   readBalance,
 } from '@/components/leave/data'
 import { TimelineRail, type TimelineStep } from '@/components/leave/timeline-rail'
+import { hasAnyRole } from '@/lib/rbac'
 import { createClient } from '@/lib/supabase/server'
 import { pluralise } from '@/lib/utils'
 import { requirePageAccess } from '@/server/auth/guard'
@@ -196,9 +200,40 @@ export default async function LeaveDetailPage({
   const live = record.status === 'advisor_review' || record.status === 'chair_review'
   const canDecide =
     live && !isApplicant && session.status === 'active'
-      ? await canDecideNow(supabase, session, record.applicantId, record.currentStage)
+      ? await canDecideNow(
+          supabase,
+          session,
+          record.applicantId,
+          record.currentStage,
+          record.emergencyException,
+        )
       : false
   const mfaBlocked = canDecide && requiresMfaStepUp(session)
+
+  const canManageLeave =
+    hasAnyRole(session.roles, ['office', 'chair', 'super_admin']) && !isApplicant
+
+  // The office may accept a bridge exemption that hinges on an academic
+  // holiday rather than a weekend; the action loads the same calendar, so the
+  // button must be computed against it too. One extra query, only for viewers
+  // who can actually use the control.
+  const bridgeHolidayDates = new Set<string>()
+  if (canManageLeave) {
+    const { data: holidays } = await supabase
+      .from('academic_calendar_items')
+      .select('starts_on, ends_on')
+      .eq('item_type', 'holiday')
+      .lte('starts_on', record.endsOn)
+      .gte('ends_on', record.startsOn)
+
+    for (const holiday of holidays ?? []) {
+      const start = new Date(`${holiday.starts_on}T00:00:00Z`)
+      const end = new Date(`${holiday.ends_on}T00:00:00Z`)
+      for (let day = start.getTime(); day <= end.getTime(); day += 86_400_000) {
+        bridgeHolidayDates.add(new Date(day).toISOString().slice(0, 10))
+      }
+    }
+  }
 
   const awaitingLabel =
     record.currentStage === 1
@@ -251,7 +286,7 @@ export default async function LeaveDetailPage({
               {LEAVE_COPY.printRecord}
             </Link>
             <Link
-              href={`/verify/${tail}`}
+              href={`/verify/${record.publicToken ?? tail}`}
               className={buttonVariants({ variant: 'ghost', size: 'sm' })}
             >
               <ShieldCheck aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
@@ -346,6 +381,26 @@ export default async function LeaveDetailPage({
                     }
                   />
                 )}
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {isApplicant && session.status === 'active' && record.status === 'returned' ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">{LEAVE_COPY.resubmitTitle}</CardTitle>
+                <p className="text-[12px] text-ink-500">{LEAVE_COPY.resubmitHint}</p>
+              </CardHeader>
+              <CardContent>
+                <ResubmitForm
+                  requestId={record.id}
+                  reference={record.ref ?? record.id}
+                  startsOn={record.startsOn}
+                  endsOn={record.endsOn}
+                  halfDayStart={record.halfDayStart}
+                  halfDayEnd={record.halfDayEnd}
+                  reason={record.reason}
+                />
               </CardContent>
             </Card>
           ) : null}
@@ -570,6 +625,25 @@ export default async function LeaveDetailPage({
               )}
             </CardContent>
           </Card>
+
+          {canManageLeave ? (
+            <OfficeLeaveControls
+              requestId={record.id}
+              canGrantBridge={
+                computeBridgeExemption(
+                  record.startsOn,
+                  record.endsOn,
+                  record.leaveType,
+                  bridgeHolidayDates,
+                ).eligible
+              }
+              canRaiseBack={
+                record.status === 'advisor_review' ||
+                record.status === 'chair_review' ||
+                record.status === 'approved'
+              }
+            />
+          ) : null}
         </div>
       </div>
     </div>

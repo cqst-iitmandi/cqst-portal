@@ -5,6 +5,7 @@ import { ArrowLeft } from 'lucide-react'
 
 import { CancelBookingButton } from '@/components/bookings/cancel-button'
 import { BookingDecisionPanel } from '@/components/bookings/decision-panel'
+import { OutsiderInvitePanel } from '@/components/bookings/outsider-invite-panel'
 import { bookingDay, bookingStamp, bookingTimeRange } from '@/components/bookings/format'
 import { BOOKING_STATUS_LABELS, bookingStampVariant } from '@/components/bookings/status'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -31,7 +32,7 @@ export default async function BookingDetailPage({
   const { data: booking } = await supabase
     .from('hall_bookings')
     .select(
-      'id, ref, room_id, requested_by, title, purpose, starts_at, ends_at, status, decided_by, decided_at, decision_note, created_at',
+      'id, ref, room_id, requested_by, title, purpose, starts_at, ends_at, status, decided_by, decided_at, decision_note, created_at, recurrence_rule, recurrence_count, parent_booking_id',
     )
     .eq('id', id)
     .maybeSingle()
@@ -134,6 +135,13 @@ export default async function BookingDetailPage({
               <dd className="tnum mt-1 text-[13px] text-ink">
                 {bookingDay(booking.starts_at)} ·{' '}
                 {bookingTimeRange(booking.starts_at, booking.ends_at)}
+                {booking.parent_booking_id ? (
+                  <span className="ml-1.5 text-[11px] text-ink-400">· part of a series</span>
+                ) : booking.recurrence_rule !== 'none' && booking.recurrence_count > 1 ? (
+                  <span className="ml-1.5 text-[11px] text-ink-400">
+                    · {booking.recurrence_count} occurrences, {booking.recurrence_rule}
+                  </span>
+                ) : null}
               </dd>
             </div>
 
@@ -200,7 +208,8 @@ export default async function BookingDetailPage({
           <CardHeader>
             <CardTitle className="text-base">Decide this request</CardTitle>
             <p className="text-[12px] text-ink-400">
-              Confirming holds the room; rejecting frees it immediately.
+              Confirming holds the room; rejecting frees it immediately. A recurring
+              series is decided as a whole.
             </p>
           </CardHeader>
           <CardContent>
@@ -213,7 +222,7 @@ export default async function BookingDetailPage({
         <div className="border-t border-line pt-5">
           <CancelBookingButton id={booking.id} />
           <p className="mt-2 text-[11px] text-ink-400">
-            Cancelling releases the room right away.
+            Cancelling releases the room right away, for every occurrence in a series.
           </p>
         </div>
       ) : null}
@@ -224,6 +233,23 @@ export default async function BookingDetailPage({
           confirms first holds the room; the other approval becomes moot. A pending
           request already blocks the slot.
         </p>
+      ) : null}
+
+      {booking.status === 'confirmed' &&
+      (booking.requested_by === session.id ||
+        hasAnyRole(session.roles, ['office', 'chair', 'super_admin'])) ? (
+        <OutsiderInvitePanel
+          bookingId={booking.id}
+          invites={
+            (
+              await supabase
+                .from('booking_invites')
+                .select('id, guest_name, guest_email, invite_role, checked_in_at')
+                .eq('booking_id', booking.id)
+                .order('created_at', { ascending: false })
+            ).data ?? []
+          }
+        />
       ) : null}
     </div>
   )

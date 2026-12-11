@@ -105,7 +105,7 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
   const aal: 'aal1' | 'aal2' | null =
     rawAal === 'aal1' ? 'aal1' : rawAal === 'aal2' ? 'aal2' : null
   const mfaEnrolled = aalData?.nextLevel === 'aal2'
-  const mfaFlagEnabled = Boolean(mfaFlag?.enabled)
+  const mfaFlagEnabled = mfaFlag ? Boolean(mfaFlag.enabled) : true
   const mfaRequired = (mfaFlagEnabled && isPrivileged(roles)) || mfaEnrolled
 
   let statusReason: string | null = null

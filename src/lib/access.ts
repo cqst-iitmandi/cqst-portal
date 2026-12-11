@@ -21,9 +21,11 @@ const EVERYONE: readonly RoleKey[] = [
   'super_admin',
   'chair',
   'prof',
+  'resources_manager',
   'office',
   'phd',
-  'mtech', 'postdoc',
+  'mtech',
+  'postdoc',
   'project_staff',
 ]
 
@@ -65,8 +67,16 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
   { prefix: '/dashboard', roles: EVERYONE },
   { prefix: '/profile', roles: EVERYONE },
 
-  // Project administration.
+  // Project & group administration.
   { prefix: '/projects', roles: ACADEMIC_STAFF },
+  { prefix: '/admin/groups', roles: ACADEMIC_STAFF },
+
+  // Tickets, resources, computation jobs, tasks & chat.
+  { prefix: '/tickets', roles: EVERYONE },
+  { prefix: '/resources', roles: EVERYONE },
+  { prefix: '/compute', roles: EVERYONE },
+  { prefix: '/tasks', roles: EVERYONE },
+  { prefix: '/chat', roles: EVERYONE },
 
   // Administration console: office runs accounts (including the chair), and the
   // chair may inspect. Super admin controls everything.
