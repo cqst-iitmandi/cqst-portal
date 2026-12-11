@@ -1616,6 +1616,57 @@ try {
     )
   })
 
+  await test('office requests: any member raises, peers support, office decides', async () => {
+    const { rows } = await asUser(u.mtech, () =>
+      client.query(
+        `insert into public.office_requests
+           (title, description, category, requested_by, needed_by, estimated_cost)
+         values ('Purchase a whiteboard', 'The seminar room whiteboard is damaged and needs replacement.',
+                 'procurement', $1, '2027-12-01', 4500)
+         returning id, ref`,
+        [u.mtech],
+      ),
+    )
+    const requestId = rows[0].id
+    assert.match(rows[0].ref, /^CQST\/REQ\/\d{4}\/\d{4}$/)
+
+    assert.equal(
+      (await asUser(u.profAdvisor, () =>
+        client.query(`select id from public.office_requests where id = $1`, [requestId]),
+      )).rowCount,
+      1,
+    )
+
+    const support = await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.office_request_supporters (request_id, user_id, comment)
+         values ($1, $2, 'Needed for the weekly group meeting.') returning id`,
+        [requestId, u.profAdvisor],
+      ),
+    )
+    assert.equal(support.rowCount, 1)
+
+    await expectDeny(() =>
+      asUser(u.phd, () =>
+        client.query(
+          `insert into public.office_request_supporters (request_id, user_id) values ($1, $2)`,
+          [requestId, u.profAdvisor],
+        ),
+      ),
+    )
+
+    const decision = await asUser(u.office, () =>
+      client.query(
+        `update public.office_requests
+            set status = 'approved', office_note = 'Approved in the monthly office review.',
+                decided_by = $2, decided_at = now()
+          where id = $1 returning id`,
+        [requestId, u.office],
+      ),
+    )
+    assert.equal(decision.rowCount, 1)
+  })
+
   await test('leave bridge exemption: accepted weekend days are excluded from the chargeable total', async () => {
     const { rows } = await client.query(
       `insert into public.leave_requests

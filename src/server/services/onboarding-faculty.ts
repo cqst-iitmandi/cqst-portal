@@ -1,0 +1,211 @@
+import 'server-only'
+
+import { env } from '@/lib/env'
+import { encryptField } from '@/lib/secure-fields'
+import { createAdminClient } from '@/lib/supabase/server'
+import { normalizeActionLink } from '@/server/email/action-link'
+import { brandedEmail } from '@/server/email/brand'
+import { queueAndSendEmail } from '@/server/email/queue'
+
+/**
+ * Faculty applications are auto-approved after the institute email is verified
+ * (the centre's rule). This creates the professor account, profile, role,
+ * research group and projects, then emails a single-use sign-in link.
+ *
+ * The @iitmandi.ac.in domain is the gate: a student address
+ * (@students.iitmandi.ac.in) can never auto-create a professor account.
+ *
+ * Returns false on any failure; the caller then leaves the application in the
+ * office queue so a person can finish it.
+ */
+export async function autoApproveFacultyApplication(applicationId: string): Promise<boolean> {
+  const admin = createAdminClient()
+  const { data: row } = await admin
+    .from('onboarding_applications')
+    .select('*')
+    .eq('id', applicationId)
+    .maybeSingle()
+
+  if (!row) return false
+  if (row.role_key !== 'prof' || row.status !== 'office_review') return false
+  if (!row.email_verified_at || row.created_user_id) return false
+
+  const domain = row.institute_email.split('@')[1]?.toLowerCase() ?? ''
+  if (domain !== 'iitmandi.ac.in') return false
+
+  const created = await admin.auth.admin.createUser({
+    email: row.institute_email,
+    email_confirm: true,
+    user_metadata: { full_name: row.full_name },
+  })
+  if (created.error || !created.data.user) return false
+
+  const userId = created.data.user.id
+  let groupId: string | null = null
+
+  try {
+    const now = new Date().toISOString()
+    const groupCode = row.group_code?.trim().toUpperCase() || null
+
+    if (row.group_name?.trim()) {
+      const base = row.group_name.trim()
+      const candidates: Array<[string, string | null]> = [
+        [base, groupCode],
+        [`${base} (${userId.slice(0, 8)})`, null],
+      ]
+      for (const [name, code] of candidates) {
+        const { data: group } = await admin
+          .from('prof_groups')
+          .insert({
+            name,
+            code,
+            advisor_id: userId,
+            description: code ? `Group code ${code}` : null,
+          })
+          .select('id')
+          .single()
+        if (group) {
+          groupId = group.id
+          break
+        }
+      }
+    }
+
+    const { error: profileError } = await admin.from('profiles').upsert(
+      {
+        id: userId,
+        email: row.institute_email,
+        full_name: row.full_name,
+        display_name: row.full_name,
+        personal_email: row.personal_email,
+        phone_enc: encryptField(row.phone),
+        employee_id: row.employee_id,
+        academic_rank: row.academic_rank,
+        role_title: 'Professor / Faculty Advisor',
+        department: 'CQST',
+        affiliation: row.affiliation,
+        affiliation_other: row.affiliation_other,
+        research_domains: row.research_domains ?? [],
+        office_location: row.office_location,
+        webpage: row.webpage,
+        group_code: groupCode,
+        group_admin: row.group_admin,
+        highest_degree: row.highest_degree,
+        orcid: row.orcid,
+        google_scholar: row.google_scholar,
+        software_other: row.software_other,
+        photo_path: row.photo_path,
+        status: 'active',
+        group_id: groupId,
+        consent_at: now,
+      },
+      { onConflict: 'id' },
+    )
+    if (profileError) throw new Error(profileError.message)
+
+    const { error: roleError } = await admin.from('user_roles').insert({
+      user_id: userId,
+      role_key: 'prof',
+      granted_by: null,
+    })
+    if (roleError) throw new Error(roleError.message)
+
+    const projects = Array.isArray(row.projects) ? row.projects : []
+    for (const entry of projects) {
+      if (!entry || typeof entry !== 'object') continue
+      const project = entry as { code?: unknown; title?: unknown; agency?: unknown }
+      const code = typeof project.code === 'string' ? project.code.trim() : ''
+      const title = typeof project.title === 'string' ? project.title.trim() : ''
+      if (!code || !title) continue
+      const { data: existing } = await admin
+        .from('projects')
+        .select('id')
+        .eq('code', code)
+        .maybeSingle()
+      if (existing) continue
+      await admin.from('projects').insert({
+        code,
+        title,
+        agency: typeof project.agency === 'string' && project.agency.trim() ? project.agency.trim() : null,
+        pi_id: userId,
+        status: 'active',
+      })
+    }
+
+    const { data: updated, error: updateError } = await admin
+      .from('onboarding_applications')
+      .update({
+        status: 'approved',
+        office_decision: 'approved',
+        office_note: 'Faculty auto-approved after institute-email verification.',
+        decided_at: now,
+        created_user_id: userId,
+        provisioning_status: 'none',
+      })
+      .eq('id', row.id)
+      .eq('status', 'office_review')
+      .select('id')
+      .maybeSingle()
+    if (updateError || !updated) throw new Error('application update failed')
+
+    const linkData = await admin.auth.admin.generateLink({
+      type: 'recovery',
+      email: row.institute_email,
+      options: { redirectTo: `${env.appUrl}/reset-password` },
+    })
+    const action =
+      linkData.data?.properties?.action_link
+        ? normalizeActionLink(linkData.data.properties.action_link)
+        : null
+
+    if (action) {
+      await queueAndSendEmail({
+        to: [{ email: row.institute_email, name: row.full_name }],
+        subject: `[${row.ref ?? 'CQST/APP'}] Your CQST Portal professor account`,
+        template: 'onboarding-approved',
+        entityType: 'onboarding_application',
+        entityId: row.id,
+        text:
+          `Your CQST Portal professor account is ready.\n\n` +
+          `Email: ${row.institute_email}\n` +
+          `Choose a password with this single-use link:\n${action}\n\n` +
+          'The portal will ask you to enrol an authenticator app (TOTP) because professor accounts require MFA.',
+        html: brandedEmail(
+          `<p>Your CQST Portal professor account is ready.</p>
+           <p><strong>Email:</strong> ${row.institute_email}</p>
+           <p><a href="${action}">Choose a password</a> with this single-use link.</p>
+           <p>The portal will ask you to enrol an authenticator app (TOTP) because professor accounts require MFA.</p>`,
+          { eyebrow: 'Faculty account approved', action: { label: 'Set your password', url: action } },
+        ),
+      }).catch(() => {})
+    }
+
+    await admin
+      .from('audit_log')
+      .insert({
+        actor_id: null,
+        actor_role: 'system',
+        action: 'onboarding.auto_approve_faculty',
+        entity_type: 'onboarding_application',
+        entity_id: row.id,
+        before: null,
+        after: { user_id: userId, email: row.institute_email, group_id: groupId },
+      })
+      .then(({ error }) => {
+        if (error) console.error('faculty auto-approval audit failed:', error.message)
+      })
+
+    return true
+  } catch (error) {
+    console.error('faculty auto-approval failed:', error instanceof Error ? error.message : error)
+    if (groupId) {
+      try {
+        await admin.from('prof_groups').delete().eq('id', groupId)
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+    await admin.auth.admin.deleteUser(userId).catch(() => {})
+    return false
+  }
+}

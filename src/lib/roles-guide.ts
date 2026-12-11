@@ -71,6 +71,7 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
       'Submit bills for their own expenses',
       'Call meetings and book the hall',
       'Publish announcements to their advisees',
+      'Sponsor and supervise group HPC accounts; review Pueue usage',
     ],
     cannot: [
       'Decide the chair stage of a leave request',

@@ -307,9 +307,10 @@ const profileSchema = z.object({
     .transform((value) => (value.length > 0 ? value : null))
     .optional(),
   phone: optionalPattern(
-    /^\+?[0-9][0-9\s-]{5,23}$/,
-    'Enter a phone number with digits, spaces, + or -.',
-    24,
+    /^[0-9]{10}$/,
+    'Enter the 10-digit mobile number, digits only.',
+    10,
+    (value) => value.replace(/[\s-]/g, ''),
   ),
   address: optionalText(400, 'Address'),
   emergencyContact: optionalText(200, 'Emergency contact'),

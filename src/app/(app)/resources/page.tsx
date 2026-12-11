@@ -17,7 +17,6 @@ export default async function ResourcesPage() {
   const supabase = await createClient()
 
   const isManager = hasAnyRole(session.roles, ['resources_manager', 'chair', 'super_admin'])
-  const isFacultyOrStaff = hasAnyRole(session.roles, ['prof', 'chair', 'super_admin', 'resources_manager'])
 
   const [{ data: resources }, { data: requests }] = await Promise.all([
     supabase
@@ -64,11 +63,18 @@ export default async function ResourcesPage() {
             <p className="mt-1"><strong>OS:</strong> Ubuntu 24.04.4 LTS · Fair-use cap: 75% CPU/RAM (`OMP_NUM_THREADS=16`), 1 GPU job at a time</p>
           </div>
           <div>
-            <p><strong>Student SSH:</strong> <code>ssh cqst_student@172.18.72.31</code> · Password: <code>CQST@Student</code></p>
-            {isFacultyOrStaff ? (
-              <p className="mt-1"><strong>Prof SSH Password:</strong> <code>CQST@Prof</code></p>
-            ) : null}
-            <p className="mt-1"><strong>RustDesk:</strong> ID/Relay <code>172.18.72.31</code> · Host ID <code>117448021</code> · Pass <code>CQST@server12345</code></p>
+            <p>
+              <strong>SSH:</strong> <code>ssh &lt;account&gt;@172.18.72.31</code> — the
+              role account and password are in the{' '}
+              <a href="/guide/server" className="underline underline-offset-4">
+                Server &amp; HPC guide
+              </a>
+              .
+            </p>
+            <p className="mt-1">
+              <strong>RustDesk:</strong> request the host ID and password privately from
+              the resources manager; it is never posted here.
+            </p>
           </div>
         </div>
       </section>

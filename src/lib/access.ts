@@ -83,6 +83,8 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
   { prefix: '/compute', roles: EVERYONE },
   { prefix: '/tasks', roles: EVERYONE },
   { prefix: '/chat', roles: EVERYONE },
+  { prefix: '/requests', roles: EVERYONE },
+  { prefix: '/bugs', roles: EVERYONE },
 
   // Administration console: office runs accounts (including the chair), and the
   // chair may inspect. Super admin controls everything.

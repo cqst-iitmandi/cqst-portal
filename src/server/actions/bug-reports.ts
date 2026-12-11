@@ -1,0 +1,420 @@
+'use server'
+
+import { revalidatePath } from 'next/cache'
+import { z } from 'zod'
+
+import {
+  BUG_CATEGORY_VALUES,
+  BUG_DECISION_VALUES,
+  BUG_SEVERITY_VALUES,
+  bugCategoryLabel,
+  bugSeverityLabel,
+  bugStatusLabel,
+} from '@/components/bugs/copy'
+import { escapeHtml, escapeHtmlMultiline } from '@/lib/escape-html'
+import { env } from '@/lib/env'
+import { hasAnyRole } from '@/lib/rbac'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { getSession } from '@/server/auth/session'
+import { brandedEmail } from '@/server/email/brand'
+import { queueAndSendEmail } from '@/server/email/queue'
+import type { EmailAddress } from '@/server/email/types'
+
+/**
+ * In-portal bug reports — the portal's own issue tracker.
+ *
+ * This is deliberately separate from `/tickets`: a ticket is a complaint about
+ * the centre (facilities, maintenance), a bug report is about the portal
+ * software itself. RLS in `0041_bug_reports.sql` lets any active member see
+ * only their own reports and staff see the queue; these actions mirror that so
+ * a bad request fails with a readable message instead of a silent no-row.
+ */
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const STAFF = ['office', 'chair', 'super_admin'] as const
+const RECIPIENT_CAP = 10
+
+export type CreateBugReportResult =
+  | { ok: true; id: string; ref: string | null }
+  | { ok: false; message: string }
+
+export type BugReportActionResult = { ok: true } | { ok: false; message: string }
+
+/** Trimmed optional text; an empty field is stored as NULL, not "". */
+const optionalText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max, `Keep this under ${max} characters.`)
+    .optional()
+    .transform((value) => (value && value.length > 0 ? value : null))
+
+const createBugReportSchema = z.object({
+  title: z
+    .string()
+    .trim()
+    .min(3, 'Give the report a title of at least three characters.')
+    .max(200, 'Titles stop at 200 characters.'),
+  description: z
+    .string()
+    .trim()
+    .min(10, 'Describe what happened in at least ten characters.')
+    .max(8000, 'The description is too long; summarise and add detail in a follow-up.'),
+  category: z.enum(BUG_CATEGORY_VALUES),
+  severity: z.enum(BUG_SEVERITY_VALUES),
+  pageUrl: optionalText(500),
+  browserInfo: optionalText(500),
+})
+
+const updateBugReportSchema = z.object({
+  reportId: z.string().regex(UUID),
+  status: z.enum(BUG_DECISION_VALUES),
+  assignedTo: z.string().regex(UUID).optional(),
+  note: z.string().trim().max(2000).optional(),
+})
+
+const reopenBugReportSchema = z.object({
+  reportId: z.string().regex(UUID),
+})
+
+function fieldMessage(error: z.ZodError): string {
+  return error.issues[0]?.message ?? 'Check the form and try again.'
+}
+
+/**
+ * Live office recipients, deduplicated by email and capped.
+ *
+ * `user_roles` is not readable by the office role itself, so this needs the
+ * service client; it only ever reads the ids of people who already hold the
+ * role and are active today.
+ */
+async function officeRecipients(): Promise<EmailAddress[]> {
+  const admin = createAdminClient()
+  const now = Date.now()
+
+  const { data: roleRows } = await admin
+    .from('user_roles')
+    .select('user_id, expires_at')
+    .eq('role_key', 'office')
+
+  const ids = [
+    ...new Set(
+      (roleRows ?? [])
+        .filter((row) => {
+          if (row.expires_at === null) return true
+          const expires = Date.parse(row.expires_at)
+          return Number.isFinite(expires) && expires > now
+        })
+        .map((row) => row.user_id),
+    ),
+  ]
+
+  if (ids.length === 0) return []
+
+  const { data: profiles } = await admin
+    .from('profiles')
+    .select('id, email, full_name')
+    .in('id', ids)
+    .eq('status', 'active')
+    .order('full_name')
+
+  const seen = new Set<string>()
+  const recipients: EmailAddress[] = []
+
+  for (const profile of profiles ?? []) {
+    const key = profile.email.trim().toLowerCase()
+    if (key.length === 0 || seen.has(key)) continue
+    seen.add(key)
+    recipients.push({ email: profile.email, name: profile.full_name })
+    if (recipients.length >= RECIPIENT_CAP) break
+  }
+
+  return recipients
+}
+
+/** Best-effort notification: the ledger row is what matters. */
+async function notify(args: {
+  to: EmailAddress[]
+  subject: string
+  text: string
+  html: string
+  reportId: string
+}): Promise<void> {
+  if (args.to.length === 0) return
+  try {
+    await queueAndSendEmail({
+      to: args.to,
+      subject: args.subject,
+      text: args.text,
+      html: args.html,
+      template: 'bug-report',
+      entityType: 'bug_report',
+      entityId: args.reportId,
+    })
+  } catch (error) {
+    console.error('bug report email failed:', error)
+  }
+}
+
+async function writeAudit(args: {
+  actorId: string
+  actorRole: string
+  reportId: string
+  before: Record<string, string | null>
+  after: Record<string, string | null>
+}): Promise<void> {
+  try {
+    const admin = createAdminClient()
+    const { error } = await admin.from('audit_log').insert({
+      actor_id: args.actorId,
+      actor_role: args.actorRole,
+      action: 'bug_report.update',
+      entity_type: 'bug_report',
+      entity_id: args.reportId,
+      before: args.before,
+      after: args.after,
+    })
+    if (error) console.error('bug_report.update audit write failed:', error.message)
+  } catch (error) {
+    console.error('bug_report.update audit write failed:', error)
+  }
+}
+
+// ── Create ─────────────────────────────────────────────────────────────────
+
+export async function createBugReportAction(input: unknown): Promise<CreateBugReportResult> {
+  const session = await getSession()
+  if (!session) return { ok: false, message: 'Sign in to report a bug.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only active members can report a bug.' }
+  }
+
+  const parsed = createBugReportSchema.safeParse(input)
+  if (!parsed.success) return { ok: false, message: fieldMessage(parsed.error) }
+
+  const data = parsed.data
+  const supabase = await createClient()
+
+  // `ref` is assigned by the `bug_reports_ref` trigger; status must be `open`
+  // for the insert policy, so neither is trusted from the request body.
+  const { data: created, error } = await supabase
+    .from('bug_reports')
+    .insert({
+      title: data.title,
+      description: data.description,
+      category: data.category,
+      severity: data.severity,
+      page_url: data.pageUrl,
+      browser_info: data.browserInfo,
+      status: 'open',
+      created_by: session.id,
+    })
+    .select('id, ref')
+    .single()
+
+  if (error || !created) {
+    return { ok: false, message: error?.message ?? 'Could not save the report.' }
+  }
+
+  const ref = created.ref ?? 'CQST/BUG'
+  const url = `${env.appUrl}/bugs/${created.id}`
+  const lines = [
+    `${session.fullName} <${session.email}> reported a portal problem.`,
+    '',
+    `Reference: ${ref}`,
+    `Category: ${bugCategoryLabel(data.category)}`,
+    `Severity: ${bugSeverityLabel(data.severity)}`,
+    `Page: ${data.pageUrl ?? 'not given'}`,
+    `Browser: ${data.browserInfo ?? 'not given'}`,
+    '',
+    data.title,
+    '',
+    data.description,
+    '',
+    `Open in the portal: ${url}`,
+  ]
+
+  const html = brandedEmail(
+    `<p style="margin:0 0 12px"><strong>${escapeHtml(session.fullName)}</strong> reported a portal problem.</p>
+<p style="margin:0 0 6px"><strong>${escapeHtml(data.title)}</strong></p>
+<p style="margin:0 0 12px">${escapeHtmlMultiline(data.description)}</p>
+<p style="margin:0 0 4px"><strong>Severity:</strong> ${escapeHtml(bugSeverityLabel(data.severity))}</p>
+<p style="margin:0 0 4px"><strong>Category:</strong> ${escapeHtml(bugCategoryLabel(data.category))}</p>
+<p style="margin:0 0 4px"><strong>Page:</strong> ${escapeHtml(data.pageUrl ?? 'not given')}</p>
+<p style="margin:0"><strong>Browser:</strong> ${escapeHtml(data.browserInfo ?? 'not given')}</p>`,
+    {
+      eyebrow: `New bug report · ${ref}`,
+      action: { label: 'Open in the portal', url },
+    },
+  )
+
+  try {
+    const recipients = await officeRecipients()
+    await notify({
+      to: recipients,
+      subject: `[${ref}] New ${data.severity} ${data.category} report: ${data.title}`,
+      text: lines.join('\n'),
+      html,
+      reportId: created.id,
+    })
+  } catch (error) {
+    // Notification is best effort: the report is saved either way.
+    console.error('bug report notification failed:', error)
+  }
+
+  revalidatePath('/bugs')
+  revalidatePath('/admin/bugs')
+  return { ok: true, id: created.id, ref: created.ref }
+}
+
+// ── Triage ─────────────────────────────────────────────────────────────────
+
+export async function updateBugReportAction(input: unknown): Promise<BugReportActionResult> {
+  const session = await getSession()
+  if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only active members can triage reports.' }
+  }
+  if (!hasAnyRole(session.roles, STAFF)) {
+    return { ok: false, message: 'Only the office, chair or super admin can triage reports.' }
+  }
+
+  const parsed = updateBugReportSchema.safeParse(input)
+  if (!parsed.success) return { ok: false, message: fieldMessage(parsed.error) }
+
+  const { reportId, status, assignedTo, note } = parsed.data
+  const supabase = await createClient()
+
+  const { data: existing } = await supabase
+    .from('bug_reports')
+    .select('id, ref, title, created_by, status')
+    .eq('id', reportId)
+    .maybeSingle()
+
+  if (!existing) return { ok: false, message: 'That bug report could not be found.' }
+
+  const resolvedAt =
+    status === 'resolved'
+      ? new Date().toISOString()
+      : status === 'closed'
+        ? undefined
+        : null
+
+  const { error } = await supabase
+    .from('bug_reports')
+    .update({
+      status,
+      ...(assignedTo ? { assigned_to: assignedTo } : {}),
+      ...(note ? { resolution_note: note } : {}),
+      ...(resolvedAt !== undefined ? { resolved_at: resolvedAt } : {}),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', reportId)
+
+  if (error) return { ok: false, message: error.message }
+
+  await writeAudit({
+    actorId: session.id,
+    actorRole: session.primaryRole,
+    reportId,
+    before: { status: existing.status },
+    after: {
+      status,
+      assigned_to: assignedTo ?? null,
+      resolution_note: note ?? null,
+    },
+  })
+
+  const ref = existing.ref ?? 'CQST/BUG'
+  const url = `${env.appUrl}/bugs/${reportId}`
+  const statusLabel = bugStatusLabel(status)
+  const noteLine = note ? `\n\nNote from the office: ${note}` : ''
+
+  try {
+    const admin = createAdminClient()
+    const { data: reporter } = await admin
+      .from('profiles')
+      .select('email, full_name, status')
+      .eq('id', existing.created_by)
+      .maybeSingle()
+
+    if (reporter?.status === 'active') {
+      const text = [
+        `Your bug report "${existing.title}" is now ${statusLabel}.`,
+        '',
+        `Reference: ${ref}`,
+        `Status: ${statusLabel}${noteLine}`,
+        '',
+        `Open in the portal: ${url}`,
+        '',
+        'If this does not look right, reopen the report from the portal.',
+      ].join('\n')
+
+      const html = brandedEmail(
+        `<p style="margin:0 0 12px">Your bug report <strong>${escapeHtml(existing.title)}</strong> is now <strong>${escapeHtml(statusLabel)}</strong>.</p>
+<p style="margin:0 0 4px"><strong>Reference:</strong> ${escapeHtml(ref)}</p>
+${note ? `<p style="margin:12px 0 0"><strong>Note from the office:</strong><br />${escapeHtmlMultiline(note)}</p>` : ''}
+<p style="margin:12px 0 0">If this does not look right, reopen the report from the portal.</p>`,
+        {
+          eyebrow: 'Bug report update',
+          action: { label: 'Open the report', url },
+        },
+      )
+
+      await notify({
+        to: [{ email: reporter.email, name: reporter.full_name }],
+        subject: `[${ref}] Bug report ${statusLabel.toLowerCase()}: ${existing.title}`,
+        text,
+        html,
+        reportId,
+      })
+    }
+  } catch (error) {
+    console.error('bug report status email failed:', error)
+  }
+
+  revalidatePath('/bugs')
+  revalidatePath(`/bugs/${reportId}`)
+  revalidatePath('/admin/bugs')
+  return { ok: true }
+}
+
+// ── Reopen ─────────────────────────────────────────────────────────────────
+
+/** The reporter may reopen a report the office has resolved or closed. */
+export async function reopenOwnBugAction(input: unknown): Promise<BugReportActionResult> {
+  const session = await getSession()
+  if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only active members can reopen a report.' }
+  }
+
+  const parsed = reopenBugReportSchema.safeParse(input)
+  if (!parsed.success) return { ok: false, message: fieldMessage(parsed.error) }
+
+  const supabase = await createClient()
+  const { data: existing } = await supabase
+    .from('bug_reports')
+    .select('id, status, created_by')
+    .eq('id', parsed.data.reportId)
+    .maybeSingle()
+
+  if (!existing || existing.created_by !== session.id) {
+    return { ok: false, message: 'That bug report could not be found.' }
+  }
+  if (existing.status !== 'resolved' && existing.status !== 'closed') {
+    return { ok: false, message: 'Only a resolved or closed report can be reopened.' }
+  }
+
+  const { error } = await supabase
+    .from('bug_reports')
+    .update({ status: 'open', resolved_at: null, updated_at: new Date().toISOString() })
+    .eq('id', existing.id)
+
+  if (error) return { ok: false, message: error.message }
+
+  revalidatePath('/bugs')
+  revalidatePath(`/bugs/${existing.id}`)
+  revalidatePath('/admin/bugs')
+  return { ok: true }
+}

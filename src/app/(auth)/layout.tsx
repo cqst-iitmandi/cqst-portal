@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import type { ReactNode } from 'react'
+import Link from 'next/link'
 import { BrandHeader } from '@/components/layout/brand-header'
 
 export const metadata: Metadata = {
@@ -45,6 +46,14 @@ export default function AuthLayout({ children }: { children: ReactNode }) {
         >
           cqstoffice@iitmandi.ac.in
         </a>
+        <p className="mt-3">
+          <Link
+            href="/install"
+            className="rounded-xs text-[11px] text-ink-400 underline-offset-4 transition-colors duration-150 hover:text-ink hover:underline"
+          >
+            Install the portal on your phone
+          </Link>
+        </p>
       </footer>
     </div>
   )

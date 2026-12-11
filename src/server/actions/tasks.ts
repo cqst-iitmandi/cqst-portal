@@ -3,12 +3,17 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 
-import { env } from '@/lib/env'
-import { escapeHtml } from '@/lib/escape-html'
 import { hasAnyRole } from '@/lib/rbac'
-import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { createClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
-import { queueAndSendEmail } from '@/server/email/queue'
+import {
+  groupMemberRecipients,
+  profileRecipient,
+  profileRecipients,
+  projectMemberRecipients,
+  sendPortalEmail,
+  type PortalRecipient,
+} from '@/server/email/notify'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -74,38 +79,46 @@ export async function createWorkspaceTaskAction(
     return { ok: false, message: error?.message ?? 'Could not create task.' }
   }
 
-  // Notify assignee or group
-  if (parsed.data.assignedTo || parsed.data.groupId) {
+  // Notify the assignee, the group, or the project team. A task assigned to
+  // yourself needs no mail.
+  if (parsed.data.assignedTo || parsed.data.groupId || parsed.data.projectId) {
     try {
-      const admin = createAdminClient()
-      const emails: Array<{ email: string; name: string }> = []
-      if (parsed.data.assignedTo) {
-        const { data: u } = await admin
-          .from('profiles')
-          .select('email, full_name')
-          .eq('id', parsed.data.assignedTo)
-          .maybeSingle()
-        if (u?.email) emails.push({ email: u.email, name: u.full_name })
-      }
-      if (parsed.data.groupId) {
-        const { data: members } = await admin
-          .from('profiles')
-          .select('email, full_name')
-          .eq('group_id', parsed.data.groupId)
-          .eq('status', 'active')
-        for (const m of members ?? []) emails.push({ email: m.email, name: m.full_name })
-      }
-      if (emails.length > 0) {
-        await queueAndSendEmail({
-          to: emails,
-          subject: `[CQST ${parsed.data.category.toUpperCase()}] ${parsed.data.title}`,
-          template: 'workspace-task',
-          entityType: 'workspace_task',
-          entityId: data.id,
-          text: `${session.fullName} posted a ${parsed.data.category}: ${parsed.data.title}\n\nOpen Tasks: ${env.appUrl}/tasks`,
-          html: `<p><strong>${escapeHtml(session.fullName)}</strong> posted a <strong>${escapeHtml(parsed.data.category)}</strong>: ${escapeHtml(parsed.data.title)}</p><p><a href="${env.appUrl}/tasks">Open Kanban &amp; Todo Board</a></p>`,
-        })
-      }
+      const [direct, group, project] = await Promise.all([
+        profileRecipients(
+          parsed.data.assignedTo ? [parsed.data.assignedTo] : [],
+        ),
+        parsed.data.groupId
+          ? groupMemberRecipients(parsed.data.groupId)
+          : Promise.resolve<PortalRecipient[]>([]),
+        parsed.data.projectId
+          ? projectMemberRecipients(parsed.data.projectId)
+          : Promise.resolve<PortalRecipient[]>([]),
+      ])
+
+      const recipients = [...direct, ...group, ...project].filter(
+        (recipient) => recipient.id !== session.id,
+      )
+
+      await sendPortalEmail({
+        to: recipients.map((recipient) => ({
+          email: recipient.email,
+          name: recipient.name,
+        })),
+        subject: `[CQST Task] ${parsed.data.title}`,
+        eyebrow: `New ${parsed.data.category}`,
+        paragraphs: [
+          `${session.fullName} posted a ${parsed.data.category}: "${parsed.data.title}".`,
+          `Priority: ${parsed.data.priority}.`,
+          ...(parsed.data.dueAt
+            ? [`Due: ${new Date(parsed.data.dueAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })} IST.`]
+            : []),
+          ...(parsed.data.description ? [`Details: ${parsed.data.description}`] : []),
+        ],
+        action: { label: 'Open task board', path: '/tasks' },
+        template: 'workspace-task',
+        entityType: 'workspace_task',
+        entityId: data.id,
+      })
     } catch {
       // Best-effort email.
     }
@@ -129,20 +142,56 @@ export async function updateWorkspaceTaskAction(
   }
 
   const supabase = await createClient()
+  const { data: task } = await supabase
+    .from('workspace_tasks')
+    .select('id, title, status, created_by, assigned_to')
+    .eq('id', parsed.data.taskId)
+    .maybeSingle()
+
+  if (!task) return { ok: false, message: 'That task could not be found.' }
+
+  const submitted =
+    Boolean(parsed.data.submissionNote) || Boolean(parsed.data.submissionUrl)
+
   const { error } = await supabase
     .from('workspace_tasks')
     .update({
       status: parsed.data.status ?? undefined,
       submission_note: parsed.data.submissionNote ?? undefined,
       submission_url: parsed.data.submissionUrl ?? undefined,
-      submitted_at: parsed.data.submissionNote || parsed.data.submissionUrl
-        ? new Date().toISOString()
-        : undefined,
+      submitted_at: submitted ? new Date().toISOString() : undefined,
       updated_at: new Date().toISOString(),
     })
     .eq('id', parsed.data.taskId)
 
   if (error) return { ok: false, message: error.message }
+
+  // The person who set the task hears a status change or a submission.
+  try {
+    const statusChanged = parsed.data.status !== undefined && parsed.data.status !== task.status
+    if ((statusChanged || submitted) && task.created_by !== session.id) {
+      const creator = await profileRecipient(task.created_by)
+      await sendPortalEmail({
+        to: creator ? [{ email: creator.email, name: creator.name }] : [],
+        subject: `[CQST Task] ${task.title}`,
+        eyebrow: submitted ? 'Task submission' : 'Task status',
+        paragraphs: [
+          submitted
+            ? `A submission was added to the task "${task.title}".`
+            : `The task "${task.title}" moved to ${parsed.data.status?.replace('_', ' ') ?? task.status}.`,
+          ...(statusChanged && submitted
+            ? [`New status: ${parsed.data.status?.replace('_', ' ') ?? task.status}.`]
+            : []),
+        ],
+        action: { label: 'Open task board', path: '/tasks' },
+        template: 'workspace-task-update',
+        entityType: 'workspace_task',
+        entityId: task.id,
+      })
+    }
+  } catch {
+    // Notifications are best-effort.
+  }
 
   revalidatePath('/tasks')
   return { ok: true }

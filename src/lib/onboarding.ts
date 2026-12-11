@@ -60,6 +60,21 @@ export function requiresGuide(role: string): boolean {
   return isOnboardingRole(role) && !isFacultyRole(role)
 }
 
+/**
+ * Roles whose record carries an ORCID iD and a Google Scholar profile: faculty
+ * and the two research-staff roles. Students are identified by their roll
+ * number instead.
+ */
+export const RESEARCHER_ROLE_VALUES: readonly OnboardingRoleKey[] = [
+  'prof',
+  'postdoc',
+  'project_staff',
+]
+
+export function hasResearcherProfile(role: string): boolean {
+  return (RESEARCHER_ROLE_VALUES as readonly string[]).includes(role)
+}
+
 export function roleLabel(role: string): string {
   return (
     ONBOARDING_ROLE_OPTIONS.find((option) => option.roleKey === role)?.label ??
@@ -156,6 +171,28 @@ export const BLOOD_GROUPS = [
 
 export type BloodGroup = (typeof BLOOD_GROUPS)[number]['value']
 
+// ── Academic record ────────────────────────────────────────────────────────
+
+/**
+ * Highest completed degree. Stored as the label itself: the column is free
+ * text, and the office reads it back verbatim on every screen.
+ */
+export const HIGHEST_DEGREES = [
+  'B.Tech / B.E.',
+  'B.Sc.',
+  'M.Sc.',
+  'M.Tech',
+  'Integrated M.Sc.-PhD',
+  'PhD',
+  'Postdoctoral',
+  'Other',
+] as const
+
+export type HighestDegree = (typeof HIGHEST_DEGREES)[number]
+
+/** 0000-0000-0000-0000 — four groups of four, the last character may be X. */
+export const ORCID_PATTERN = /^[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$/
+
 // ── Server / compute access ────────────────────────────────────────────────
 
 export const COMPUTE_TIER_VALUES = ['cpu', 'gpu', 'high_memory'] as const
@@ -193,12 +230,21 @@ export const TOOLS = [
 
 export type OnboardingTool = (typeof TOOLS)[number]['value']
 
+/**
+ * The stored vocabulary. Only `portal` is offered by the public form now; the
+ * other three remain valid values because older applications and provisioning
+ * records still hold them.
+ */
 export const REQUESTED_RESOURCE_VALUES = ['portal', 'compute', 'lab', 'nas'] as const
 
 export type RequestedResource = (typeof REQUESTED_RESOURCE_VALUES)[number]
 
 export const REQUESTED_RESOURCES = [
-  { value: 'portal', label: 'Portal account (leave, bookings, directory)' },
+  { value: 'portal', label: 'CQST Internal Web Portal' },
+] as const satisfies readonly OnboardingOption<RequestedResource>[]
+
+/** Labels for access the form no longer asks for, so older rows still read well. */
+export const LEGACY_REQUESTED_RESOURCES = [
   { value: 'compute', label: 'Computing cluster account' },
   { value: 'lab', label: 'Laboratory access and desk' },
   { value: 'nas', label: 'Shared NAS storage' },

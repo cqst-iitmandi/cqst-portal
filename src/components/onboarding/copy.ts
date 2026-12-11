@@ -16,7 +16,7 @@ export const JOIN_COPY = {
       number: '01',
       title: 'Identity',
       description:
-        'Use your IIT Mandi institute address — the verification code is sent there and nowhere else.',
+        'Use your IIT Mandi institute address — @iitmandi.ac.in or @students.iitmandi.ac.in. The verification code is sent there and nowhere else.',
     },
     role: {
       number: '02',
@@ -44,9 +44,9 @@ export const JOIN_COPY = {
     },
     access: {
       number: '05',
-      title: 'Server and portal access',
+      title: 'Portal access and software',
       description:
-        'Ask only for what the work needs. A Linux account is created only for compute or NAS access.',
+        'A CQST Internal Web Portal account is requested with this application. Tell us which software you use on the server so the right modules are available.',
     },
     files: {
       number: '06',
@@ -92,6 +92,8 @@ export const VERIFY_COPY = {
     'Your email is verified. Your guide has been asked to approve the application; you will hear from the office after that.',
   verifiedOffice:
     'Your email is verified. The CQST office will review the application next.',
+  verifiedFaculty:
+    'Your email is verified and your professor account has been created. Check your institute email for the single-use link to set your password.',
 } as const
 
 export const GUIDE_COPY = {

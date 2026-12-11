@@ -8,6 +8,7 @@ import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { isPrivileged, isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
 import { canCreateRole } from '@/components/admin/permissions'
 import { getEmailProvider } from '@/server/email'
+import { normalizeActionLink } from '@/server/email/action-link'
 import { portalAccessHtml, portalAccessText, PORTAL_URL } from '@/server/email/access-hint'
 import { requirePageAccess } from '@/server/auth/guard'
 import type { SessionUser } from '@/server/auth/session'
@@ -432,6 +433,8 @@ async function sendRecoveryEmail(
   })
 
   const link = data?.properties?.action_link
+    ? normalizeActionLink(data.properties.action_link)
+    : null
 
   if (error || !link) {
     return { ok: false, message: error?.message ?? 'Could not create a recovery link.' }

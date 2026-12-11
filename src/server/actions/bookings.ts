@@ -13,6 +13,12 @@ import { createClient } from '@/lib/supabase/server'
 import { hasAnyRole, type RoleKey } from '@/lib/rbac'
 import { getSession } from '@/server/auth/session'
 import {
+  bookingApproverRecipients,
+  officeRecipients,
+  profileRecipient,
+  sendPortalEmail,
+} from '@/server/email/notify'
+import {
   checkBooking,
   type BookingWindow,
 } from '@/server/services/booking-policy'
@@ -264,6 +270,7 @@ export async function createBooking(formData: FormData): Promise<CreateBookingRe
   }
 
   const autoConfirmed = hasAnyRole(session.roles, AUTO_CONFIRM)
+  let confirmed = autoConfirmed
   const decidedAt = new Date().toISOString()
   // Generated here so the parent id is known before the single multi-row insert
   // that writes the series.
@@ -303,6 +310,7 @@ export async function createBooking(formData: FormData): Promise<CreateBookingRe
     const retry = await insertSeries('requested')
     inserted = retry.data
     error = retry.error
+    confirmed = false
   }
 
   if (error) {
@@ -327,6 +335,63 @@ export async function createBooking(formData: FormData): Promise<CreateBookingRe
 
   revalidatePath('/bookings')
   revalidatePath('/calendar')
+
+  // A staff booking is already authorised; a member's request needs an approver.
+  try {
+    const requester = await profileRecipient(session.id)
+    const refLabel = parent?.ref ?? null
+    const first = occurrences[0]
+    const last = occurrences[occurrences.length - 1]
+    const when = first
+      ? `${bookingDay(first.startsAt)} · ${bookingTimeRange(first.startsAt, first.endsAt)} IST`
+      : 'the selected window'
+    const seriesNote =
+      occurrences.length > 1 && first && last
+        ? ` The series has ${occurrences.length} occurrences, from ${bookingDay(first.startsAt)} to ${bookingDay(last.startsAt)}.`
+        : ''
+
+    if (confirmed) {
+      await sendPortalEmail({
+        to: requester ? [{ email: requester.email, name: requester.name }] : [],
+        subject: refLabel
+          ? `[CQST/${refLabel}] Hall booking confirmed`
+          : '[CQST] Hall booking confirmed',
+        eyebrow: 'Hall booking',
+        reference: refLabel,
+        paragraphs: [
+          `"${parsed.data.title}" in ${room.name} is confirmed for ${when}.${seriesNote}`,
+        ],
+        action: { label: 'View booking', path: '/bookings' },
+        template: 'booking-confirmed',
+        entityType: 'hall_booking',
+        entityId: parent?.id ?? parentId,
+      })
+    } else {
+      const approvers = await bookingApproverRecipients(session.id)
+      await sendPortalEmail({
+        to: approvers.map((recipient) => ({
+          email: recipient.email,
+          name: recipient.name,
+        })),
+        subject: refLabel
+          ? `[CQST/${refLabel}] Hall booking awaiting a decision`
+          : '[CQST] Hall booking awaiting a decision',
+        eyebrow: 'Hall booking',
+        reference: refLabel,
+        paragraphs: [
+          `${requester?.name ?? 'A CQST member'} requested "${parsed.data.title}" in ${room.name} for ${when}.${seriesNote}`,
+          'It is waiting for a decision in the bookings queue.',
+        ],
+        action: { label: 'Open bookings', path: '/bookings' },
+        template: 'booking-requested',
+        entityType: 'hall_booking',
+        entityId: parent?.id ?? parentId,
+      })
+    }
+  } catch {
+    // Notifications are best-effort.
+  }
+
   return { ok: true, id: parent?.id ?? parentId, ref: parent?.ref ?? null }
 }
 
@@ -367,7 +432,7 @@ export async function decideBooking(
 
   const { data: booking } = await supabase
     .from('hall_bookings')
-    .select('id, requested_by, status, parent_booking_id')
+    .select('id, ref, title, starts_at, ends_at, requested_by, status, parent_booking_id')
     .eq('id', id)
     .maybeSingle()
 
@@ -445,6 +510,32 @@ export async function decideBooking(
   revalidatePath(`/bookings/${id}`)
   revalidatePath(`/bookings/${seriesId}`)
   revalidatePath('/calendar')
+
+  try {
+    const requester = await profileRecipient(booking.requested_by)
+    const refLabel = booking.ref
+    const when = `${bookingDay(booking.starts_at)} · ${bookingTimeRange(booking.starts_at, booking.ends_at)} IST`
+
+    await sendPortalEmail({
+      to: requester ? [{ email: requester.email, name: requester.name }] : [],
+      subject: refLabel
+        ? `[CQST/${refLabel}] Hall booking ${decision}`
+        : `[CQST] Hall booking ${decision}`,
+      eyebrow: 'Hall booking',
+      reference: refLabel,
+      paragraphs: [
+        `"${booking.title}" for ${when} was ${decision}.`,
+        ...(trimmed ? [`Decision note: ${trimmed}`] : []),
+      ],
+      action: { label: 'View booking', path: `/bookings/${seriesId}` },
+      template: 'booking-decision',
+      entityType: 'hall_booking',
+      entityId: booking.id,
+    })
+  } catch {
+    // Notifications are best-effort.
+  }
+
   return { ok: true }
 }
 
@@ -467,7 +558,7 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
 
   const { data: booking } = await supabase
     .from('hall_bookings')
-    .select('id, requested_by, status, parent_booking_id')
+    .select('id, ref, title, starts_at, ends_at, requested_by, status, parent_booking_id')
     .eq('id', id)
     .maybeSingle()
 
@@ -516,6 +607,50 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
   revalidatePath('/bookings')
   revalidatePath(`/bookings/${id}`)
   revalidatePath(`/bookings/${seriesId}`)
+
+  try {
+    const refLabel = booking.ref
+    const when = `${bookingDay(booking.starts_at)} · ${bookingTimeRange(booking.starts_at, booking.ends_at)} IST`
+
+    if (booking.requested_by === session.id) {
+      // The requester withdrew it; the office should release the slot.
+      const office = await officeRecipients()
+      await sendPortalEmail({
+        to: office.map((recipient) => ({
+          email: recipient.email,
+          name: recipient.name,
+        })),
+        subject: refLabel
+          ? `[CQST/${refLabel}] Hall booking withdrawn`
+          : '[CQST] Hall booking withdrawn',
+        eyebrow: 'Hall booking',
+        reference: refLabel,
+        paragraphs: [`"${booking.title}" for ${when} was withdrawn by the requester.`],
+        action: { label: 'Open bookings', path: '/bookings' },
+        template: 'booking-withdrawn',
+        entityType: 'hall_booking',
+        entityId: booking.id,
+      })
+    } else {
+      const requester = await profileRecipient(booking.requested_by)
+      await sendPortalEmail({
+        to: requester ? [{ email: requester.email, name: requester.name }] : [],
+        subject: refLabel
+          ? `[CQST/${refLabel}] Hall booking cancelled`
+          : '[CQST] Hall booking cancelled',
+        eyebrow: 'Hall booking',
+        reference: refLabel,
+        paragraphs: [`"${booking.title}" for ${when} was cancelled by the office.`],
+        action: { label: 'Open bookings', path: '/bookings' },
+        template: 'booking-cancelled',
+        entityType: 'hall_booking',
+        entityId: booking.id,
+      })
+    }
+  } catch {
+    // Notifications are best-effort.
+  }
+
   return { ok: true }
 }
 
@@ -550,7 +685,7 @@ export async function inviteOutsiderToBookingAction(
   const supabase = await createClient()
   const { data: booking } = await supabase
     .from('hall_bookings')
-    .select('id, title, starts_at, ends_at, requested_by, status')
+    .select('id, ref, title, starts_at, ends_at, requested_by, status')
     .eq('id', parsed.data.bookingId)
     .maybeSingle()
 
@@ -645,12 +780,14 @@ export async function inviteOutsiderToBookingAction(
 
     await queueAndSendEmail({
       to: [{ email: parsed.data.guestEmail, name: parsed.data.guestName }],
-      subject: `[CQST Booking Invite] ${singleLine(booking.title)}`,
+      subject: booking.ref
+        ? `[CQST/${booking.ref} Booking Invite] ${singleLine(booking.title)}`
+        : `[CQST Booking Invite] ${singleLine(booking.title)}`,
       template: 'booking-invite',
       entityType: 'hall_booking',
       entityId: booking.id,
-      text: `Hello ${parsed.data.guestName},\n\nYou are invited to ${booking.title}.\nWhen: ${bookingDay(booking.starts_at)} · ${bookingTimeRange(booking.starts_at, booking.ends_at)} IST\nGoogle Calendar: ${gcal}${checkinUrl ? `\nCheck-in ticket: ${checkinUrl}` : ''}`,
-      html: `<p>Hello ${guestName},</p><p>You are invited to <strong>${title}</strong>.</p><p>${when}</p><p><a href="${gcalHref}">Block on Google Calendar</a></p>${checkinHref ? `<p><a href="${checkinHref}">Open your QR ticket</a></p>` : ''}${qrDataUrl ? `<p><img src="${qrDataUrl}" alt="QR Ticket" width="180" height="180" /></p>` : ''}`,
+      text: `Hello ${parsed.data.guestName},\n\nYou are invited to ${booking.title}.\nWhen: ${bookingDay(booking.starts_at)} · ${bookingTimeRange(booking.starts_at, booking.ends_at)} IST\n${booking.ref ? `Reference: ${booking.ref}\n` : ''}Google Calendar: ${gcal}${checkinUrl ? `\nCheck-in ticket: ${checkinUrl}` : ''}\n\nOpen the CQST Portal: ${env.appUrl}/bookings/${booking.id}`,
+      html: `<p>Hello ${guestName},</p><p>You are invited to <strong>${title}</strong>.</p><p>${when}</p>${booking.ref ? `<p>Reference: ${escapeHtml(booking.ref)}</p>` : ''}<p><a href="${gcalHref}">Block on Google Calendar</a></p>${checkinHref ? `<p><a href="${checkinHref}">Open your QR ticket</a></p>` : ''}${qrDataUrl ? `<p><img src="${qrDataUrl}" alt="QR Ticket" width="180" height="180" /></p>` : ''}<p><a href="${escapeHtml(`${env.appUrl}/bookings/${booking.id}`)}">Open in CQST Portal</a></p>`,
     })
   } catch {
     // Email is best-effort; the invite row and token already exist.

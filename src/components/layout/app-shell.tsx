@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import Link from 'next/link'
 import { ProfileCard } from '@/components/profile/profile-card'
 import { BrandHeader } from './brand-header'
 import { Sidebar } from './sidebar'
@@ -65,6 +66,12 @@ export function AppShell({ user, children }: AppShellProps) {
             <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-gold" />
             <span className="truncate">{academicYear}</span>
           </p>
+          <Link
+            href="/install"
+            className="mt-1 block rounded-xs px-2 text-[10px] text-ink-400 transition-colors hover:text-ink"
+          >
+            Install the app
+          </Link>
         </div>
       </aside>
 

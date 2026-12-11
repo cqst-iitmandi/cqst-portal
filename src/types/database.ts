@@ -102,6 +102,11 @@ export type ProfileRow = {
   compute_tier: string | null
   tools: string[]
   lab_desk: string | null
+  prior_institution: string | null
+  highest_degree: string | null
+  orcid: string | null
+  google_scholar: string | null
+  software_other: string | null
   photo_path: string | null
   id_card_path: string | null
   tenure_end: string | null
@@ -1131,6 +1136,11 @@ export type OnboardingApplicationRow = {
   compute_tier: 'cpu' | 'gpu' | 'high_memory' | null
   tools: string[]
   lab_desk: string | null
+  prior_institution: string | null
+  highest_degree: string | null
+  orcid: string | null
+  google_scholar: string | null
+  software_other: string | null
   photo_path: string | null
   id_card_path: string | null
   safety_accepted: boolean
@@ -1219,6 +1229,51 @@ export type ServerProvisioningRow = {
   applied_by: string | null
   applied_at: string | null
   notes: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type OfficeRequestRow = {
+  id: string
+  ref: string | null
+  title: string
+  description: string
+  category: 'arrangement' | 'procurement' | 'maintenance' | 'it' | 'other'
+  requested_by: string
+  needed_by: string | null
+  estimated_cost: number | null
+  currency: string
+  justification: string | null
+  status: 'open' | 'under_review' | 'approved' | 'rejected' | 'fulfilled' | 'cancelled'
+  office_note: string | null
+  decided_by: string | null
+  decided_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type OfficeRequestSupporterRow = {
+  id: string
+  request_id: string
+  user_id: string
+  comment: string | null
+  created_at: string
+}
+
+export type BugReportRow = {
+  id: string
+  ref: string | null
+  title: string
+  description: string
+  category: 'bug' | 'feature' | 'performance' | 'access' | 'other'
+  severity: 'low' | 'normal' | 'high' | 'critical'
+  page_url: string | null
+  browser_info: string | null
+  status: 'open' | 'triaged' | 'in_progress' | 'resolved' | 'closed'
+  created_by: string
+  assigned_to: string | null
+  resolution_note: string | null
+  resolved_at: string | null
   created_at: string
   updated_at: string
 }
@@ -1764,6 +1819,24 @@ export type Database = {
         Row: ServerProvisioningRow
         Insert: InsertShape<ServerProvisioningRow, 'user_id' | 'linux_username'>
         Update: Partial<ServerProvisioningRow>
+        Relationships: []
+      }
+      office_requests: {
+        Row: OfficeRequestRow
+        Insert: InsertShape<OfficeRequestRow, 'title' | 'description' | 'requested_by'>
+        Update: Partial<OfficeRequestRow>
+        Relationships: []
+      }
+      office_request_supporters: {
+        Row: OfficeRequestSupporterRow
+        Insert: InsertShape<OfficeRequestSupporterRow, 'request_id' | 'user_id'>
+        Update: Partial<OfficeRequestSupporterRow>
+        Relationships: []
+      }
+      bug_reports: {
+        Row: BugReportRow
+        Insert: InsertShape<BugReportRow, 'title' | 'description' | 'created_by'>
+        Update: Partial<BugReportRow>
         Relationships: []
       }
     }

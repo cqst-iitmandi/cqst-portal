@@ -1,8 +1,10 @@
 import {
   BookOpen,
+  Bug,
   Building2,
   CalendarDays,
   ClipboardCheck,
+  ClipboardList,
   Cpu,
   DoorOpen,
   FileText,
@@ -14,6 +16,7 @@ import {
   MessageSquare,
   Package,
   ReceiptIndianRupee,
+  Server,
   ShieldCheck,
   Ticket,
   UserPlus,
@@ -89,6 +92,8 @@ export const NAV_SECTIONS: readonly NavSection[] = [
       { href: '/bookings', label: 'Hall booking', icon: DoorOpen, roles: EVERYONE },
       { href: '/meetings', label: 'Meetings', icon: Users, roles: EVERYONE },
       { href: '/tasks', label: 'Tasks & Kanban', icon: KanbanSquare, roles: EVERYONE },
+      { href: '/requests', label: 'Office requests', icon: ClipboardList, roles: EVERYONE },
+      { href: '/bugs', label: 'Report a bug', icon: Bug, roles: EVERYONE },
       { href: '/progress', label: 'Progress reports', icon: FileText, roles: EVERYONE },
       { href: '/chat', label: 'Chat', icon: MessageSquare, roles: EVERYONE },
       { href: '/resources', label: 'Resources', icon: Package, roles: EVERYONE },
@@ -113,6 +118,8 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     label: 'Accounts',
     items: [
       { href: '/admin/users', label: 'Accounts', icon: Users, roles: STAFF },
+      { href: '/admin/requests', label: 'Office requests', icon: ClipboardList, roles: STAFF },
+      { href: '/admin/bugs', label: 'Bug reports', icon: Bug, roles: STAFF },
       { href: '/admin/onboarding', label: 'Onboarding', icon: UserPlus, roles: STAFF },
       { href: '/admin/users/new', label: 'New account', icon: UserPlus, roles: STAFF },
     ],
@@ -125,7 +132,10 @@ export const NAV_SECTIONS: readonly NavSection[] = [
   {
     id: 'reference',
     label: 'Reference',
-    items: [{ href: '/guide', label: 'Roles & guide', icon: BookOpen, roles: EVERYONE }],
+    items: [
+      { href: '/guide', label: 'Roles & guide', icon: BookOpen, roles: EVERYONE },
+      { href: '/guide/server', label: 'Server & HPC', icon: Server, roles: EVERYONE },
+    ],
   },
 ]
 

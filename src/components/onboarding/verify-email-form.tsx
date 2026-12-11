@@ -24,7 +24,10 @@ export function VerifyEmailForm({ applicationRef }: VerifyEmailFormProps) {
   const [resending, setResending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [verified, setVerified] = useState<{ needsGuide: boolean } | null>(null)
+  const [verified, setVerified] = useState<{
+    needsGuide: boolean
+    autoApproved?: boolean
+  } | null>(null)
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -37,7 +40,7 @@ export function VerifyEmailForm({ applicationRef }: VerifyEmailFormProps) {
         setError(result.message)
         return
       }
-      setVerified({ needsGuide: result.needsGuide })
+      setVerified({ needsGuide: result.needsGuide, autoApproved: result.autoApproved })
     } catch {
       setError('The code could not be checked. Check your connection and try again.')
     } finally {
@@ -74,7 +77,11 @@ export function VerifyEmailForm({ applicationRef }: VerifyEmailFormProps) {
           Email verified
         </h2>
         <p className="mt-2 text-[13px] leading-relaxed text-ink-600">
-          {verified.needsGuide ? VERIFY_COPY.verifiedGuide : VERIFY_COPY.verifiedOffice}
+          {verified.autoApproved
+            ? VERIFY_COPY.verifiedFaculty
+            : verified.needsGuide
+              ? VERIFY_COPY.verifiedGuide
+              : VERIFY_COPY.verifiedOffice}
         </p>
         <p className="mt-3 font-mono text-[12px] text-ink-400">{applicationRef}</p>
       </div>

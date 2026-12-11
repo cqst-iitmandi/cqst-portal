@@ -5,6 +5,7 @@ import { z } from 'zod'
 
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
+import { notifyUsersPush } from '@/server/push/send'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -167,6 +168,38 @@ export async function sendChatMessageAction(
   })
 
   if (error) return { ok: false, message: error.message }
+
+  // Chat is deliberately email-free: members get a push (and the in-app
+  // channel), never a mail per message.
+  try {
+    const admin = createAdminClient()
+    const [{ data: members }, { data: channel }] = await Promise.all([
+      admin
+        .from('chat_channel_members')
+        .select('user_id')
+        .eq('channel_id', parsed.data.channelId),
+      supabase
+        .from('chat_channels')
+        .select('name')
+        .eq('id', parsed.data.channelId)
+        .maybeSingle(),
+    ])
+
+    const recipients = (members ?? [])
+      .map((member) => member.user_id)
+      .filter((userId) => userId !== session.id)
+
+    if (recipients.length > 0) {
+      await notifyUsersPush(recipients, {
+        title: channel?.name ?? 'New chat message',
+        body: `${session.fullName}: ${parsed.data.body.slice(0, 120)}`,
+        url: '/chat',
+        tag: `chat-${parsed.data.channelId}`,
+      })
+    }
+  } catch {
+    // Push is best-effort; the message is already stored.
+  }
 
   revalidatePath('/chat')
   return { ok: true }

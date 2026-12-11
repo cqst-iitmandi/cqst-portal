@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { hasAnyRole } from '@/lib/rbac'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
+import { profileRecipient, sendPortalEmail } from '@/server/email/notify'
 import { queueAndSendEmail } from '@/server/email/queue'
 import { notifyUsersPush } from '@/server/push/send'
 import { env } from '@/lib/env'
@@ -109,6 +110,22 @@ export async function createTicketAction(input: unknown): Promise<TicketActionRe
         url: `/tickets/${ticket.id}`,
       })
     }
+
+    const requester = await profileRecipient(session.id)
+    await sendPortalEmail({
+      to: requester ? [{ email: requester.email, name: requester.name }] : [],
+      subject: `[CQST/${ticket.ref ?? ref}] Ticket received`,
+      eyebrow: 'Ticket received',
+      reference: ticket.ref ?? ref,
+      paragraphs: [
+        `Your ${parsed.data.category} ticket "${parsed.data.subject}" was received by the CQST office.`,
+        'You will be notified when its status changes or someone replies.',
+      ],
+      action: { label: 'View ticket', path: `/tickets/${ticket.id}` },
+      template: 'ticket-created',
+      entityType: 'ticket',
+      entityId: ticket.id,
+    })
   } catch {
     // Best-effort notification.
   }
@@ -136,6 +153,14 @@ export async function updateTicketStatusAction(
   }
 
   const supabase = await createClient()
+  const { data: ticket } = await supabase
+    .from('tickets')
+    .select('id, ref, subject, created_by, assigned_to, status')
+    .eq('id', parsed.data.ticketId)
+    .maybeSingle()
+
+  if (!ticket) return { ok: false, message: 'That ticket could not be found.' }
+
   const { error } = await supabase
     .from('tickets')
     .update({
@@ -151,6 +176,59 @@ export async function updateTicketStatusAction(
     .eq('id', parsed.data.ticketId)
 
   if (error) return { ok: false, message: error.message }
+
+  // The creator hears every progress change; a new assignee hears it is theirs.
+  try {
+    const refLabel = ticket.ref ?? ticket.id
+    const statusNote = parsed.data.resolutionNote
+      ? [`Note: ${parsed.data.resolutionNote}`]
+      : []
+    const statusChanged = ticket.status !== parsed.data.status
+    const newlyAssigned =
+      parsed.data.assignedTo !== undefined &&
+      parsed.data.assignedTo !== ticket.assigned_to
+
+    if (statusChanged && ticket.created_by !== session.id) {
+      const creator = await profileRecipient(ticket.created_by)
+      await sendPortalEmail({
+        to: creator ? [{ email: creator.email, name: creator.name }] : [],
+        subject: `[CQST/${refLabel}] Ticket ${parsed.data.status.replace('_', ' ')}`,
+        eyebrow: 'Ticket update',
+        reference: refLabel,
+        paragraphs: [
+          `Your ticket "${ticket.subject}" is now ${parsed.data.status.replace('_', ' ')}.`,
+          ...statusNote,
+        ],
+        action: { label: 'View ticket', path: `/tickets/${ticket.id}` },
+        template: 'ticket-status',
+        entityType: 'ticket',
+        entityId: ticket.id,
+      })
+    }
+
+    if (newlyAssigned && parsed.data.assignedTo) {
+      const assignee = await profileRecipient(parsed.data.assignedTo)
+      if (assignee && assignee.id !== session.id && assignee.id !== ticket.created_by) {
+        await sendPortalEmail({
+          to: [{ email: assignee.email, name: assignee.name }],
+          subject: `[CQST/${refLabel}] Ticket assigned to you`,
+          eyebrow: 'Ticket assignment',
+          reference: refLabel,
+          paragraphs: [
+            `You were assigned the ticket "${ticket.subject}".`,
+            `Current status: ${parsed.data.status.replace('_', ' ')}.`,
+            ...statusNote,
+          ],
+          action: { label: 'View ticket', path: `/tickets/${ticket.id}` },
+          template: 'ticket-assigned',
+          entityType: 'ticket',
+          entityId: ticket.id,
+        })
+      }
+    }
+  } catch {
+    // Notifications are best-effort.
+  }
 
   revalidatePath('/tickets')
   revalidatePath(`/tickets/${parsed.data.ticketId}`)
@@ -173,6 +251,14 @@ export async function addTicketCommentAction(
   const isManager = hasAnyRole(session.roles, MANAGERS)
   const supabase = await createClient()
 
+  const { data: ticket } = await supabase
+    .from('tickets')
+    .select('id, ref, subject, created_by, assigned_to')
+    .eq('id', parsed.data.ticketId)
+    .maybeSingle()
+
+  if (!ticket) return { ok: false, message: 'That ticket could not be found.' }
+
   const { error } = await supabase.from('ticket_comments').insert({
     ticket_id: parsed.data.ticketId,
     author_id: session.id,
@@ -182,6 +268,57 @@ export async function addTicketCommentAction(
 
   if (error) return { ok: false, message: error.message }
 
+  // The creator hears staff replies; staff hear the creator's replies. An
+  // internal note never leaves the staff side.
+  try {
+    const refLabel = ticket.ref ?? ticket.id
+
+    if (ticket.created_by === session.id) {
+      const assignee = await profileRecipient(ticket.assigned_to)
+      await sendPortalEmail({
+        to:
+          assignee && assignee.id !== session.id
+            ? [{ email: assignee.email, name: assignee.name }]
+            : [],
+        subject: `[CQST/${refLabel}] New comment on ticket: ${ticket.subject}`,
+        eyebrow: 'Ticket comment',
+        reference: refLabel,
+        paragraphs: [
+          'The requester added a comment to their ticket.',
+          `Comment: ${excerpt(parsed.data.body)}`,
+        ],
+        action: { label: 'View ticket', path: `/tickets/${ticket.id}` },
+        template: 'ticket-comment',
+        entityType: 'ticket',
+        entityId: ticket.id,
+      })
+    } else if (!parsed.data.isInternal) {
+      const creator = await profileRecipient(ticket.created_by)
+      await sendPortalEmail({
+        to: creator ? [{ email: creator.email, name: creator.name }] : [],
+        subject: `[CQST/${refLabel}] New comment on your ticket: ${ticket.subject}`,
+        eyebrow: 'Ticket comment',
+        reference: refLabel,
+        paragraphs: [
+          'The CQST office added a comment to your ticket.',
+          `Comment: ${excerpt(parsed.data.body)}`,
+        ],
+        action: { label: 'View ticket', path: `/tickets/${ticket.id}` },
+        template: 'ticket-comment',
+        entityType: 'ticket',
+        entityId: ticket.id,
+      })
+    }
+  } catch {
+    // Notifications are best-effort.
+  }
+
   revalidatePath(`/tickets/${parsed.data.ticketId}`)
   return { ok: true }
+}
+
+/** A comment is quoted, not republished: keep the mail body short. */
+function excerpt(value: string): string {
+  const trimmed = value.trim()
+  return trimmed.length > 400 ? `${trimmed.slice(0, 400)}…` : trimmed
 }

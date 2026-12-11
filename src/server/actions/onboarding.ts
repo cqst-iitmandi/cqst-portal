@@ -9,23 +9,22 @@ import { escapeHtml } from '@/lib/escape-html'
 import {
   AFFILIATION_VALUES,
   BLOOD_GROUPS,
-  COMPUTE_TIER_VALUES,
   FUNDING_SOURCES,
   GENDER_VALUES,
-  LINUX_USERNAME_PATTERN,
+  HIGHEST_DEGREES,
+  ORCID_PATTERN,
   REQUESTED_RESOURCE_VALUES,
   RESEARCH_DOMAINS,
-  SSH_PUBLIC_KEY_PATTERN,
   TOOLS,
   affiliationLabel,
   isFacultyRole,
   isOnboardingRole,
-  needsLinuxAccount,
   roleLabel,
 } from '@/lib/onboarding'
 import { createAdminClient } from '@/lib/supabase/server'
 import { brandedEmail } from '@/server/email/brand'
 import { queueAndSendEmail } from '@/server/email/queue'
+import { autoApproveFacultyApplication } from '@/server/services/onboarding-faculty'
 import type { Json, TablesInsert } from '@/types/database'
 
 /**
@@ -42,7 +41,10 @@ import type { Json, TablesInsert } from '@/types/database'
  *   - no error message reveals another applicant's data.
  */
 
-const INSTITUTE_EMAIL = /^[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)*iitmandi\.ac\.in$/
+/** Exactly the two IIT Mandi domains the centre issues addresses on. */
+const INSTITUTE_EMAIL =
+  /^[A-Za-z0-9._%+-]+@(?:iitmandi\.ac\.in|students\.iitmandi\.ac\.in)$/
+const MOBILE = /^[0-9]{10}$/
 const PHONE = /^\+?[0-9]{7,15}$/
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -180,13 +182,16 @@ const onboardingSchema = z
       .string()
       .trim()
       .toLowerCase()
-      .regex(INSTITUTE_EMAIL, 'Use your IIT Mandi institute email address.'),
+      .regex(
+        INSTITUTE_EMAIL,
+        'Use your @iitmandi.ac.in or @students.iitmandi.ac.in address.',
+      ),
     personalEmail: z
       .string()
       .trim()
       .toLowerCase()
       .pipe(z.email('Enter a valid personal email address.')),
-    phone: z.string().regex(PHONE, 'Enter 7–15 digits, optionally starting with +.'),
+    phone: z.string().regex(MOBILE, 'Enter a 10-digit mobile number.'),
     roleKey: z
       .string()
       .refine(isOnboardingRole, 'Choose one of the listed positions.'),
@@ -225,15 +230,24 @@ const onboardingSchema = z
     bloodGroup: z.string().trim().max(10).optional(),
     currentResidence: z.string().trim().max(300).optional(),
 
+    // Academic record (0039)
+    priorInstitution: z.string().trim().max(200).optional(),
+    highestDegree: z.enum(HIGHEST_DEGREES).optional(),
+    orcid: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(ORCID_PATTERN, 'Use the 0000-0000-0000-0000 ORCID format.')
+      .optional(),
+    googleScholar: z.string().trim().max(300).optional(),
+    softwareOther: z.string().trim().max(300).optional(),
+
     emergencyName: z.string().trim().max(160).optional(),
     emergencyRelation: z.string().trim().max(80).optional(),
     emergencyPhone: z.string().trim().max(30).optional(),
 
-    // Server / portal access
+    // Portal access and software
     requestedResources: z.array(z.enum(REQUESTED_RESOURCE_VALUES)).max(4),
-    linuxUsername: z.string().trim().max(32).optional(),
-    sshPublicKey: z.string().trim().max(2000).optional(),
-    computeTier: z.enum(COMPUTE_TIER_VALUES).optional(),
     tools: z
       .array(z.string())
       .max(30)
@@ -241,7 +255,6 @@ const onboardingSchema = z
         (values) => values.every((value) => toolValues.includes(value)),
         'Choose tools from the list.',
       ),
-    labDesk: z.string().trim().max(80).optional(),
 
     // Declarations
     safetyAccepted: z.boolean(),
@@ -278,6 +291,14 @@ const onboardingSchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['webpage'],
+        message: 'Use a full address starting with https://',
+      })
+    }
+
+    if (data.googleScholar && !/^https?:\/\//i.test(data.googleScholar)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['googleScholar'],
         message: 'Use a full address starting with https://',
       })
     }
@@ -405,40 +426,6 @@ const onboardingSchema = z
       })
     }
   })
-  .superRefine((data, ctx) => {
-    const linux = needsLinuxAccount(data.requestedResources)
-
-    if (linux && !data.linuxUsername) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['linuxUsername'],
-        message: 'A server account needs a Linux username.',
-      })
-    } else if (data.linuxUsername && !LINUX_USERNAME_PATTERN.test(data.linuxUsername)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['linuxUsername'],
-        message:
-          'Use 3–16 characters: a lowercase letter first, then lowercase letters, digits, _ or -.',
-      })
-    }
-
-    if (data.sshPublicKey && !SSH_PUBLIC_KEY_PATTERN.test(data.sshPublicKey)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['sshPublicKey'],
-        message: 'Paste an OpenSSH public key (ssh-ed25519, ssh-rsa or ecdsa-sha2-…).',
-      })
-    }
-
-    if (data.requestedResources.includes('compute') && !data.computeTier) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['computeTier'],
-        message: 'Choose a compute tier.',
-      })
-    }
-  })
 
 function parsePayload(formData: FormData): unknown | null {
   const raw = formData.get('payload')
@@ -496,15 +483,16 @@ function parsePayload(formData: FormData): unknown | null {
     gender: trimmed(record.gender),
     bloodGroup: trimmed(record.bloodGroup),
     currentResidence: trimmed(record.currentResidence),
+    priorInstitution: trimmed(record.priorInstitution),
+    highestDegree: trimmed(record.highestDegree),
+    orcid: trimmed(record.orcid),
+    googleScholar: trimmed(record.googleScholar),
+    softwareOther: trimmed(record.softwareOther),
     emergencyName: trimmed(record.emergencyName),
     emergencyRelation: trimmed(record.emergencyRelation),
     emergencyPhone: normalisePhone(trimmed(record.emergencyPhone)),
     requestedResources: stringList(record.requestedResources),
-    linuxUsername: trimmed(record.linuxUsername),
-    sshPublicKey: trimmed(record.sshPublicKey),
-    computeTier: trimmed(record.computeTier),
     tools: stringList(record.tools),
-    labDesk: trimmed(record.labDesk),
     safetyAccepted: record.safetyAccepted === true,
     dataPolicyAccepted: record.dataPolicyAccepted === true,
   }
@@ -587,10 +575,9 @@ async function officeRecipients(
 }
 
 /**
- * A guide, co-guide or TA guide must be a live CQST faculty account. The chair
- * holds `chair` instead of `prof` (0021 makes them mutually exclusive), so both
- * keys are eligible here. Checking only a profile id would let a crafted
- * payload attach any user.
+ * A guide, co-guide or TA guide must be a live **professor** account. The
+ * responsibility chair account (`chaircqst@`) is deliberately chair-only and
+ * cannot guide; the same person's personal `prof` account is used instead.
  */
 async function isEligibleCqstGuide(
   admin: AdminClient,
@@ -601,7 +588,7 @@ async function isEligibleCqstGuide(
       .from('user_roles')
       .select('role_key, expires_at')
       .eq('user_id', id)
-      .in('role_key', ['prof', 'chair']),
+      .in('role_key', ['prof']),
     admin
       .from('profiles')
       .select('status, affiliation')
@@ -1082,12 +1069,20 @@ export async function submitOnboardingAction(
       gender: faculty ? null : (data.gender ?? null),
       blood_group: faculty ? null : (data.bloodGroup ?? null),
       current_residence: faculty ? null : (data.currentResidence ?? null),
-      requested_resources: data.requestedResources,
-      linux_username: data.linuxUsername ?? null,
-      ssh_public_key: data.sshPublicKey ?? null,
-      compute_tier: data.computeTier ?? null,
+      prior_institution: faculty ? null : (data.priorInstitution ?? null),
+      highest_degree: data.highestDegree ?? null,
+      orcid: data.orcid ?? null,
+      google_scholar: data.googleScholar ?? null,
+      software_other: data.softwareOther ?? null,
+      // The public form no longer asks for cluster, lab or NAS access; the
+      // portal account is the only request. The remaining columns stay in the
+      // schema (and in `tools`) for older applications and provisioning.
+      requested_resources: ['portal'],
+      linux_username: null,
+      ssh_public_key: null,
+      compute_tier: null,
       tools: data.tools,
-      lab_desk: data.requestedResources.includes('lab') ? (data.labDesk ?? null) : null,
+      lab_desk: null,
       photo_path: photoPath,
       id_card_path: idPath,
       safety_accepted: data.safetyAccepted,
@@ -1148,7 +1143,7 @@ export async function submitOnboardingAction(
 export async function verifyOnboardingEmailAction(
   ref: string,
   otp: string,
-): Promise<ActionResult<{ needsGuide: boolean }>> {
+): Promise<ActionResult<{ needsGuide: boolean; autoApproved?: boolean }>> {
   if (await onboardingClosed()) {
     return { ok: false, message: 'The CQST onboarding form is closed right now.' }
   }
@@ -1261,7 +1256,17 @@ export async function verifyOnboardingEmailAction(
 
   const applicant = summaryOf(application)
 
-  if (faculty || !guideToken) {
+  if (faculty) {
+    // The centre's rule: a professor who verifies an @iitmandi.ac.in address is
+    // created immediately. If anything fails, fall back to the office queue.
+    const autoApproved = await autoApproveFacultyApplication(application.id)
+    if (!autoApproved) {
+      await sendOfficeNotification({ applicant, reason: 'verified' }).catch(() => {})
+    }
+    return { ok: true, needsGuide: false, autoApproved }
+  }
+
+  if (!guideToken) {
     await sendOfficeNotification({ applicant, reason: 'verified' }).catch(() => {})
     return { ok: true, needsGuide: false }
   }

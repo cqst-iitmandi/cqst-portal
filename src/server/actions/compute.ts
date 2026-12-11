@@ -6,6 +6,11 @@ import { z } from 'zod'
 import { hasAnyRole } from '@/lib/rbac'
 import { createClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
+import {
+  computeManagerRecipients,
+  profileRecipient,
+  sendPortalEmail,
+} from '@/server/email/notify'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const COMPUTE_MANAGERS = ['resources_manager', 'super_admin'] as const
@@ -68,6 +73,34 @@ export async function submitComputeJobAction(
     return { ok: false, message: error?.message ?? 'Could not submit computation job.' }
   }
 
+  // The compute managers schedule the workstation; they need the queue.
+  try {
+    const managers = await computeManagerRecipients()
+    const submitter = await profileRecipient(session.id)
+    await sendPortalEmail({
+      to: managers
+        .filter((recipient) => recipient.id !== session.id)
+        .map((recipient) => ({
+          email: recipient.email,
+          name: recipient.name,
+        })),
+      subject: `[CQST/${ref}] Compute job queued`,
+      eyebrow: 'Compute queue',
+      reference: ref,
+      paragraphs: [
+        `${submitter?.name ?? 'A CQST member'} submitted "${parsed.data.title}".`,
+        `Requested: ${parsed.data.cpuCores} CPU cores, ${parsed.data.gpuCount} GPU, ${parsed.data.memoryGb} GB RAM, about ${parsed.data.estimatedHours} h.`,
+        'It is waiting to be scheduled.',
+      ],
+      action: { label: 'Open compute queue', path: '/compute' },
+      template: 'compute-submitted',
+      entityType: 'compute_job',
+      entityId: data.id,
+    })
+  } catch {
+    // Notifications are best-effort.
+  }
+
   revalidatePath('/compute')
   return { ok: true, id: data.id }
 }
@@ -96,6 +129,12 @@ export async function updateComputeJobAction(
   const supabase = await createClient()
   const nowIso = new Date().toISOString()
 
+  const { data: job } = await supabase
+    .from('compute_jobs')
+    .select('id, ref, title, submitted_by, status')
+    .eq('id', parsed.data.jobId)
+    .maybeSingle()
+
   const { error } = await supabase
     .from('compute_jobs')
     .update({
@@ -118,6 +157,36 @@ export async function updateComputeJobAction(
     .eq('id', parsed.data.jobId)
 
   if (error) return { ok: false, message: error.message }
+
+  // The submitter hears every scheduling or status change on their job.
+  if (job && job.submitted_by !== session.id) {
+    try {
+      const submitter = await profileRecipient(job.submitted_by)
+      const refLabel = job.ref ?? job.id.slice(0, 8).toUpperCase()
+      const schedule =
+        parsed.data.scheduledStart || parsed.data.scheduledEnd
+          ? `Scheduled window: ${parsed.data.scheduledStart ?? 'as set'} to ${parsed.data.scheduledEnd ?? 'as set'} IST.`
+          : null
+
+      await sendPortalEmail({
+        to: submitter ? [{ email: submitter.email, name: submitter.name }] : [],
+        subject: `[CQST/${refLabel}] Compute job ${parsed.data.status}`,
+        eyebrow: 'Compute job',
+        reference: refLabel,
+        paragraphs: [
+          `Your compute job "${job.title}" is now ${parsed.data.status}.`,
+          ...(schedule ? [schedule] : []),
+          ...(parsed.data.managerNote ? [`Manager note: ${parsed.data.managerNote}`] : []),
+        ],
+        action: { label: 'Open compute queue', path: '/compute' },
+        template: 'compute-status',
+        entityType: 'compute_job',
+        entityId: job.id,
+      })
+    } catch {
+      // Notifications are best-effort.
+    }
+  }
 
   if (parsed.data.status === 'running' || parsed.data.status === 'scheduled') {
     const { data: job } = await supabase
@@ -174,6 +243,27 @@ export async function cancelComputeJobAction(
   if (job.ref) {
     const { killPueueTask } = await import('@/server/services/compute-runner')
     await killPueueTask(job.ref).catch(() => {})
+  }
+
+  // A manager cancelling somebody else's job must tell the submitter.
+  if (job.submitted_by !== session.id) {
+    try {
+      const submitter = await profileRecipient(job.submitted_by)
+      const refLabel = job.ref ?? job.id.slice(0, 8).toUpperCase()
+      await sendPortalEmail({
+        to: submitter ? [{ email: submitter.email, name: submitter.name }] : [],
+        subject: `[CQST/${refLabel}] Compute job cancelled`,
+        eyebrow: 'Compute job',
+        reference: refLabel,
+        paragraphs: ['Your compute job was cancelled by a compute manager.'],
+        action: { label: 'Open compute queue', path: '/compute' },
+        template: 'compute-status',
+        entityType: 'compute_job',
+        entityId: job.id,
+      })
+    } catch {
+      // Notifications are best-effort.
+    }
   }
 
   revalidatePath('/compute')

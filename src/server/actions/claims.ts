@@ -11,6 +11,11 @@ import type { RoleKey } from '@/lib/rbac'
 import { claimRouteFor, isFinalStage, awaitingLabel } from '@/components/claims/routing'
 import { canDecideClaim } from '@/components/claims/data'
 import { getSession } from '@/server/auth/session'
+import {
+  claimStageRecipients,
+  profileRecipient,
+  sendPortalEmail,
+} from '@/server/email/notify'
 import type { ClaimStatus, TablesUpdate } from '@/types/database'
 
 /**
@@ -326,6 +331,55 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
 
   revalidatePath('/claims')
   revalidatePath('/approvals')
+
+  // The claimant hears that it landed, and stage 1's approver hears it is theirs.
+  try {
+    const claimant = await profileRecipient(claimantId)
+    const refLabel = claim.ref ?? claim.id
+    const approvers = await claimStageRecipients(
+      claimRouteFor(header.data.kind, claimantRoles),
+      1,
+      claimantId,
+    )
+
+    await sendPortalEmail({
+      to: claimant ? [{ email: claimant.email, name: claimant.name }] : [],
+      subject: `[CQST/${refLabel}] Reimbursement claim submitted`,
+      eyebrow: 'Claim submitted',
+      reference: refLabel,
+      paragraphs: [
+        `Your claim "${header.data.title}" was submitted for review.`,
+        ...(isProxy ? ['The CQST office raised this claim on your behalf.'] : []),
+      ],
+      action: { label: 'View claim', path: '/claims' },
+      template: 'claim-submitted',
+      entityType: 'claim',
+      entityId: claim.id,
+    })
+
+    await sendPortalEmail({
+      to: approvers
+        .filter((recipient) => recipient.id !== session.id)
+        .map((recipient) => ({
+          email: recipient.email,
+          name: recipient.name,
+        })),
+      subject: `[CQST/${refLabel}] Claim awaiting your decision`,
+      eyebrow: 'Claim approval',
+      reference: refLabel,
+      paragraphs: [
+        `${claimant?.name ?? 'A CQST member'} submitted the claim "${header.data.title}".`,
+        'It is waiting for a decision in the approvals queue.',
+      ],
+      action: { label: 'Open approvals', path: '/approvals' },
+      template: 'claim-approval',
+      entityType: 'claim',
+      entityId: claim.id,
+    })
+  } catch {
+    // Notifications are best-effort.
+  }
+
   return { ok: true, id: claim.id, ref: claim.ref ?? claim.id }
 }
 
@@ -381,7 +435,7 @@ export async function decideClaim(
 
   const { data: claim } = await supabase
     .from('claims')
-    .select('id, claimant_id, status, stage, route')
+    .select('id, ref, title, claimant_id, status, stage, route')
     .eq('id', input.claimId)
     .maybeSingle()
 
@@ -488,6 +542,64 @@ export async function decideClaim(
   revalidatePath('/claims')
   revalidatePath(`/claims/${claim.id}`)
   revalidatePath('/approvals')
+
+  // The claimant hears every outcome; an approval that is not final moves it on.
+  try {
+    const claimant = await profileRecipient(claim.claimant_id)
+    const refLabel = claim.ref ?? claim.id
+    const verb =
+      input.decision === 'approve'
+        ? updated.status === 'approved'
+          ? 'approved'
+          : 'recommended to the next approver'
+        : input.decision === 'return'
+          ? 'returned for correction'
+          : 'rejected'
+
+    await sendPortalEmail({
+      to: claimant ? [{ email: claimant.email, name: claimant.name }] : [],
+      subject: `[CQST/${refLabel}] Claim ${verb}`,
+      eyebrow: 'Claim decision',
+      reference: refLabel,
+      paragraphs: [
+        `Your claim "${claim.title}" has been ${verb}.`,
+        ...(input.comments ? [`Approver comments: ${input.comments}`] : []),
+      ],
+      action: { label: 'View claim', path: `/claims/${claim.id}` },
+      template: 'claim-decision',
+      entityType: 'claim',
+      entityId: claim.id,
+    })
+
+    if (input.decision === 'approve' && updated.status !== 'approved') {
+      const nextApprovers = await claimStageRecipients(
+        claim.route,
+        stage + 1,
+        claim.claimant_id,
+      )
+      await sendPortalEmail({
+        to: nextApprovers
+          .filter((recipient) => recipient.id !== session.id)
+          .map((recipient) => ({
+            email: recipient.email,
+            name: recipient.name,
+          })),
+        subject: `[CQST/${refLabel}] Claim awaiting your decision`,
+        eyebrow: 'Claim approval',
+        reference: refLabel,
+        paragraphs: [
+          `${claimant?.name ?? 'A CQST member'}'s claim "${claim.title}" was recommended by the previous approver.`,
+          'It is waiting for the next decision in the approvals queue.',
+        ],
+        action: { label: 'Open approvals', path: '/approvals' },
+        template: 'claim-approval',
+        entityType: 'claim',
+        entityId: claim.id,
+      })
+    }
+  } catch {
+    // Notifications are best-effort.
+  }
 
   return { ok: true, status: updated.status }
 }

@@ -291,7 +291,9 @@ export function ProfileForm(props: ProfileFormProps) {
               value={form.phone}
               onChange={(event) => update('phone', event.target.value)}
               autoComplete="tel"
-              inputMode="tel"
+              inputMode="numeric"
+              pattern="[0-9]{10}"
+              maxLength={10}
               disabled={disabled}
             />
           </Field>

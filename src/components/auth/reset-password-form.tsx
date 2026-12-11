@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useForm, useWatch } from 'react-hook-form'
@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Field, fieldDescribedBy } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { StatusStamp } from '@/components/ui/stamp'
+import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
 
 const resetSchema = z
@@ -31,6 +32,26 @@ export interface ResetPasswordFormProps {
 
 export function ResetPasswordForm({ action }: ResetPasswordFormProps) {
   const [done, setDone] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  // Supabase recovery links carry the session in the URL hash. Set it once on
+  // mount so the browser client (and the server cookies) are authenticated
+  // before the password update.
+  useEffect(() => {
+    const hash = window.location.hash.replace(/^#/, '')
+    if (!hash) return
+    const params = new URLSearchParams(hash)
+    const accessToken = params.get('access_token')
+    const refreshToken = params.get('refresh_token')
+    if (!accessToken || !refreshToken) return
+    const supabase = createClient()
+    void supabase.auth
+      .setSession({ access_token: accessToken, refresh_token: refreshToken })
+      .then(({ error: sessionError }) => {
+        if (sessionError) setError(sessionError.message)
+        else window.history.replaceState(null, '', window.location.pathname)
+      })
+  }, [])
 
   const {
     register,
@@ -46,10 +67,22 @@ export function ResetPasswordForm({ action }: ResetPasswordFormProps) {
   const longEnough = password.length >= 12
 
   async function onSubmit(values: ResetValues) {
+    setError(null)
     if (action) {
       await action(values)
     } else {
-      await new Promise((resolve) => setTimeout(resolve, 700))
+      const supabase = createClient()
+      const { error: updateError } = await supabase.auth.updateUser({
+        password: values.password,
+      })
+      if (updateError) {
+        setError(
+          updateError.message.toLowerCase().includes('session')
+            ? 'This reset link has expired. Request a new one from the sign-in page.'
+            : updateError.message,
+        )
+        return
+      }
     }
     setDone(true)
   }
@@ -126,6 +159,12 @@ export function ResetPasswordForm({ action }: ResetPasswordFormProps) {
           {...register('confirm')}
         />
       </Field>
+
+      {error ? (
+        <p role="alert" className="text-[12px] leading-relaxed text-danger">
+          {error}
+        </p>
+      ) : null}
 
       <Button
         type="submit"

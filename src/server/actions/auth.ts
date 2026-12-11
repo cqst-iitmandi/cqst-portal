@@ -3,7 +3,11 @@
 import { redirect } from 'next/navigation'
 import { z } from 'zod'
 
+import { env } from '@/lib/env'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { normalizeActionLink } from '@/server/email/action-link'
+import { brandedEmail } from '@/server/email/brand'
+import { queueAndSendEmail } from '@/server/email/queue'
 
 /**
  * Authentication actions.
@@ -123,12 +127,38 @@ export async function requestPasswordResetAction(
     return { ok: false, message: 'Enter a valid email address.' }
   }
 
-  const supabase = await createClient()
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? 'http://172.18.72.31:3000'
+  const appUrl = env.appUrl
 
-  await supabase.auth.resetPasswordForEmail(parsed.data, {
-    redirectTo: `${appUrl}/auth/callback?next=/reset-password`,
-  })
+  try {
+    const admin = createAdminClient()
+    const { data, error } = await admin.auth.admin.generateLink({
+      type: 'recovery',
+      email: parsed.data,
+      options: { redirectTo: `${appUrl}/reset-password` },
+    })
+
+    const actionLink = data?.properties?.action_link
+    if (!error && actionLink) {
+      const link = normalizeActionLink(actionLink)
+      await queueAndSendEmail({
+        to: [{ email: parsed.data }],
+        subject: 'Reset your CQST Portal password',
+        template: 'password-reset',
+        text:
+          'A password reset was requested for your CQST Portal account.\n\n' +
+          `Choose a new password with this single-use link:\n${link}\n\n` +
+          'If you did not ask for this, ignore the message; your password is unchanged.',
+        html: brandedEmail(
+          `<p>A password reset was requested for your CQST Portal account.</p>
+           <p><a href="${link}">Choose a new password</a> with this single-use link.</p>
+           <p>If you did not ask for this, ignore the message; your password is unchanged.</p>`,
+          { eyebrow: 'Account recovery', action: { label: 'Set a new password', url: link } },
+        ),
+      })
+    }
+  } catch {
+    // Neutral result whether or not the address exists.
+  }
 
   return { ok: true }
 }

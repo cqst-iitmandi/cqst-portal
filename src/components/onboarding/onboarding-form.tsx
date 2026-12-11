@@ -6,23 +6,22 @@ import { CircleAlert, Plus, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Field } from '@/components/ui/field'
-import { Input, Textarea } from '@/components/ui/input'
+import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import {
   ACADEMIC_RANKS,
   AFFILIATIONS,
   BLOOD_GROUPS,
-  COMPUTE_TIERS,
   FUNDING_SOURCES,
   GENDERS,
-  LINUX_USERNAME_PATTERN,
+  HIGHEST_DEGREES,
   ONBOARDING_ROLE_OPTIONS,
   REQUESTED_RESOURCES,
   RESEARCH_DOMAINS,
   TOOLS,
   affiliationLabel,
+  hasResearcherProfile,
   isFacultyRole,
-  needsLinuxAccount,
   roleLabel,
   type OnboardingAffiliation,
   type OnboardingRoleKey,
@@ -94,15 +93,16 @@ interface FormValues {
   gender: string
   bloodGroup: string
   currentResidence: string
+  priorInstitution: string
+  highestDegree: string
+  orcid: string
+  googleScholar: string
+  softwareOther: string
   emergencyName: string
   emergencyRelation: string
   emergencyPhone: string
   requestedResources: string[]
-  linuxUsername: string
-  sshPublicKey: string
-  computeTier: string
   tools: string[]
-  labDesk: string
   safetyAccepted: boolean
   dataPolicyAccepted: boolean
 }
@@ -137,15 +137,16 @@ const INITIAL: FormValues = {
   gender: '',
   bloodGroup: '',
   currentResidence: '',
+  priorInstitution: '',
+  highestDegree: '',
+  orcid: '',
+  googleScholar: '',
+  softwareOther: '',
   emergencyName: '',
   emergencyRelation: '',
   emergencyPhone: '',
   requestedResources: ['portal'],
-  linuxUsername: '',
-  sshPublicKey: '',
-  computeTier: '',
   tools: [],
-  labDesk: '',
   safetyAccepted: false,
   dataPolicyAccepted: false,
 }
@@ -159,9 +160,7 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
   const [submitted, setSubmitted] = useState<{ ref: string; email: string } | null>(null)
 
   const facultyBranch = isFacultyRole(values.roleKey)
-  const linux = needsLinuxAccount(values.requestedResources)
-  const compute = values.requestedResources.includes('compute')
-  const lab = values.requestedResources.includes('lab')
+  const researcher = hasResearcherProfile(values.roleKey)
 
   const guideGroups = groups.filter((group) => group.advisorId === values.guideId)
   const guideProjects = projects.filter((project) => project.piId === values.guideId)
@@ -218,12 +217,12 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
       roleKey: values.roleKey,
       affiliation: values.affiliation,
       affiliationOther: values.affiliation === 'other' ? values.affiliationOther : '',
-      requestedResources: values.requestedResources,
-      linuxUsername: linux ? values.linuxUsername : '',
-      sshPublicKey: linux ? values.sshPublicKey : '',
-      computeTier: compute ? values.computeTier : '',
-      tools: compute ? values.tools : [],
-      labDesk: lab ? values.labDesk : '',
+      // The portal account is the only access the form requests now.
+      requestedResources: ['portal'],
+      tools: values.tools,
+      softwareOther: values.softwareOther,
+      orcid: researcher ? values.orcid : '',
+      googleScholar: researcher ? values.googleScholar : '',
       safetyAccepted: values.safetyAccepted,
       dataPolicyAccepted: values.dataPolicyAccepted,
     }
@@ -255,6 +254,8 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
         gender: '',
         bloodGroup: '',
         currentResidence: '',
+        priorInstitution: '',
+        highestDegree: '',
         emergencyName: '',
         emergencyRelation: '',
         emergencyPhone: '',
@@ -285,6 +286,8 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
       gender: values.gender,
       bloodGroup: values.bloodGroup,
       currentResidence: values.currentResidence,
+      priorInstitution: values.priorInstitution,
+      highestDegree: values.highestDegree,
       emergencyName: values.emergencyName,
       emergencyRelation: values.emergencyRelation,
       emergencyPhone: values.emergencyPhone,
@@ -404,6 +407,8 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
         faculty.find((person) => person.id === values.guideId)?.fullName ?? '—',
       ],
       ['Funding', values.fundingSource || '—'],
+      ['Prior institution', values.priorInstitution || '—'],
+      ['Highest degree', values.highestDegree || '—'],
       ['Date of birth', values.dateOfBirth || '—'],
       ['Blood group', values.bloodGroup || '—'],
       [
@@ -427,21 +432,31 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
     }
   }
 
+  if (researcher && values.orcid) reviewRows.push(['ORCID iD', values.orcid])
+  if (researcher && values.googleScholar) {
+    reviewRows.push(['Google Scholar', values.googleScholar])
+  }
+
   reviewRows.push(
     [
       'Requested access',
-      values.requestedResources.length > 0
-        ? values.requestedResources
-            .map(
-              (resource) =>
-                REQUESTED_RESOURCES.find((entry) => entry.value === resource)?.label ??
-                resource,
-            )
-            .join(', ')
-        : 'None',
+      values.requestedResources
+        .map(
+          (resource) =>
+            REQUESTED_RESOURCES.find((entry) => entry.value === resource)?.label ??
+            resource,
+        )
+        .join(', ') || 'CQST Internal Web Portal',
     ],
-    ['Linux username', linux ? values.linuxUsername || '—' : 'Not requested'],
-    ['Compute tier', compute ? values.computeTier || '—' : 'Not requested'],
+    [
+      'Software',
+      values.tools.length > 0
+        ? values.tools
+            .map((tool) => TOOLS.find((entry) => entry.value === tool)?.label ?? tool)
+            .join(', ')
+        : '—',
+    ],
+    ['Other software', values.softwareOther || '—'],
     ['Photograph', photo ? photo.name : 'Not attached'],
   )
 
@@ -470,7 +485,7 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
           <Field
             id="instituteEmail"
             label="Institute email"
-            hint="Only an @iitmandi.ac.in address can be verified."
+            hint="Only an @iitmandi.ac.in or @students.iitmandi.ac.in address can be verified."
             required
           >
             <Input
@@ -498,12 +513,14 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
               required
             />
           </Field>
-          <Field id="phone" label="Mobile number" hint="7–15 digits, optionally starting with +." required>
+          <Field id="phone" label="Mobile number" hint="Exactly 10 digits, no +, spaces or letters." required>
             <Input
               id="phone"
               type="tel"
               autoComplete="tel"
-              inputMode="tel"
+              inputMode="numeric"
+              pattern="[0-9]{10}"
+              maxLength={10}
               value={values.phone}
               onChange={(event) => update('phone', event.target.value)}
               required
@@ -636,6 +653,37 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
                 placeholder="https://"
               />
             </Field>
+            {researcher ? (
+              <>
+                <Field
+                  id="orcid"
+                  label="ORCID iD"
+                  hint="Optional. Format 0000-0000-0000-0000."
+                >
+                  <Input
+                    id="orcid"
+                    inputMode="numeric"
+                    maxLength={19}
+                    value={values.orcid}
+                    onChange={(event) => update('orcid', event.target.value)}
+                    placeholder="0000-0002-1825-0097"
+                  />
+                </Field>
+                <Field
+                  id="googleScholar"
+                  label="Google Scholar"
+                  hint="Optional, a full https:// profile address."
+                >
+                  <Input
+                    id="googleScholar"
+                    type="url"
+                    value={values.googleScholar}
+                    onChange={(event) => update('googleScholar', event.target.value)}
+                    placeholder="https://scholar.google.com/citations?user=…"
+                  />
+                </Field>
+              </>
+            ) : null}
           </div>
 
           <CheckList
@@ -826,6 +874,63 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
                 ))}
               </Select>
             </Field>
+            <Field
+              id="priorInstitution"
+              label="Previous institution"
+              hint="Optional. The institution you joined from."
+            >
+              <Input
+                id="priorInstitution"
+                value={values.priorInstitution}
+                onChange={(event) => update('priorInstitution', event.target.value)}
+                placeholder="IISc Bengaluru"
+              />
+            </Field>
+            <Field id="highestDegree" label="Highest degree" hint="Optional.">
+              <Select
+                id="highestDegree"
+                value={values.highestDegree}
+                onChange={(event) => update('highestDegree', event.target.value)}
+              >
+                <option value="">Choose…</option>
+                {HIGHEST_DEGREES.map((degree) => (
+                  <option key={degree} value={degree}>
+                    {degree}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            {researcher ? (
+              <>
+                <Field
+                  id="orcid"
+                  label="ORCID iD"
+                  hint="Optional. Format 0000-0000-0000-0000."
+                >
+                  <Input
+                    id="orcid"
+                    inputMode="numeric"
+                    maxLength={19}
+                    value={values.orcid}
+                    onChange={(event) => update('orcid', event.target.value)}
+                    placeholder="0000-0002-1825-0097"
+                  />
+                </Field>
+                <Field
+                  id="googleScholar"
+                  label="Google Scholar"
+                  hint="Optional, a full https:// profile address."
+                >
+                  <Input
+                    id="googleScholar"
+                    type="url"
+                    value={values.googleScholar}
+                    onChange={(event) => update('googleScholar', event.target.value)}
+                    placeholder="https://scholar.google.com/citations?user=…"
+                  />
+                </Field>
+              </>
+            ) : null}
             <Field id="groupId" label="Group" hint="Optional; defaults to your guide's group.">
               <Select
                 id="groupId"
@@ -949,100 +1054,55 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
         </Section>
       )}
 
-      {/* 5 · Access */}
+      {/* 5 · Portal access and software */}
       <Section
         number={JOIN_COPY.sections.access.number}
         title={JOIN_COPY.sections.access.title}
         description={JOIN_COPY.sections.access.description}
       >
+        <div className="flex flex-col gap-2">
+          <p className="text-[13px] font-medium text-ink">Requested access</p>
+          <p className="text-[12px] leading-relaxed text-ink-400">
+            Included with every CQST application.
+          </p>
+          <div className="grid gap-1.5 sm:grid-cols-2">
+            {REQUESTED_RESOURCES.map((resource) => (
+              <label
+                key={resource.value}
+                className="flex items-start gap-2.5 py-1 text-[13px] leading-snug text-ink-600"
+              >
+                <Checkbox
+                  className="mt-0.5"
+                  checked
+                  disabled
+                  aria-label={resource.label}
+                />
+                <span>{resource.label}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+
         <CheckList
-          legend="Requested access"
-          options={REQUESTED_RESOURCES}
-          selected={values.requestedResources}
-          onToggle={(value) => toggleList('requestedResources', value)}
+          legend="Software you use on the server"
+          hint="Optional. This decides which modules and licences are made available; it is not a test."
+          options={TOOLS}
+          selected={values.tools}
+          onToggle={(value) => toggleList('tools', value)}
         />
 
-        {linux ? (
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field
-              id="linuxUsername"
-              label="Linux username"
-              hint="3–16 characters: a lowercase letter first, then a–z, 0–9, _ or -."
-              required
-            >
-              <Input
-                id="linuxUsername"
-                value={values.linuxUsername}
-                onChange={(event) =>
-                  update('linuxUsername', event.target.value.toLowerCase().trim())
-                }
-                pattern="^[a-z][a-z0-9_-]{2,15}$"
-                placeholder="pavank"
-                required
-              />
-            </Field>
-            <Field
-              id="sshPublicKey"
-              label="SSH public key"
-              hint="Optional. Idempotent — leave blank and add it later from the portal."
-            >
-              <Textarea
-                id="sshPublicKey"
-                rows={3}
-                value={values.sshPublicKey}
-                onChange={(event) => update('sshPublicKey', event.target.value)}
-                placeholder="ssh-ed25519 AAAA…"
-                spellCheck={false}
-                className="font-mono text-[12px]"
-              />
-            </Field>
-            {!LINUX_USERNAME_PATTERN.test(values.linuxUsername) && values.linuxUsername ? (
-              <p className="text-[12px] text-danger sm:col-span-2">
-                The username must start with a lowercase letter and contain only a–z, 0–9, _ or -.
-              </p>
-            ) : null}
-          </div>
-        ) : null}
-
-        {compute ? (
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field id="computeTier" label="Compute tier" required>
-              <Select
-                id="computeTier"
-                value={values.computeTier}
-                onChange={(event) => update('computeTier', event.target.value)}
-              >
-                <option value="">Choose…</option>
-                {COMPUTE_TIERS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          </div>
-        ) : null}
-
-        {compute ? (
-          <CheckList
-            legend="Tools on the cluster"
-            hint="Used to decide which modules are available; it is not a test."
-            options={TOOLS}
-            selected={values.tools}
-            onToggle={(value) => toggleList('tools', value)}
+        <Field
+          id="softwareOther"
+          label="Other software"
+          hint="Optional. Name anything that is not in the list above."
+        >
+          <Input
+            id="softwareOther"
+            value={values.softwareOther}
+            onChange={(event) => update('softwareOther', event.target.value)}
+            placeholder="Wolfram Mathematica, LabVIEW…"
           />
-        ) : null}
-
-        {lab ? (
-          <Field id="labDesk" label="Preferred desk" hint="Optional; the resources manager assigns one.">
-            <Input
-              id="labDesk"
-              value={values.labDesk}
-              onChange={(event) => update('labDesk', event.target.value)}
-              placeholder="Lab 2, desk 4"
-            />
-          </Field>
-        ) : null}
+        </Field>
       </Section>
 
       {/* 6 · Files and declarations */}

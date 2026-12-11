@@ -3,6 +3,7 @@ import {
   affiliationLabel as taxonomyAffiliationLabel,
   COMPUTE_TIERS,
   GENDERS,
+  LEGACY_REQUESTED_RESOURCES,
   REQUESTED_RESOURCES,
   TOOLS,
 } from '@/lib/onboarding'
@@ -22,7 +23,11 @@ function toMap<T extends string>(
 }
 
 export const AFFILIATION_LABELS = toMap(AFFILIATIONS)
-export const RESOURCE_LABELS = toMap(REQUESTED_RESOURCES)
+/** Current and retired resource values, so older applications still read well. */
+export const RESOURCE_LABELS: Record<string, string> = {
+  ...toMap(REQUESTED_RESOURCES),
+  ...toMap(LEGACY_REQUESTED_RESOURCES),
+}
 export const COMPUTE_TIER_LABELS = toMap(COMPUTE_TIERS)
 export const TOOL_LABELS = toMap(TOOLS)
 export const GENDER_LABELS = toMap(GENDERS)
@@ -127,6 +132,10 @@ export const onboardingAdminCopy = {
     gender: 'Gender',
     bloodGroup: 'Blood group',
     residence: 'Current residence',
+    priorInstitution: 'Previous institution',
+    highestDegree: 'Highest degree',
+    orcid: 'ORCID iD',
+    googleScholar: 'Google Scholar',
     emergencyName: 'Emergency contact',
     emergencyRelation: 'Relation',
     emergencyPhone: 'Emergency phone',
@@ -134,7 +143,8 @@ export const onboardingAdminCopy = {
     linuxUsername: 'Linux username',
     sshPublicKey: 'SSH public key',
     computeTier: 'Compute tier',
-    tools: 'Tools',
+    tools: 'Software you use on the server',
+    softwareOther: 'Other software',
     labDesk: 'Lab desk',
     photo: 'Photograph',
     idCard: 'Institute ID',

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  CQST Portal - delta rollout 0033-0038 (onboarding + committees)
+#  CQST Portal - delta rollout 0033-0041 (onboarding + committees)
 #  Production is at 0032; run this after app.tgz has been uploaded.
 # =============================================================================
 set -euo pipefail
@@ -14,6 +14,9 @@ MIGRATIONS=(
   0036_onboarding_otp_attempts.sql
   0037_scholar_role_leave_eligibility.sql
   0038_scholar_role_claim_eligibility.sql
+  0039_onboarding_extra_fields.sql
+  0040_office_requests.sql
+  0041_bug_reports.sql
 )
 
 cd "$APP"

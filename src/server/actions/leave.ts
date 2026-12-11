@@ -10,6 +10,13 @@ import { hasAnyRole, hasRole, type RoleKey } from '@/lib/rbac'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { getSession, type SessionUser } from '@/server/auth/session'
 import {
+  leaveStageRecipients,
+  officeRecipients,
+  profileRecipient,
+  sendPortalEmail,
+} from '@/server/email/notify'
+import { notifyUsersPush } from '@/server/push/send'
+import {
   academicYearFor,
   leaveRequestSchema,
   sanctioningAuthorityFor,
@@ -508,29 +515,49 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
   revalidatePath('/leave')
   revalidatePath('/approvals')
 
-  // Best-effort email + push notification to applicant/advisors
+  // Best-effort email to the applicant and to whoever now holds stage 1.
   try {
-    const admin = createAdminClient()
-    const { data: applicantProfile } = await admin
-      .from('profiles')
-      .select('email, full_name')
-      .eq('id', applicantId)
-      .maybeSingle()
+    const applicant = await profileRecipient(applicantId)
+    const refLabel = draft.ref ?? draft.id
+    const tail = refTail(draft.ref, draft.id)
 
-    if (applicantProfile?.email) {
-      const { queueAndSendEmail } = await import('@/server/email/queue')
-      const { env } = await import('@/lib/env')
-      const refLabel = draft.ref ?? draft.id
-      await queueAndSendEmail({
-        to: [{ email: applicantProfile.email, name: applicantProfile.full_name }],
+    if (applicant) {
+      await sendPortalEmail({
+        to: [{ email: applicant.email, name: applicant.name }],
         subject: `[CQST/${refLabel}] Leave request submitted`,
-        template: 'leave-request',
+        eyebrow: 'Leave request',
+        reference: refLabel,
+        paragraphs: [
+          `Your leave request for ${parsed.data.startsOn} to ${parsed.data.endsOn} has been submitted for review.`,
+          ...(isProxy ? ['The CQST office raised this request on your behalf.'] : []),
+        ],
+        action: { label: 'View request', path: `/leave/${tail}` },
+        template: 'leave-submitted',
         entityType: 'leave_request',
         entityId: draft.id,
-        text: `Your leave request (${refLabel}) for ${parsed.data.startsOn} to ${parsed.data.endsOn} has been submitted for review.\n\nView: ${env.appUrl}/leave/${refTail(draft.ref, draft.id)}`,
-        html: `<p>Your leave request (<strong>${refLabel}</strong>) for ${parsed.data.startsOn} to ${parsed.data.endsOn} has been submitted for review.</p><p><a href="${env.appUrl}/leave/${refTail(draft.ref, draft.id)}">View request in CQST Portal</a></p>`,
       })
     }
+
+    const approvers = await leaveStageRecipients(1, applicantId)
+    await sendPortalEmail({
+      to: approvers
+        .filter((recipient) => recipient.id !== session.id)
+        .map((recipient) => ({
+          email: recipient.email,
+          name: recipient.name,
+        })),
+      subject: `[CQST/${refLabel}] Leave request awaiting your recommendation`,
+      eyebrow: 'Leave approval',
+      reference: refLabel,
+      paragraphs: [
+        `${applicant?.name ?? 'A CQST member'} submitted a leave request for ${parsed.data.startsOn} to ${parsed.data.endsOn}.`,
+        'It is waiting for a decision in the approvals queue.',
+      ],
+      action: { label: 'Open approvals', path: '/approvals' },
+      template: 'leave-approval',
+      entityType: 'leave_request',
+      entityId: draft.id,
+    })
   } catch {
     // Email notification is best-effort.
   }
@@ -707,28 +734,46 @@ export async function resubmitLeave(
   revalidatePath(`/leave/${tail}`)
   revalidatePath('/approvals')
 
-  // Best-effort confirmation to the applicant.
+  // Best-effort confirmation to the applicant, and the stage-1 approver's queue.
   try {
-    const admin = createAdminClient()
-    const { data: applicantProfile } = await admin
-      .from('profiles')
-      .select('email, full_name')
-      .eq('id', session.id)
-      .maybeSingle()
+    const applicant = await profileRecipient(session.id)
 
-    if (applicantProfile?.email) {
-      const { queueAndSendEmail } = await import('@/server/email/queue')
-      const { env } = await import('@/lib/env')
-      await queueAndSendEmail({
-        to: [{ email: applicantProfile.email, name: applicantProfile.full_name }],
+    if (applicant) {
+      await sendPortalEmail({
+        to: [{ email: applicant.email, name: applicant.name }],
         subject: `[CQST/${refLabel}] Leave request resubmitted`,
-        template: 'leave-request',
+        eyebrow: 'Leave request',
+        reference: refLabel,
+        paragraphs: [
+          `Your corrected leave request for ${parsed.data.startsOn} to ${parsed.data.endsOn} has been resubmitted for review.`,
+        ],
+        action: { label: 'View request', path: `/leave/${tail}` },
+        template: 'leave-resubmitted',
         entityType: 'leave_request',
         entityId: request.id,
-        text: `Your corrected leave request (${refLabel}) for ${parsed.data.startsOn} to ${parsed.data.endsOn} has been resubmitted for review.\n\nView: ${env.appUrl}/leave/${tail}`,
-        html: `<p>Your corrected leave request (<strong>${refLabel}</strong>) for ${parsed.data.startsOn} to ${parsed.data.endsOn} has been resubmitted for review.</p><p><a href="${env.appUrl}/leave/${tail}">View request in CQST Portal</a></p>`,
       })
     }
+
+    const approvers = await leaveStageRecipients(1, session.id)
+    await sendPortalEmail({
+      to: approvers
+        .filter((recipient) => recipient.id !== session.id)
+        .map((recipient) => ({
+          email: recipient.email,
+          name: recipient.name,
+        })),
+      subject: `[CQST/${refLabel}] Leave request awaiting your recommendation`,
+      eyebrow: 'Leave approval',
+      reference: refLabel,
+      paragraphs: [
+        `${applicant?.name ?? 'A CQST member'} corrected and resubmitted a leave request for ${parsed.data.startsOn} to ${parsed.data.endsOn}.`,
+        'It is waiting for a decision in the approvals queue.',
+      ],
+      action: { label: 'Open approvals', path: '/approvals' },
+      template: 'leave-approval',
+      entityType: 'leave_request',
+      entityId: request.id,
+    })
   } catch {
     // Email notification is best-effort.
   }
@@ -927,46 +972,66 @@ export async function decideLeave(
   revalidatePath(`/leave/${tail}/record`)
   revalidatePath(`/verify/${tail}`)
 
-  // Notify applicant by email + push
+  // Notify the applicant of the outcome, and the chair when it advances.
   try {
-    const admin = createAdminClient()
-    const { data: applicantProfile } = await admin
-      .from('profiles')
-      .select('email, full_name')
-      .eq('id', request.applicant_id)
-      .maybeSingle()
+    const applicant = await profileRecipient(request.applicant_id)
+    const refLabel = request.ref ?? request.id
+    const verb =
+      input.decision === 'approve'
+        ? updated.status === 'approved'
+          ? 'approved'
+          : 'recommended to the Chairperson'
+        : input.decision === 'return'
+          ? 'returned for revision'
+          : 'rejected'
 
-    if (applicantProfile?.email) {
-      const { queueAndSendEmail } = await import('@/server/email/queue')
-      const { notifyUsersPush } = await import('@/server/push/send')
-      const { env } = await import('@/lib/env')
-      const refLabel = request.ref ?? request.id
-      const verb =
-        input.decision === 'approve'
-          ? updated.status === 'approved'
-            ? 'approved'
-            : 'recommended to Chairperson'
-          : input.decision === 'return'
-            ? 'returned for revision'
-            : 'rejected'
-
-      await Promise.all([
-        queueAndSendEmail({
-          to: [{ email: applicantProfile.email, name: applicantProfile.full_name }],
-          subject: `[CQST/${refLabel}] Leave request ${verb}`,
-          template: 'leave-decision',
-          entityType: 'leave_request',
-          entityId: request.id,
-          text: `Your leave request (${refLabel}) has been ${verb}.${input.comments ? `\n\nComments: ${input.comments}` : ''}\n\nView: ${env.appUrl}/leave/${tail}`,
-          html: `<p>Your leave request (<strong>${refLabel}</strong>) has been <strong>${verb}</strong>.</p>${input.comments ? `<p><strong>Comments:</strong> ${input.comments}</p>` : ''}<p><a href="${env.appUrl}/leave/${tail}">View in CQST Portal</a></p>`,
-        }),
-        notifyUsersPush([request.applicant_id], {
-          title: `Leave ${refLabel} ${verb}`,
-          body: input.comments || `Status: ${updated.status}`,
-          url: `/leave/${tail}`,
-        }),
-      ])
+    if (applicant) {
+      await sendPortalEmail({
+        to: [{ email: applicant.email, name: applicant.name }],
+        subject: `[CQST/${refLabel}] Leave request ${verb}`,
+        eyebrow: 'Leave decision',
+        reference: refLabel,
+        paragraphs: [
+          `Your leave request has been ${verb}.`,
+          ...(input.comments ? [`Approver comments: ${input.comments}`] : []),
+        ],
+        action: { label: 'View request', path: `/leave/${tail}` },
+        template: 'leave-decision',
+        entityType: 'leave_request',
+        entityId: request.id,
+      })
     }
+
+    if (input.decision === 'approve' && updated.status !== 'approved') {
+      const chairs = await leaveStageRecipients(2, request.applicant_id)
+      // An emergency/time-based request may also be decided by the office.
+      const extra = request.emergency_exception ? await officeRecipients() : []
+      await sendPortalEmail({
+        to: [...chairs, ...extra]
+          .filter((recipient) => recipient.id !== session.id)
+          .map((recipient) => ({
+            email: recipient.email,
+            name: recipient.name,
+          })),
+        subject: `[CQST/${refLabel}] Leave request awaiting the Chairperson's decision`,
+        eyebrow: 'Leave approval',
+        reference: refLabel,
+        paragraphs: [
+          `${applicant?.name ?? 'A CQST member'}'s leave request was recommended by the first-stage approver.`,
+          'It is waiting for the final decision in the approvals queue.',
+        ],
+        action: { label: 'Open approvals', path: '/approvals' },
+        template: 'leave-approval',
+        entityType: 'leave_request',
+        entityId: request.id,
+      })
+    }
+
+    await notifyUsersPush([request.applicant_id], {
+      title: `Leave ${refLabel} ${verb}`,
+      body: input.comments || `Status: ${updated.status}`,
+      url: `/leave/${tail}`,
+    })
   } catch {
     // Notification is best-effort.
   }
@@ -1001,7 +1066,7 @@ export async function cancelLeave(
 
   const { data: request } = await supabase
     .from('leave_requests')
-    .select('id, ref, applicant_id, status')
+    .select('id, ref, applicant_id, status, starts_on, ends_on')
     .eq('id', parsed.data.requestId)
     .maybeSingle()
 
@@ -1053,6 +1118,34 @@ export async function cancelLeave(
   revalidatePath(`/leave/${tail}/record`)
   revalidatePath('/approvals')
 
+  // The applicant withdrew it; the approver holding it should stop looking.
+  if (request.status === 'advisor_review') {
+    try {
+      const applicant = await profileRecipient(session.id)
+      const refLabel = request.ref ?? request.id
+      const approvers = await leaveStageRecipients(1, request.applicant_id)
+      await sendPortalEmail({
+        to: approvers.map((recipient) => ({
+          email: recipient.email,
+          name: recipient.name,
+        })),
+        subject: `[CQST/${refLabel}] Leave request withdrawn`,
+        eyebrow: 'Leave request',
+        reference: refLabel,
+        paragraphs: [
+          `${applicant?.name ?? 'The applicant'} withdrew the leave request for ${request.starts_on} to ${request.ends_on}.`,
+          'No decision is needed from you.',
+        ],
+        action: { label: 'Open approvals', path: '/approvals' },
+        template: 'leave-withdrawn',
+        entityType: 'leave_request',
+        entityId: request.id,
+      })
+    } catch {
+      // Notification is best-effort.
+    }
+  }
+
   return { ok: true }
 }
 
@@ -1078,7 +1171,9 @@ export async function grantBridgeExemptionAction(
   const admin = createAdminClient()
   const { data: req } = await admin
     .from('leave_requests')
-    .select('id, ref, starts_on, ends_on, leave_type, total_days, office_exempt_weekends')
+    .select(
+      'id, ref, applicant_id, starts_on, ends_on, leave_type, total_days, office_exempt_weekends',
+    )
     .eq('id', requestId)
     .maybeSingle()
 
@@ -1131,5 +1226,27 @@ export async function grantBridgeExemptionAction(
   revalidatePath('/leave')
   revalidatePath(`/leave/${tail}`)
   revalidatePath('/approvals')
+
+  try {
+    const applicant = await profileRecipient(req.applicant_id)
+    const refLabel = req.ref ?? req.id
+    await sendPortalEmail({
+      to: applicant ? [{ email: applicant.email, name: applicant.name }] : [],
+      subject: `[CQST/${refLabel}] Weekend/holiday exemption applied`,
+      eyebrow: 'Leave request',
+      reference: refLabel,
+      paragraphs: [
+        `The office accepted the weekend/holiday bridge exemption on your leave request for ${req.starts_on} to ${req.ends_on}.`,
+        `${bridge.exemptDays} day(s) were exempted, so the request now counts as ${adjustedTotal} day(s).`,
+      ],
+      action: { label: 'View request', path: `/leave/${tail}` },
+      template: 'leave-exemption',
+      entityType: 'leave_request',
+      entityId: req.id,
+    })
+  } catch {
+    // Notification is best-effort.
+  }
+
   return { ok: true, exemptDays: bridge.exemptDays }
 }

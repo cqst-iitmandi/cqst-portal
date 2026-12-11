@@ -14,6 +14,11 @@ export interface InstituteRecordData {
   computeTier: string | null
   tools: string[]
   labDesk: string | null
+  priorInstitution: string | null
+  highestDegree: string | null
+  orcid: string | null
+  googleScholar: string | null
+  softwareOther: string | null
   tenureEnd: string | null
   groupAdmin: boolean
   currentResidence: string | null
@@ -56,6 +61,8 @@ export function InstituteRecord({ data }: { data: InstituteRecordData }) {
     ['Personal email', data.personalEmail],
     ['Employee / staff ID', data.employeeId],
     ['Academic rank', data.academicRank],
+    ['Highest degree', data.highestDegree],
+    ['Previous institution', data.priorInstitution],
     ['Affiliation', affiliation],
     ['Group code', data.groupCode],
     ['Office / lab', data.officeLocation],
@@ -66,6 +73,9 @@ export function InstituteRecord({ data }: { data: InstituteRecordData }) {
     ['Linux username', data.linuxUsername],
     ['Compute tier', data.computeTier ? (COMPUTE_LABELS[data.computeTier] ?? data.computeTier) : null],
     ['Webpage', data.webpage],
+    ['ORCID iD', data.orcid],
+    ['Google Scholar', data.googleScholar],
+    ['Other software', data.softwareOther],
   ].filter(([, value]) => Boolean(value)) as Array<[string, string]>
 
   return (

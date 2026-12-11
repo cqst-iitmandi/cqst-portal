@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import { AlertTriangle } from 'lucide-react'
 
 import { AppShell } from '@/components/layout/app-shell'
+import { InstallBanner } from '@/components/pwa/install-banner'
 import { getSession } from '@/server/auth/session'
 
 /**
@@ -39,6 +40,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
 
   return (
     <AppShell user={user}>
+      <InstallBanner />
       {isReadOnlyLifecycle ? (
         <div
           role="status"

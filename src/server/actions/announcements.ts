@@ -9,12 +9,21 @@ import { z } from 'zod'
 import {
   ANNOUNCEMENT_KIND_VALUES,
   AUDIENCE_VALUES,
+  announcementKindLabel,
   audienceColumn,
+  audienceLabel,
   type AudiencePreset,
 } from '@/components/announcements/copy'
-import type { RoleKey } from '@/lib/rbac'
-import { createClient } from '@/lib/supabase/server'
+import { isRoleKey, type RoleKey } from '@/lib/rbac'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
+import {
+  adviseeRecipients,
+  allActiveRecipients,
+  roleRecipients,
+  sendPortalEmail,
+  type PortalRecipient,
+} from '@/server/email/notify'
 
 /**
  * Announcement mutations.
@@ -136,12 +145,90 @@ function canOversee(roles: readonly RoleKey[]): boolean {
   return canPin(roles)
 }
 
+interface PublishedAnnouncement {
+  id: string
+  slug: string | null
+  title: string
+  kind: string
+  body: string
+  audience: string
+  createdBy: string
+}
+
+/**
+ * Active members in the announcement's audience, minus its author.
+ *
+ * The stored audience column is coarse (`all | role | advisor_group | …`), so
+ * the exact role or advisor group is read from `announcement_targets`. An
+ * audience this deployment cannot resolve sends to nobody rather than to
+ * everyone: a mis-targeted mass mail is worse than a missed one.
+ */
+async function audienceRecipients(
+  announcement: PublishedAnnouncement,
+): Promise<PortalRecipient[]> {
+  const admin = createAdminClient()
+  const { data: target } = await admin
+    .from('announcement_targets')
+    .select('target_type, target_value')
+    .eq('announcement_id', announcement.id)
+    .maybeSingle()
+
+  let recipients: PortalRecipient[] = []
+
+  if (announcement.audience === 'all') {
+    recipients = await allActiveRecipients()
+  } else if (
+    target?.target_type === 'role' &&
+    target.target_value &&
+    isRoleKey(target.target_value)
+  ) {
+    recipients = await roleRecipients([target.target_value])
+  } else if (
+    target?.target_type === 'advisor_group' &&
+    target.target_value
+  ) {
+    recipients = await adviseeRecipients(target.target_value)
+  }
+
+  return recipients.filter((recipient) => recipient.id !== announcement.createdBy)
+}
+
+async function notifyAnnouncementPublished(
+  announcement: PublishedAnnouncement,
+): Promise<void> {
+  try {
+    const recipients = await audienceRecipients(announcement)
+    const excerpt =
+      announcement.body.length > 400
+        ? `${announcement.body.slice(0, 400).trimEnd()}…`
+        : announcement.body
+
+    await sendPortalEmail({
+      to: recipients.map((recipient) => ({
+        email: recipient.email,
+        name: recipient.name,
+      })),
+      subject: announcement.slug
+        ? `[CQST/${announcement.slug}] ${announcementKindLabel(announcement.kind)}: ${announcement.title}`
+        : `[CQST] ${announcementKindLabel(announcement.kind)}: ${announcement.title}`,
+      eyebrow: 'Announcement',
+      reference: announcement.slug,
+      paragraphs: [excerpt, `Audience: ${audienceLabel(announcement.audience)}.`],
+      action: { label: 'Read announcement', path: `/announcements/${announcement.id}` },
+      template: 'announcement-published',
+      entityType: 'announcement',
+      entityId: announcement.id,
+    })
+  } catch {
+    // Notifications are best-effort.
+  }
+}
+
 async function replaceTargets(
   announcementId: string,
   preset: AudiencePreset,
   actorId: string,
-): Promise<string | null> {
-  const supabase = await createClient()
+): Promise<string | null> {  const supabase = await createClient()
 
   const { error: clearError } = await supabase
     .from('announcement_targets')
@@ -228,7 +315,7 @@ export async function createAnnouncement(
         published_at: published ? new Date().toISOString() : null,
         created_by: session.id,
       })
-      .select('id')
+      .select('id, slug')
       .single()
 
     if (!error && created) {
@@ -238,6 +325,18 @@ export async function createAnnouncement(
         // A row without its targeting row is worse than no row: undo it.
         await supabase.from('announcements').delete().eq('id', created.id)
         return { ok: false, message: targetError }
+      }
+
+      if (published) {
+        await notifyAnnouncementPublished({
+          id: created.id,
+          slug: created.slug,
+          title: data.title,
+          kind: data.kind,
+          body: data.body,
+          audience: audienceColumn(data.audience),
+          createdBy: session.id,
+        })
       }
 
       revalidatePath('/announcements')
@@ -277,7 +376,7 @@ export async function updateAnnouncement(
   const supabase = await createClient()
   const { data: existing } = await supabase
     .from('announcements')
-    .select('id, status, created_by')
+    .select('id, slug, status, created_by')
     .eq('id', id)
     .maybeSingle()
 
@@ -326,6 +425,18 @@ export async function updateAnnouncement(
   const targetError = await replaceTargets(existing.id, data.audience, session.id)
   if (targetError) return { ok: false, message: targetError }
 
+  if (publishNow) {
+    await notifyAnnouncementPublished({
+      id: existing.id,
+      slug: existing.slug,
+      title: data.title,
+      kind: data.kind,
+      body: data.body,
+      audience: audienceColumn(data.audience),
+      createdBy: existing.created_by,
+    })
+  }
+
   revalidatePath('/announcements')
   revalidatePath(`/announcements/${existing.id}`)
   return { ok: true, id: existing.id }
@@ -343,7 +454,7 @@ export async function publishAnnouncement(formData: FormData): Promise<void> {
   const supabase = await createClient()
   const { data: announcement } = await supabase
     .from('announcements')
-    .select('id, status, created_by')
+    .select('id, slug, title, body_md, kind, audience, status, created_by')
     .eq('id', id)
     .maybeSingle()
 
@@ -364,6 +475,16 @@ export async function publishAnnouncement(formData: FormData): Promise<void> {
       .eq('id', announcement.id)
 
     if (error) redirect(`/announcements/${announcement.id}?error=failed`)
+
+    await notifyAnnouncementPublished({
+      id: announcement.id,
+      slug: announcement.slug,
+      title: announcement.title,
+      kind: announcement.kind,
+      body: announcement.body_md,
+      audience: announcement.audience,
+      createdBy: announcement.created_by,
+    })
   }
 
   revalidatePath('/announcements')

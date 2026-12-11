@@ -25,10 +25,12 @@ echo
 echo "--- public routes ---"
 check_code /login 200
 check_code /forgot-password 200
+check_code /join 200
+check_code /install 200
 check_code /verify/does-not-exist 404
 
 echo "--- protected routes redirect anonymous users ---"
-for p in /dashboard /leave /claims /calendar /tasks /resources /tickets /compute /chat /meetings /bookings /admin/users; do
+for p in /dashboard /leave /claims /calendar /tasks /resources /tickets /compute /chat /meetings /bookings /bugs /requests /progress /guide/server /admin/users /admin/onboarding /admin/requests /admin/bugs /admin/committees; do
   code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE$p")
   case "$code" in
     200|307|308) printf '  ok   %-28s %s\n' "$p" "$code" ;;
@@ -53,6 +55,15 @@ const expected = [
   'chat_channels',
   'chat_messages',
   'chat_channel_members',
+  'onboarding_applications',
+  'scholar_committees',
+  'scholar_committee_members',
+  'scholar_progress_reports',
+  'ta_guide_history',
+  'server_provisioning',
+  'office_requests',
+  'office_request_supporters',
+  'bug_reports',
 ]
 c.connect()
   .then(() =>

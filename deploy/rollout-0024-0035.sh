@@ -26,6 +26,11 @@ MIGRATIONS=(
   0034_onboarding_form_support.sql
   0035_committee_policy_recursion.sql
   0036_onboarding_otp_attempts.sql
+  0037_scholar_role_leave_eligibility.sql
+  0038_scholar_role_claim_eligibility.sql
+  0039_onboarding_extra_fields.sql
+  0040_office_requests.sql
+  0041_bug_reports.sql
 )
 
 cd "$APP"

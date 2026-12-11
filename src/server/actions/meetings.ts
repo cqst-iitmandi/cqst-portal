@@ -7,6 +7,11 @@ import { evaluateSlot } from '@/components/bookings/policy'
 import { createClient } from '@/lib/supabase/server'
 import { hasAnyRole } from '@/lib/rbac'
 import { getSession } from '@/server/auth/session'
+import {
+  profileRecipient,
+  profileRecipients,
+  sendPortalEmail,
+} from '@/server/email/notify'
 import type { BookingWindow } from '@/server/services/booking-policy'
 
 /**
@@ -168,6 +173,7 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
   }
 
   let roomBookingId: string | null = null
+  let roomName: string | null = null
 
   if (parsed.data.roomId) {
     const { data: room } = await supabase
@@ -179,6 +185,8 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
     if (!room || !room.active) {
       return { ok: false, message: 'That room is not available.' }
     }
+
+    roomName = room.name
 
     const horizonStart = new Date(start - EXISTING_WINDOW_MS).toISOString()
     const horizonEnd = new Date(end + EXISTING_WINDOW_MS).toISOString()
@@ -305,7 +313,7 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
       status: 'scheduled',
       called_by: session.id,
     })
-    .select('id')
+    .select('id, ref')
     .single()
 
   if (error || !meeting) {
@@ -348,6 +356,48 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
   if (roomBookingId) revalidatePath('/bookings')
   revalidatePath('/meetings')
   revalidatePath('/calendar')
+
+  // Invitees hear about the meeting once it and its guest list exist.
+  try {
+    const invitees = await profileRecipients(guestIds)
+    const caller = await profileRecipient(session.id)
+    const meetingRef = meeting.ref ?? null
+    const when = new Date(start).toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    })
+    const where = roomName
+      ? `Room: ${roomName}`
+      : parsed.data.joinUrl
+        ? 'The meeting is online; the join link is on the meeting page.'
+        : null
+
+    await sendPortalEmail({
+      to: invitees.map((recipient) => ({
+        email: recipient.email,
+        name: recipient.name,
+      })),
+      subject: meetingRef
+        ? `[CQST/${meetingRef}] Meeting invitation`
+        : '[CQST] Meeting invitation',
+      eyebrow: 'Meeting invitation',
+      reference: meetingRef,
+      paragraphs: [
+        `${caller?.name ?? 'A CQST member'} called "${parsed.data.title}" for ${when} IST.`,
+        ...(where ? [where] : []),
+        ...(parsed.data.agenda ? [`Agenda: ${parsed.data.agenda}`] : []),
+        'Open the meeting page to accept, decline or mark tentative.',
+      ],
+      action: { label: 'Open meeting', path: `/meetings/${meeting.id}` },
+      template: 'meeting-invitation',
+      entityType: 'meeting',
+      entityId: meeting.id,
+    })
+  } catch {
+    // Notifications are best-effort.
+  }
+
   return { ok: true, id: meeting.id }
 }
 
@@ -425,7 +475,7 @@ export async function cancelMeeting(id: string): Promise<ActionResult> {
 
   const { data: meeting } = await supabase
     .from('meetings')
-    .select('id, called_by, status')
+    .select('id, ref, title, starts_at, ends_at, called_by, status')
     .eq('id', id)
     .maybeSingle()
 
@@ -458,5 +508,43 @@ export async function cancelMeeting(id: string): Promise<ActionResult> {
   revalidatePath('/meetings')
   revalidatePath(`/meetings/${id}`)
   revalidatePath('/calendar')
+
+  // Everyone on the guest list (and the caller, if someone else cancelled).
+  try {
+    const { data: inviteeRows } = await supabase
+      .from('meeting_invitees')
+      .select('user_id')
+      .eq('meeting_id', meeting.id)
+
+    const userIds = [...new Set((inviteeRows ?? []).map((row) => row.user_id))]
+    if (meeting.called_by !== session.id) userIds.push(meeting.called_by)
+
+    const recipients = await profileRecipients(userIds)
+    const when = new Date(meeting.starts_at).toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    })
+
+    await sendPortalEmail({
+      to: recipients.map((recipient) => ({
+        email: recipient.email,
+        name: recipient.name,
+      })),
+      subject: meeting.ref
+        ? `[CQST/${meeting.ref}] Meeting cancelled`
+        : '[CQST] Meeting cancelled',
+      eyebrow: 'Meeting cancelled',
+      reference: meeting.ref,
+      paragraphs: [`"${meeting.title}" scheduled for ${when} IST has been cancelled.`],
+      action: { label: 'Open meetings', path: '/meetings' },
+      template: 'meeting-cancelled',
+      entityType: 'meeting',
+      entityId: meeting.id,
+    })
+  } catch {
+    // Notifications are best-effort.
+  }
+
   return { ok: true }
 }

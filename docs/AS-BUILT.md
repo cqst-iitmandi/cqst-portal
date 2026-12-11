@@ -27,6 +27,11 @@ working.
 | Onboarding | Public `/join` form with conditional faculty/scholar branches, IIT Mandi email OTP, guide approval token, office/chair approval, account creation with a single-use recovery link, automatic committee shell, server-provisioning script and a full Excel export; the office can close the form (`onboarding.enabled`) |
 | Committees & progress | DC for M.Tech (Research), APC for PhD/iPhD/Joint PhD; internal and external members; external members get a tokenized read-only review page showing only guide-approved progress reports; TA-guide history controlled by office/prof/chair |
 | Server provisioning | `deploy/setup-cqst-server.sh` (groups, Pueue, NAS, optional JupyterHub, opt-in SSH hardening) and `deploy/provision-user.sh`; the portal generates a reviewed per-user script and never executes it |
+| HPC access | Shared Pueue queues (`cpu` 4, `gpu` 1), NAS at `/srv/cqst/nas`, group accounts `cqst_prof`/`cqst_student`, role-based `/guide/server` pages built from the printable server guide, live host inventory in `docs/HPC.md` |
+| Office requests | Any CQST member raises an arrangement/procurement/maintenance/IT request; all members can record support with a comment; the office/chair decides. `CQST/REQ/YYYY/NNNN` |
+| Bug reports | In-portal bug/feature report form; office queue, status, assignee and resolution note; reporter notified |
+| PWA / install | Valid manifest and shortcuts, secure-context-only service worker registration, install instructions at `/install`, in-app banner; full install prompts still require HTTPS, which is intentionally not enabled |
+| Email coverage | `docs/EMAIL-MATRIX.md`: leave, claims, bookings, meetings, events, announcements, tickets, tasks, resources, compute, minutes and onboarding each notify the right next actor; chat sends in-app/push notifications only |
 | Directory | Active-member search over the safe `directory` view, with the approved profile photo |
 | Projects | Create, list, detail, add/approve/end members (`office` nominates `pending`; PI/co-PI/`chair`/`super_admin` approve) |
 | Admin | Accounts (all 7 roles incl. `mtech`), hold/block (with global session sign-out)/activate, role grant/revoke (`chair` & `super_admin` only), atomic `transfer_chair` RPC + session sign-out, settings view, audit rows |
@@ -64,8 +69,8 @@ Roles now cover `super_admin`, `chair`, `prof`, `resources_manager`, `office`, `
 
 ## Test coverage
 
-- Unit tests (`npm test`): 202 tests covering leave policy (IIT Mandi `4706-13` rules, Aug 1 AY, H1/H2, 10-day advance notice, 21-day stretch cap, no-clubbing, weekend/holiday bridge exemption, separate Medical/Maternity/Paternity pools, project-staff 20-day entitlement, half-day retirement), booking policy and recurrence expansion, provisioning script safety, access matrix (all roles including `mtech_coursework`, `intern`, `iphd`, `joint_phd`, `postdoc` and `resources_manager`), RBAC helpers, admin permissions, crypto, hash chain, email rendering, group mail, HTML escaping.
-- Automated RLS verification suite (`tests/rls/rls-suite.mjs`): 28 checks exercising allow **and** deny paths across all roles and profile states, including the operational tables (calendar, tasks, tickets, resources, compute, minutes, invites, chat), onboarding intake, committees, progress reports, TA history, office raise-back, returned-leave resubmission, public events and the leave exemption arithmetic.
+- Unit tests (`npm test`): 209 tests covering leave policy (IIT Mandi `4706-13` rules, Aug 1 AY, H1/H2, 10-day advance notice, 21-day stretch cap, no-clubbing, weekend/holiday bridge exemption, separate Medical/Maternity/Paternity pools, project-staff 20-day entitlement, half-day retirement), booking policy and recurrence expansion, provisioning script safety, office-request filtering, access matrix (all roles including `mtech_coursework`, `intern`, `iphd`, `joint_phd`, `postdoc` and `resources_manager`), RBAC helpers, admin permissions, crypto, hash chain, email rendering, group mail, HTML escaping.
+- Automated RLS verification suite (`tests/rls/rls-suite.mjs`): 29 checks exercising allow **and** deny paths across all roles and profile states, including the operational tables (calendar, tasks, tickets, resources, compute, minutes, invites, chat, office requests), onboarding intake, committees, progress reports, TA history, office raise-back, returned-leave resubmission, public events and the leave exemption arithmetic.
 - Playwright smoke tests: sign-in page, anonymous redirects, security headers.
 
 ## Known defects fixed during the build

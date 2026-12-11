@@ -6,6 +6,11 @@ import { z } from 'zod'
 import { hasAnyRole, isRoleKey } from '@/lib/rbac'
 import { createClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
+import {
+  profileRecipient,
+  resourceManagerRecipients,
+  sendPortalEmail,
+} from '@/server/email/notify'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const RESOURCE_MANAGERS = ['resources_manager', 'chair', 'super_admin'] as const
@@ -111,7 +116,7 @@ export async function requestResourceAction(
   const supabase = await createClient()
   const { data: resource } = await supabase
     .from('resources')
-    .select('id, requires_approval, active')
+    .select('id, code, name, requires_approval, active')
     .eq('id', parsed.data.resourceId)
     .maybeSingle()
 
@@ -138,6 +143,53 @@ export async function requestResourceAction(
     return { ok: false, message: error?.message ?? 'Could not submit resource request.' }
   }
 
+  const window = `${parsed.data.startsAt.slice(0, 10)} to ${parsed.data.endsAt.slice(0, 10)}`
+
+  try {
+    const requester = await profileRecipient(session.id)
+
+    if (status === 'pending') {
+      const managers = await resourceManagerRecipients()
+      await sendPortalEmail({
+        to: managers
+          .filter((recipient) => recipient.id !== session.id)
+          .map((recipient) => ({
+            email: recipient.email,
+            name: recipient.name,
+          })),
+        subject: `[CQST/${resource.code}] Resource request awaiting a decision`,
+        eyebrow: 'Resource request',
+        reference: resource.code,
+        paragraphs: [
+          `${requester?.name ?? 'A CQST member'} requested ${resource.name} for ${window}.`,
+          `Purpose: ${parsed.data.purpose}`,
+          'It is waiting for a decision in the resources queue.',
+        ],
+        action: { label: 'Open resources', path: '/resources' },
+        template: 'resource-request',
+        entityType: 'resource_request',
+        entityId: data.id,
+      })
+    } else {
+      await sendPortalEmail({
+        to: requester ? [{ email: requester.email, name: requester.name }] : [],
+        subject: `[CQST/${resource.code}] Resource access confirmed`,
+        eyebrow: 'Resource access',
+        reference: resource.code,
+        paragraphs: [
+          `Your request for ${resource.name} (${window}) was approved automatically.`,
+          `Purpose recorded: ${parsed.data.purpose}`,
+        ],
+        action: { label: 'Open resources', path: '/resources' },
+        template: 'resource-decision',
+        entityType: 'resource_request',
+        entityId: data.id,
+      })
+    }
+  } catch {
+    // Notifications are best-effort.
+  }
+
   revalidatePath('/resources')
   return { ok: true, id: data.id }
 }
@@ -161,6 +213,20 @@ export async function decideResourceRequestAction(
   }
 
   const supabase = await createClient()
+  const { data: request } = await supabase
+    .from('resource_requests')
+    .select('id, requester_id, resource_id, purpose, starts_at, ends_at, status')
+    .eq('id', parsed.data.requestId)
+    .maybeSingle()
+
+  if (!request) return { ok: false, message: 'That request could not be found.' }
+
+  const { data: resource } = await supabase
+    .from('resources')
+    .select('code, name')
+    .eq('id', request.resource_id)
+    .maybeSingle()
+
   const { error } = await supabase
     .from('resource_requests')
     .update({
@@ -172,6 +238,33 @@ export async function decideResourceRequestAction(
     .eq('id', parsed.data.requestId)
 
   if (error) return { ok: false, message: error.message }
+
+  // A manager's decision always reaches the requester.
+  if (isManager && request.requester_id !== session.id) {
+    try {
+      const requester = await profileRecipient(request.requester_id)
+      const reference = resource?.code ?? null
+      const window = `${request.starts_at.slice(0, 10)} to ${request.ends_at.slice(0, 10)}`
+      await sendPortalEmail({
+        to: requester ? [{ email: requester.email, name: requester.name }] : [],
+        subject: reference
+          ? `[CQST/${reference}] Resource request ${parsed.data.status}`
+          : `[CQST] Resource request ${parsed.data.status}`,
+        eyebrow: 'Resource decision',
+        reference,
+        paragraphs: [
+          `Your request for ${resource?.name ?? 'the resource'} (${window}) was ${parsed.data.status}.`,
+          ...(parsed.data.note ? [`Decision note: ${parsed.data.note}`] : []),
+        ],
+        action: { label: 'Open resources', path: '/resources' },
+        template: 'resource-decision',
+        entityType: 'resource_request',
+        entityId: request.id,
+      })
+    } catch {
+      // Notifications are best-effort.
+    }
+  }
 
   revalidatePath('/resources')
   return { ok: true }

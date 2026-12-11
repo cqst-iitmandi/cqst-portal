@@ -6,6 +6,10 @@ import { z } from 'zod'
 import { hasAnyRole } from '@/lib/rbac'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
+import {
+  profileRecipient,
+  sendPortalEmail,
+} from '@/server/email/notify'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -64,6 +68,65 @@ export async function submitMinutesAction(
 
   if (parsed.data.meetingId) revalidatePath(`/meetings/${parsed.data.meetingId}`)
   if (parsed.data.eventId) revalidatePath('/calendar')
+
+  // The conductor approves the minutes, so they are told a draft exists.
+  try {
+    const admin = createAdminClient()
+    let reference: string | null = null
+    let title = 'the session'
+    let conductorId: string | null = null
+    let path = '/meetings'
+
+    if (parsed.data.meetingId) {
+      const { data: meeting } = await admin
+        .from('meetings')
+        .select('ref, title, called_by')
+        .eq('id', parsed.data.meetingId)
+        .maybeSingle()
+      if (meeting) {
+        reference = meeting.ref
+        title = meeting.title
+        conductorId = meeting.called_by
+        path = `/meetings/${parsed.data.meetingId}`
+      }
+    } else if (parsed.data.eventId) {
+      const { data: event } = await admin
+        .from('events')
+        .select('slug, title, created_by')
+        .eq('id', parsed.data.eventId)
+        .maybeSingle()
+      if (event) {
+        reference = event.slug
+        title = event.title
+        conductorId = event.created_by
+        path = `/calendar/${event.slug}`
+      }
+    }
+
+    if (conductorId && conductorId !== session.id) {
+      const conductor = await profileRecipient(conductorId)
+      const submitter = await profileRecipient(session.id)
+      await sendPortalEmail({
+        to: conductor ? [{ email: conductor.email, name: conductor.name }] : [],
+        subject: reference
+          ? `[CQST/${reference}] Minutes awaiting approval`
+          : '[CQST] Minutes awaiting approval',
+        eyebrow: 'Minutes',
+        reference,
+        paragraphs: [
+          `${submitter?.name ?? 'A participant'} submitted minutes for "${title}".`,
+          'They are waiting for your approval.',
+        ],
+        action: { label: 'Review minutes', path },
+        template: 'minutes-submitted',
+        entityType: 'meeting_minutes',
+        entityId: data.id,
+      })
+    }
+  } catch {
+    // Notifications are best-effort.
+  }
+
   return { ok: true, id: data.id }
 }
 
@@ -83,7 +146,7 @@ export async function decideMinutesAction(
   const admin = createAdminClient()
   const { data: mom } = await admin
     .from('meeting_minutes')
-    .select('id, meeting_id, event_id')
+    .select('id, meeting_id, event_id, submitted_by, summary')
     .eq('id', parsed.data.minutesId)
     .maybeSingle()
 
@@ -133,5 +196,52 @@ export async function decideMinutesAction(
 
   if (mom.meeting_id) revalidatePath(`/meetings/${mom.meeting_id}`)
   if (mom.event_id) revalidatePath('/calendar')
+
+  // The submitter hears the conductor's decision.
+  if (mom.submitted_by !== session.id) {
+    try {
+      let reference: string | null = null
+      let path = '/meetings'
+
+      if (mom.meeting_id) {
+        const { data: meeting } = await admin
+          .from('meetings')
+          .select('ref')
+          .eq('id', mom.meeting_id)
+          .maybeSingle()
+        reference = meeting?.ref ?? null
+        path = `/meetings/${mom.meeting_id}`
+      } else if (mom.event_id) {
+        const { data: event } = await admin
+          .from('events')
+          .select('slug')
+          .eq('id', mom.event_id)
+          .maybeSingle()
+        reference = event?.slug ?? null
+        path = event?.slug ? `/calendar/${event.slug}` : '/calendar'
+      }
+
+      const submitter = await profileRecipient(mom.submitted_by)
+      await sendPortalEmail({
+        to: submitter ? [{ email: submitter.email, name: submitter.name }] : [],
+        subject: reference
+          ? `[CQST/${reference}] Minutes ${parsed.data.decision}`
+          : `[CQST] Minutes ${parsed.data.decision}`,
+        eyebrow: 'Minutes decision',
+        reference,
+        paragraphs: [
+          `Your minutes were ${parsed.data.decision} by the session conductor.`,
+          ...(parsed.data.note ? [`Note: ${parsed.data.note}`] : []),
+        ],
+        action: { label: 'View minutes', path },
+        template: 'minutes-decision',
+        entityType: 'meeting_minutes',
+        entityId: mom.id,
+      })
+    } catch {
+      // Notifications are best-effort.
+    }
+  }
+
   return { ok: true }
 }

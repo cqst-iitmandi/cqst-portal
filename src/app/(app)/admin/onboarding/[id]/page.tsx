@@ -277,6 +277,12 @@ export default async function AdminOnboardingApplicationPage({
                   <DetailField label={copy.webpage} mono>
                     {dash(row.webpage)}
                   </DetailField>
+                  <DetailField label={copy.orcid} mono>
+                    {dash(row.orcid)}
+                  </DetailField>
+                  <DetailField label={copy.googleScholar} mono>
+                    {dash(row.google_scholar)}
+                  </DetailField>
                   <DetailField label={copy.groupAdmin}>
                     {row.group_admin ? 'Yes' : 'No'}
                   </DetailField>
@@ -290,6 +296,14 @@ export default async function AdminOnboardingApplicationPage({
                   <DetailField label={copy.joinedOn}>{formatDay(row.joined_on)}</DetailField>
                   <DetailField label={copy.tenureEnd}>{formatDay(row.tenure_end)}</DetailField>
                   <DetailField label={copy.fundingSource}>{dash(row.funding_source)}</DetailField>
+                  <DetailField label={copy.priorInstitution}>{dash(row.prior_institution)}</DetailField>
+                  <DetailField label={copy.highestDegree}>{dash(row.highest_degree)}</DetailField>
+                  <DetailField label={copy.orcid} mono>
+                    {dash(row.orcid)}
+                  </DetailField>
+                  <DetailField label={copy.googleScholar} mono>
+                    {dash(row.google_scholar)}
+                  </DetailField>
                   <DetailField label={copy.guide}>
                     {guide ? `${guide.full_name} (${guide.email})` : '—'}
                   </DetailField>
@@ -356,6 +370,9 @@ export default async function AdminOnboardingApplicationPage({
                   {row.tools.length > 0
                     ? row.tools.map((tool) => labelled(TOOL_LABELS, tool)).join(', ')
                     : '—'}
+                </DetailField>
+                <DetailField label={copy.softwareOther}>
+                  {dash(row.software_other)}
                 </DetailField>
                 <DetailField label={copy.sshPublicKey} mono>
                   {dash(row.ssh_public_key)}

@@ -14,6 +14,7 @@ import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
 import type { SessionUser } from '@/server/auth/session'
 import { getEmailProvider } from '@/server/email'
+import { normalizeActionLink } from '@/server/email/action-link'
 import { brandedEmail } from '@/server/email/brand'
 import { portalAccessText } from '@/server/email/access-hint'
 import { loadOnboardingApplication } from '@/server/queries/onboarding'
@@ -134,6 +135,25 @@ function stepError(error: { message?: string } | null, label: string): string | 
 function profileGender(value: OnboardingApplicationRow['gender']): string | null {
   if (value === 'non_binary') return 'other'
   return value
+}
+
+/**
+ * A guide, co-guide or TA guide must be a live professor. The responsibility
+ * chair account is chair-only (0021) and must not guide; the chairperson uses
+ * a separate personal professor account for that.
+ */
+async function hasLiveProfRole(
+  admin: ReturnType<typeof createAdminClient>,
+  userId: string,
+): Promise<boolean> {
+  const { data } = await admin
+    .from('user_roles')
+    .select('expires_at')
+    .eq('user_id', userId)
+    .eq('role_key', 'prof')
+    .maybeSingle()
+  if (!data) return false
+  return data.expires_at === null || Date.parse(data.expires_at) > Date.now()
 }
 
 function emergencyCiphertext(row: OnboardingApplicationRow): string | null {
@@ -407,6 +427,25 @@ export async function approveOnboardingApplication(
   const preflight = provisioningPreflight(row)
   if (preflight) return { ok: false, message: preflight }
 
+  if (!isFacultyRole(row.role_key)) {
+    const guideIds = [
+      ...new Set(
+        [row.guide_id, row.co_guide_id, row.ta_guide_id].filter(
+          (value): value is string => Boolean(value),
+        ),
+      ),
+    ]
+    for (const guideId of guideIds) {
+      if (!(await hasLiveProfRole(admin, guideId))) {
+        return {
+          ok: false,
+          message:
+            'A selected guide no longer holds a live professor role. Ask the applicant to choose another CQST professor (the chair responsibility account cannot guide).',
+        }
+      }
+    }
+  }
+
   const now = new Date().toISOString()
   const today = todayISO()
   const warnings: string[] = []
@@ -485,6 +524,11 @@ export async function approveOnboardingApplication(
       compute_tier: row.compute_tier,
       tools: row.tools,
       lab_desk: row.lab_desk,
+      prior_institution: row.prior_institution,
+      highest_degree: row.highest_degree,
+      orcid: row.orcid,
+      google_scholar: row.google_scholar,
+      software_other: row.software_other,
       photo_path: row.photo_path,
       id_card_path: row.id_card_path,
       joined_on: row.joined_on ?? today,
@@ -873,7 +917,9 @@ export async function approveOnboardingApplication(
     email: row.institute_email,
     options: { redirectTo: `${env.appUrl}/reset-password` },
   })
-  const link = linkData?.properties?.action_link ?? null
+  const link = linkData?.properties?.action_link
+    ? normalizeActionLink(linkData.properties.action_link)
+    : null
 
   if (linkError || !link) {
     mailWarning =

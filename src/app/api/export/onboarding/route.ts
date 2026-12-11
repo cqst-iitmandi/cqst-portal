@@ -24,7 +24,7 @@ export const dynamic = 'force-dynamic'
  */
 
 const APPLICATION_COLUMNS =
-  'id, ref, status, full_name, institute_email, personal_email, phone, role_key, affiliation, affiliation_other, emergency_name, emergency_relation, emergency_phone, employee_id, academic_rank, group_name, group_code, research_domains, office_location, webpage, projects, group_admin, roll_number, joined_on, tenure_end, guide_id, co_guide_id, project_id, funding_source, date_of_birth, gender, blood_group, current_residence, requested_resources, linux_username, ssh_public_key, compute_tier, tools, lab_desk, safety_accepted, data_policy_accepted, email_verified_at, guide_approved_at, office_decision, office_note, decided_by, decided_at, created_user_id, provisioning_status, created_at' as const
+  'id, ref, status, full_name, institute_email, personal_email, phone, role_key, affiliation, affiliation_other, emergency_name, emergency_relation, emergency_phone, employee_id, academic_rank, group_name, group_code, research_domains, office_location, webpage, projects, group_admin, roll_number, joined_on, tenure_end, guide_id, co_guide_id, project_id, funding_source, date_of_birth, gender, blood_group, current_residence, prior_institution, highest_degree, orcid, google_scholar, software_other, requested_resources, linux_username, ssh_public_key, compute_tier, tools, lab_desk, safety_accepted, data_policy_accepted, email_verified_at, guide_approved_at, office_decision, office_note, decided_by, decided_at, created_user_id, provisioning_status, created_at' as const
 
 const COLUMNS = [
   { header: 'Ref', width: 120 },
@@ -38,11 +38,15 @@ const COLUMNS = [
   { header: 'Emergency contact', width: 190 },
   { header: 'Employee id', width: 105 },
   { header: 'Academic rank', width: 125 },
+  { header: 'Previous institution', width: 170 },
+  { header: 'Highest degree', width: 125 },
   { header: 'Group name', width: 160 },
   { header: 'Group code', width: 95 },
   { header: 'Research domains', width: 200 },
   { header: 'Office', width: 120 },
   { header: 'Webpage', width: 180 },
+  { header: 'ORCID iD', width: 150 },
+  { header: 'Google Scholar', width: 200 },
   { header: 'Projects', width: 240 },
   { header: 'Group admin', width: 80 },
   { header: 'Roll number', width: 105 },
@@ -62,6 +66,7 @@ const COLUMNS = [
   { header: 'SSH public key', width: 260 },
   { header: 'Compute tier', width: 105 },
   { header: 'Tools', width: 180 },
+  { header: 'Other software', width: 180 },
   { header: 'Lab desk', width: 100 },
   { header: 'Declarations', width: 180 },
   { header: 'Email verified', width: 125 },
@@ -238,11 +243,15 @@ export async function GET(): Promise<Response> {
       emergency,
       row.employee_id ?? '',
       row.academic_rank ?? '',
+      row.prior_institution ?? '',
+      row.highest_degree ?? '',
       row.group_name ?? '',
       row.group_code ?? '',
       row.research_domains.join(', '),
       row.office_location ?? '',
       row.webpage ?? '',
+      row.orcid ?? '',
+      row.google_scholar ?? '',
       projectsText(row.projects),
       yesNo(row.group_admin),
       row.roll_number ?? '',
@@ -264,6 +273,7 @@ export async function GET(): Promise<Response> {
       row.ssh_public_key ?? '',
       labelled(COMPUTE_TIER_LABELS, row.compute_tier),
       row.tools.map((tool) => labelled(TOOL_LABELS, tool)).join(', '),
+      row.software_other ?? '',
       row.lab_desk ?? '',
       `Safety: ${yesNo(row.safety_accepted)}; Data policy: ${yesNo(row.data_policy_accepted)}`,
       timestamp(row.email_verified_at),

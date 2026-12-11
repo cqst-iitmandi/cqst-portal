@@ -24,7 +24,7 @@ export default async function ProfilePage() {
   const { data: record } = await supabase
     .from('profiles')
     .select(
-      'personal_email, employee_id, academic_rank, affiliation, affiliation_other, research_domains, office_location, webpage, group_code, linux_username, compute_tier, tools, lab_desk, tenure_end, group_admin, current_residence, ta_guide_id',
+      'personal_email, employee_id, academic_rank, affiliation, affiliation_other, research_domains, office_location, webpage, group_code, linux_username, compute_tier, tools, lab_desk, prior_institution, highest_degree, orcid, google_scholar, software_other, tenure_end, group_admin, current_residence, ta_guide_id',
     )
     .eq('id', session.id)
     .maybeSingle()
@@ -97,6 +97,11 @@ export default async function ProfilePage() {
               computeTier: record?.compute_tier ?? null,
               tools: record?.tools ?? [],
               labDesk: record?.lab_desk ?? null,
+              priorInstitution: record?.prior_institution ?? null,
+              highestDegree: record?.highest_degree ?? null,
+              orcid: record?.orcid ?? null,
+              googleScholar: record?.google_scholar ?? null,
+              softwareOther: record?.software_other ?? null,
               tenureEnd: record?.tenure_end ?? null,
               groupAdmin: record?.group_admin ?? false,
               currentResidence: record?.current_residence ?? null,

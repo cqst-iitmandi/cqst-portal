@@ -55,7 +55,7 @@ export default async function JoinPage() {
       const { data: grants } = await admin
         .from('user_roles')
         .select('user_id, expires_at')
-        .in('role_key', ['prof', 'chair'])
+        .in('role_key', ['prof'])
 
       const profIds = [
         ...new Set(

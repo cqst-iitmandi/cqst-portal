@@ -60,6 +60,19 @@ export default async function GuidePage({
         </p>
       </header>
 
+      <Link
+        href="/guide/server"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-sm border border-line bg-surface px-4 py-3 transition-colors hover:border-line-strong hover:bg-paper"
+      >
+        <div>
+          <p className="text-[13px] font-semibold text-ink">Server &amp; HPC access</p>
+          <p className="mt-0.5 text-[12px] text-ink-500">
+            SSH, Pueue queues, NAS, fair-use limits, installed software and who provisions accounts.
+          </p>
+        </div>
+        <span className="text-[12px] font-medium text-gold-700">Open guide →</span>
+      </Link>
+
       <section aria-labelledby="your-role" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">

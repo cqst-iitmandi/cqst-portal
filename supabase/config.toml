@@ -67,13 +67,14 @@ allowed_mime_types = ["application/pdf"]
 
 [auth]
 enabled = true
-site_url = "http://localhost:3000"
+site_url = "http://172.18.72.31:3000"
 additional_redirect_urls = [
-  "http://localhost:3000/auth/callback",
-  "http://localhost:3000/login",
-  "http://localhost:3000/reset-password",
-  "http://localhost:3000/invite",
-  "http://localhost:3000/onboarding",
+  "http://172.18.72.31:3000/auth/callback",
+  "http://172.18.72.31:3000/login",
+  "http://172.18.72.31:3000/reset-password",
+  "http://172.18.72.31:3000/invite",
+  "http://172.18.72.31:3000/onboarding",
+  "http://172.18.72.31:3000/join",
 ]
 jwt_expiry = 3600
 enable_refresh_token_rotation = true
