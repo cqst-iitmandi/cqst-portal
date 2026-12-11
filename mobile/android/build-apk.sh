@@ -47,6 +47,7 @@ mkdir -p "$BUILD/gen" "$BUILD/obj" "$BUILD/dex"
 
 cd "$PROJECT"
 "$BT/aapt" package -f -m -J "$BUILD/gen" -M AndroidManifest.xml \
+  -S "$PROJECT/res" \
   -I "$ANDROID_JAR" -F "$BUILD/unsigned.apk"
 
 javac -source 8 -target 8 -Xlint:-options \

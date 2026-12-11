@@ -121,8 +121,8 @@ repquota -s /
 
 ## Mobile app
 
-- Signed Android WebView APK: `/downloads/CQST_Portal.apk` on the portal and
-  `/opt/cqst-mobile/CQST_Portal.apk` on the host.
+- Signed Android WebView APK (v1.1, CQST launcher icon):
+  `/downloads/CQST_Portal.apk` on the portal and `/opt/cqst-mobile/CQST_Portal.apk` on the host.
 - Build: `bash mobile/android/build-apk.sh`. The signing key is
   `/opt/cqst-mobile/cqst.keystore` (root 0600); keep it to ship updates.
 - iPhone/desktop use Add to Home Screen; full PWA install still needs HTTPS, which is intentionally

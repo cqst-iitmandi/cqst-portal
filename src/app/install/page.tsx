@@ -73,12 +73,13 @@ export default function InstallPage() {
             <div>
               <p className="font-display text-lg text-ink">Android app (signed APK)</p>
               <p className="mt-1 text-[12px] leading-relaxed text-ink-500">
-                A small app shell around the same portal. It works on the campus HTTP
-                address, covers the full screen, and does not need an app store.
+                Version 1.1, with the CQST logo as the launcher icon. A small app shell
+                around the same portal. It works on the campus HTTP address, covers the
+                full screen, and does not need an app store.
               </p>
             </div>
             <a
-              href="/downloads/CQST_Portal.apk"
+              href="/downloads/CQST_Portal.apk?v=1.1"
               download="CQST_Portal.apk"
               className={buttonVariants({ variant: 'primary', size: 'sm' })}
             >
