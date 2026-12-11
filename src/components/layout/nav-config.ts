@@ -8,6 +8,7 @@ import {
   Cpu,
   DoorOpen,
   FileText,
+  FlaskConical,
   FolderKanban,
   GraduationCap,
   KanbanSquare,
@@ -135,6 +136,12 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     items: [
       { href: '/guide', label: 'Roles & guide', icon: BookOpen, roles: EVERYONE },
       { href: '/guide/server', label: 'Server & HPC', icon: Server, roles: EVERYONE },
+      {
+        href: '/guide/server/jupyter',
+        label: 'Jupyter notebooks',
+        icon: FlaskConical,
+        roles: EVERYONE,
+      },
     ],
   },
 ]

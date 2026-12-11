@@ -9,6 +9,7 @@ import {
   GuideTable,
 } from '@/components/guide/blocks'
 import { GuidePage } from '@/components/guide/guide-page'
+import { buttonVariants } from '@/components/ui/button'
 import { requirePageAccess } from '@/server/auth/guard'
 
 export const metadata: Metadata = { title: 'Jupyter notebooks' }
@@ -42,10 +43,21 @@ export default async function JupyterGuidePage() {
         <GuideNote title="Browser option: JupyterHub" tone="ok">
           <p>
             Open <code>http://172.18.72.31:8000</code> and sign in as{' '}
-            <code>cqst_prof</code> or <code>cqst_student</code>. It runs over the campus
-            HTTP network, so treat the password as visible on the LAN. Because the login
+            <code>cqst_prof</code> or <code>cqst_student</code> — the shared server
+            account, not your portal email and password. It runs over the campus HTTP
+            network, so treat the password as visible on the LAN. Because the login
             accounts are shared, notebooks are shared too; the private tunnel recipe below
             remains the better choice for sensitive work.
+          </p>
+          <p>
+            <a
+              href="http://172.18.72.31:8000"
+              target="_blank"
+              rel="noreferrer"
+              className={buttonVariants({ variant: 'primary', size: 'sm' })}
+            >
+              Open JupyterHub
+            </a>
           </p>
         </GuideNote>
         <GuideTable

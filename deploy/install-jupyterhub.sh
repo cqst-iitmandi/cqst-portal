@@ -84,6 +84,14 @@ SERVICE
 systemctl daemon-reload
 systemctl enable --now jupyterhub.service
 
+# Match the portal's campus firewall ranges; without this the service is healthy
+# on loopback but unreachable from the LAN.
+if command -v ufw >/dev/null 2>&1; then
+  ufw allow from 10.0.0.0/8 to any port 8000 proto tcp >/dev/null 2>&1 || true
+  ufw allow from 172.16.0.0/12 to any port 8000 proto tcp >/dev/null 2>&1 || true
+  ufw allow from 192.168.0.0/16 to any port 8000 proto tcp >/dev/null 2>&1 || true
+fi
+
 sleep 3
 systemctl --no-pager --lines=20 status jupyterhub.service || true
 echo "--- listen ---"

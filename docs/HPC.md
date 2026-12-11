@@ -85,6 +85,8 @@ repquota -s /
 ## JupyterHub
 
 - URL: `http://172.18.72.31:8000` (campus network only, no TLS by instruction).
+- Firewall: UFW allows `8000/tcp` from `10.0.0.0/8`, `172.16.0.0/12` and
+  `192.168.0.0/16`, the same ranges as the portal on 3000.
 - Allowed logins: `cqst_prof` and `cqst_student` with their shared passwords.
 - Runs as `root` only to spawn the per-user server; notebooks run as the login account.
 - Because the accounts are shared, two people signing in as `cqst_student` share one notebook
