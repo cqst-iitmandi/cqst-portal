@@ -50,6 +50,9 @@ Follow-up to the beta setup, using the host administrator login `user` (sudo) on
   professor profile, `prof` role and research group, then cleanly removed itself. The missing
   group was traced to inserting `prof_groups` before its `profiles` row and fixed.
 - **Android APK:** signed WebView app built with the Debian Android SDK, served at
-  `/downloads/CQST_Portal.apk` (SHA-256 in the deploy log).
+  `/downloads/CQST_Portal.apk` (SHA-256 `ac42ddb6…93c2eb4`).
+- **Office login:** the office password was reset and emailed to `cqstoffice@iitmandi.ac.in`; a
+  Supabase password grant returned an access token with no MFA step. The chair and super-admin
+  accounts were left unchanged.
 - **Final state:** exactly three accounts remain (`super_admin`, `office`, `chair`); portal health
-  green; no HTTPS, no GitHub Actions.
+  green; Pueue helpers, quotas, JupyterHub and backups verified; no HTTPS, no GitHub Actions.
