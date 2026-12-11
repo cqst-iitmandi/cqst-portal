@@ -15,6 +15,7 @@ import {
   computeTotalDays,
   findOverlap,
   isFinal,
+  LEAVE_TYPES,
   leaveRequestSchema,
   leaveTypesForRoles,
   type LeaveWindow,
@@ -147,11 +148,10 @@ describe('academic calendar (IIT Mandi Clause 3: 1 August – 31 July)', () => {
 })
 
 describe('sanctioningAuthorityFor (Clause 15)', () => {
-  it('assigns Chairperson for personal, casual, vacation and half_day', () => {
+  it('assigns Chairperson for personal, casual and vacation', () => {
     expect(sanctioningAuthorityFor('personal')).toBe('chair')
     expect(sanctioningAuthorityFor('casual')).toBe('chair')
     expect(sanctioningAuthorityFor('vacation')).toBe('chair')
-    expect(sanctioningAuthorityFor('half_day')).toBe('chair')
   })
 
   it('assigns Dean (Academics) for medical, maternity, paternity, special, duty and research', () => {
@@ -289,8 +289,8 @@ describe('checkAdvanceNotice (Clause 1: 10-day rule)', () => {
     expect(pass.ok).toBe(true)
   })
 
-  it('requires 0 days advance notice for medical, special, casual and half_day', () => {
-    for (const leaveType of ['medical', 'special', 'casual', 'half_day'] as const) {
+  it('requires 0 days advance notice for medical, special and casual', () => {
+    for (const leaveType of ['medical', 'special', 'casual'] as const) {
       expect(
         checkAdvanceNotice({ leaveType, startsOn: '2026-12-01' }, '2026-12-01').ok,
       ).toBe(true)
@@ -561,7 +561,6 @@ describe('validateLeaveRequest', () => {
       'maternity',
       'paternity',
       'special',
-      'half_day',
     ])
     expect(leaveTypesForRoles(['prof']).map((t) => t.key)).toEqual([
       'casual',
@@ -569,7 +568,6 @@ describe('validateLeaveRequest', () => {
       'duty',
       'vacation',
       'special',
-      'half_day',
     ])
   })
 
@@ -590,20 +588,61 @@ describe('validateLeaveRequest', () => {
     }
   })
 
-  it('rejects a half day that spans more than one date', () => {
+  it('no longer offers half-day leave to new requests', () => {
+    expect(LEAVE_TYPES).not.toContain('half_day')
+    expect(leaveTypesForRoles(['phd']).map((t) => t.key)).not.toContain('half_day')
+    expect(leaveTypesForRoles(['prof']).map((t) => t.key)).not.toContain('half_day')
+  })
+
+  it('rejects a request with a half-day start mark', () => {
     const result = validateLeaveRequest(
       {
-        leaveType: 'half_day',
+        leaveType: 'personal',
         startsOn: '2026-12-18',
-        endsOn: '2026-12-19',
+        endsOn: '2026-12-20',
         halfDayStart: true,
       },
-      base,
+      { ...base, applicantRoles: ['phd'] },
     )
     expect(result.ok).toBe(false)
     if (!result.ok) {
-      expect(result.issues.some((i) => i.code === 'half_day_shape')).toBe(true)
+      const issue = result.issues.find((i) => i.code === 'half_day_removed')
+      expect(issue?.field).toBe('dates')
+      expect(issue?.message).toBe(
+        'Half-day leave is no longer offered. Choose a full day.',
+      )
     }
+  })
+
+  it('rejects a request with a half-day end mark', () => {
+    const result = validateLeaveRequest(
+      {
+        leaveType: 'personal',
+        startsOn: '2026-12-18',
+        endsOn: '2026-12-20',
+        halfDayEnd: true,
+      },
+      { ...base, applicantRoles: ['phd'] },
+    )
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.issues.some((i) => i.code === 'half_day_removed')).toBe(true)
+    }
+  })
+
+  it('still accepts a whole-day request with both flags explicitly false', () => {
+    const result = validateLeaveRequest(
+      {
+        leaveType: 'personal',
+        startsOn: '2026-12-18',
+        endsOn: '2026-12-20',
+        halfDayStart: false,
+        halfDayEnd: false,
+      },
+      { ...base, applicantRoles: ['phd'] },
+    )
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.days).toBe(3)
   })
 
   it('reports overlap and quota together', () => {

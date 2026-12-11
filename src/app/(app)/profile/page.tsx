@@ -5,8 +5,10 @@ import { ArrowUpRight } from 'lucide-react'
 
 import { AdvisorPanel } from '@/components/profile/advisor-panel'
 import { PROFILE_COPY } from '@/components/profile/copy'
+import { InstituteRecord } from '@/components/profile/institute-record'
 import { ProfileForm } from '@/components/profile/profile-form'
 import { ProfileSummary } from '@/components/profile/profile-summary'
+import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
 import { readOwnProfile } from '@/server/actions/profile'
 
@@ -17,6 +19,25 @@ export default async function ProfilePage() {
   const profile = await readOwnProfile()
 
   if (!profile) redirect('/login')
+
+  const supabase = await createClient()
+  const { data: record } = await supabase
+    .from('profiles')
+    .select(
+      'personal_email, employee_id, academic_rank, affiliation, affiliation_other, research_domains, office_location, webpage, group_code, linux_username, compute_tier, tools, lab_desk, tenure_end, group_admin, current_residence, ta_guide_id',
+    )
+    .eq('id', session.id)
+    .maybeSingle()
+
+  let taGuideName: string | null = null
+  if (record?.ta_guide_id) {
+    const { data: taGuide } = await supabase
+      .from('profiles')
+      .select('full_name')
+      .eq('id', record.ta_guide_id)
+      .maybeSingle()
+    taGuideName = taGuide?.full_name ?? null
+  }
 
   return (
     <div className="space-y-7">
@@ -61,6 +82,27 @@ export default async function ProfilePage() {
 
         <div className="space-y-5 xl:sticky xl:top-24">
           <AdvisorPanel profile={profile} />
+          <InstituteRecord
+            data={{
+              personalEmail: record?.personal_email ?? null,
+              employeeId: record?.employee_id ?? null,
+              academicRank: record?.academic_rank ?? null,
+              affiliation: record?.affiliation ?? 'cqst',
+              affiliationOther: record?.affiliation_other ?? null,
+              researchDomains: record?.research_domains ?? [],
+              officeLocation: record?.office_location ?? null,
+              webpage: record?.webpage ?? null,
+              groupCode: record?.group_code ?? null,
+              linuxUsername: record?.linux_username ?? null,
+              computeTier: record?.compute_tier ?? null,
+              tools: record?.tools ?? [],
+              labDesk: record?.lab_desk ?? null,
+              tenureEnd: record?.tenure_end ?? null,
+              groupAdmin: record?.group_admin ?? false,
+              currentResidence: record?.current_residence ?? null,
+              taGuideName,
+            }}
+          />
         </div>
       </div>
     </div>

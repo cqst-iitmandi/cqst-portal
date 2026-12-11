@@ -10,7 +10,7 @@ Every leave request you submit goes to your Faculty Advisor first and then to th
 
 1. **Open Dashboard.** Check the academic year (1 August – 31 July), the notifications prompt, and "Next at CQST" so you know what is happening.
 2. **Open Leave.** Read the Balance card carefully: used, pending and available against your 30-day annual Personal Leave quota (plus your separate 30-day Medical Leave pool). Pending days count against the quota.
-3. **Open Leave → New request.** Fill in nothing yet; read the fields once so you know what a request needs: type, From, To, half-day, leaving-station toggle with destination and contact, TA duty arrangement, prior-sanction declaration, and reason.
+3. **Open Leave → New request.** Fill in nothing yet; read the fields once so you know what a request needs: type, From, To, leaving-station toggle with destination and contact, TA duty arrangement, prior-sanction declaration, and reason.
 4. **Open Directory.** Check your name, designation, project and advisor. If your advisor is wrong, ask the office; you cannot change it yourself.
 5. **Open Calendar.** Find the next talk or defence and subscribe to the ICS feed if you use a calendar app.
 6. **Open Hall booking.** Read the availability grid and the buffer rule so your first booking does not collide with a seminar.
@@ -47,7 +47,7 @@ Every leave request you submit goes to your Faculty Advisor first and then to th
 
 1. **Open Leave** and choose **New request**.
 2. Pick the leave type. Non-emergency Personal, Duty, Research, Maternity and Paternity requests must be submitted at least **10 days prior** to the start date (or declare an emergency exception with a written reason).
-3. Set **From** and **To**, and tick half-day if it applies. Personal Leave has a **21-day continuous stretch cap** per semester, and different leave types cannot be clubbed across strictly adjacent calendar days (weekends/holidays may be prefixed or suffixed).
+3. Set **From** and **To**. Personal Leave has a **21-day continuous stretch cap** per semester, and different leave types cannot be clubbed across strictly adjacent calendar days (weekends/holidays may be prefixed or suffixed).
 4. Write the reason. Be specific enough for your advisor to decide without asking: what, where and why.
 5. Complete station-leave details (destination and contact number are mandatory if leaving station), TA duty arrangement (if applicable), and acknowledge the prior-sanction rule (do not leave campus before sanction).
 6. Check the summary: this request's days, available now, and the balance after it (Medical, Maternity 180 d, Paternity 15 d, Duty and Research do not deduct from your 30-day Personal Leave).

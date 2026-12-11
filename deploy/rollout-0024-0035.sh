@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  CQST Portal - rollout for the centre-operations wave (0024-0032)
+#  CQST Portal - rollout for the centre-operations wave (0024-0035)
 #
 #  Run on the server after app.tgz has been uploaded:
-#      bash deploy/rollout-0024-0032.sh
+#      bash deploy/rollout-0024-0035.sh
 #
 #  Applies the new migrations in order, builds, restarts PM2 and checks health.
 #  Safe to re-run: every migration is idempotent.
@@ -22,6 +22,9 @@ MIGRATIONS=(
   0030_leave_raise_back_guard.sql
   0031_public_event_audience.sql
   0032_project_staff_entitlement.sql
+  0033_onboarding_and_committees.sql
+  0034_onboarding_form_support.sql
+  0035_committee_policy_recursion.sql
 )
 
 cd "$APP"

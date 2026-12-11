@@ -31,9 +31,13 @@ export type RoleKey =
   | 'resources_manager'
   | 'office'
   | 'phd'
+  | 'iphd'
+  | 'joint_phd'
   | 'mtech'
+  | 'mtech_coursework'
   | 'postdoc'
   | 'project_staff'
+  | 'intern'
 
 export type ProfileStatus =
   | 'active'
@@ -84,6 +88,26 @@ export type ProfileRow = {
   department: string | null
   roll_number: string | null
   phone_enc: string | null
+  personal_email: string | null
+  employee_id: string | null
+  academic_rank: string | null
+  affiliation: string
+  affiliation_other: string | null
+  research_domains: string[]
+  office_location: string | null
+  webpage: string | null
+  group_code: string | null
+  linux_username: string | null
+  ssh_public_key: string | null
+  compute_tier: string | null
+  tools: string[]
+  lab_desk: string | null
+  photo_path: string | null
+  id_card_path: string | null
+  tenure_end: string | null
+  ta_guide_id: string | null
+  group_admin: boolean
+  current_residence: string | null
   address_enc: string | null
   emergency_contact_enc: string | null
   bank_account_enc: string | null
@@ -139,6 +163,7 @@ export type AdvisorAssignmentRow = {
 export type ProfGroupRow = {
   id: string
   name: string
+  code: string | null
   advisor_id: string
   description: string | null
   created_at: string
@@ -1054,6 +1079,148 @@ export type ChatChannelMemberRow = {
   created_at: string
 }
 
+export type OnboardingStatus =
+  | 'draft'
+  | 'email_verification'
+  | 'guide_pending'
+  | 'office_review'
+  | 'approved'
+  | 'rejected'
+  | 'withdrawn'
+  | 'expired'
+
+export type OnboardingApplicationRow = {
+  id: string
+  ref: string | null
+  status: OnboardingStatus
+  full_name: string
+  institute_email: string
+  personal_email: string
+  phone: string
+  role_key: RoleKey
+  affiliation: 'cqst' | 'sps' | 'scee' | 'smss' | 'other'
+  affiliation_other: string | null
+  emergency_name: string | null
+  emergency_relation: string | null
+  emergency_phone: string | null
+  employee_id: string | null
+  academic_rank: string | null
+  group_name: string | null
+  group_code: string | null
+  research_domains: string[]
+  office_location: string | null
+  webpage: string | null
+  projects: Json
+  group_admin: boolean
+  roll_number: string | null
+  joined_on: string | null
+  tenure_end: string | null
+  guide_id: string | null
+  co_guide_id: string | null
+  ta_guide_id: string | null
+  group_id: string | null
+  project_id: string | null
+  funding_source: string | null
+  date_of_birth: string | null
+  gender: 'male' | 'female' | 'non_binary' | 'prefer_not_to_say' | null
+  blood_group: string | null
+  current_residence: string | null
+  requested_resources: string[]
+  linux_username: string | null
+  ssh_public_key: string | null
+  compute_tier: 'cpu' | 'gpu' | 'high_memory' | null
+  tools: string[]
+  lab_desk: string | null
+  photo_path: string | null
+  id_card_path: string | null
+  safety_accepted: boolean
+  data_policy_accepted: boolean
+  email_otp_hash: string | null
+  email_otp_expires_at: string | null
+  email_verified_at: string | null
+  guide_token: string | null
+  guide_approved_at: string | null
+  guide_note: string | null
+  office_decision: 'approved' | 'rejected' | null
+  office_note: string | null
+  decided_by: string | null
+  decided_at: string | null
+  created_user_id: string | null
+  provisioning_status: 'none' | 'pending' | 'scripted' | 'applied' | 'failed'
+  created_at: string
+  updated_at: string
+}
+
+export type ScholarCommitteeRow = {
+  id: string
+  scholar_id: string
+  kind: 'dc' | 'apc'
+  status: 'active' | 'closed'
+  created_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type ScholarCommitteeMemberRow = {
+  id: string
+  committee_id: string
+  user_id: string | null
+  external_name: string | null
+  external_email: string | null
+  external_affiliation: string | null
+  external_title: string | null
+  member_role: 'chair' | 'member' | 'co_guide' | 'guide'
+  access_token: string | null
+  token_expires_at: string | null
+  added_by: string | null
+  created_at: string
+}
+
+export type ScholarProgressReportRow = {
+  id: string
+  scholar_id: string
+  period_label: string
+  period_start: string | null
+  period_end: string | null
+  summary: string
+  file_path: string | null
+  status: 'submitted' | 'approved' | 'returned'
+  guide_id: string | null
+  guide_note: string | null
+  approved_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type TaGuideHistoryRow = {
+  id: string
+  scholar_id: string
+  ta_guide_id: string
+  effective_from: string
+  effective_to: string | null
+  changed_by: string | null
+  reason: string | null
+  created_at: string
+}
+
+export type ServerProvisioningRow = {
+  id: string
+  user_id: string
+  application_id: string | null
+  linux_username: string
+  ssh_public_key: string | null
+  compute_tier: 'cpu' | 'gpu' | 'high_memory' | null
+  requested_resources: string[]
+  tools: string[]
+  status: 'pending' | 'scripted' | 'applied' | 'failed'
+  script: string | null
+  applied_by: string | null
+  applied_at: string | null
+  notes: string | null
+  created_at: string
+  updated_at: string
+}
+
 export type MeetingStatus = 'scheduled' | 'cancelled' | 'completed'
 export type MeetingResponse = 'pending' | 'accepted' | 'declined' | 'tentative'
 
@@ -1549,6 +1716,52 @@ export type Database = {
         Row: ChatChannelMemberRow
         Insert: InsertShape<ChatChannelMemberRow, 'channel_id' | 'user_id'>
         Update: Partial<ChatChannelMemberRow>
+        Relationships: []
+      }
+      onboarding_applications: {
+        Row: OnboardingApplicationRow
+        Insert: InsertShape<
+          OnboardingApplicationRow,
+          | 'full_name'
+          | 'institute_email'
+          | 'personal_email'
+          | 'phone'
+          | 'role_key'
+        >
+        Update: Partial<OnboardingApplicationRow>
+        Relationships: []
+      }
+      scholar_committees: {
+        Row: ScholarCommitteeRow
+        Insert: InsertShape<ScholarCommitteeRow, 'scholar_id' | 'kind'>
+        Update: Partial<ScholarCommitteeRow>
+        Relationships: []
+      }
+      scholar_committee_members: {
+        Row: ScholarCommitteeMemberRow
+        Insert: InsertShape<ScholarCommitteeMemberRow, 'committee_id'>
+        Update: Partial<ScholarCommitteeMemberRow>
+        Relationships: []
+      }
+      scholar_progress_reports: {
+        Row: ScholarProgressReportRow
+        Insert: InsertShape<
+          ScholarProgressReportRow,
+          'scholar_id' | 'period_label' | 'summary'
+        >
+        Update: Partial<ScholarProgressReportRow>
+        Relationships: []
+      }
+      ta_guide_history: {
+        Row: TaGuideHistoryRow
+        Insert: InsertShape<TaGuideHistoryRow, 'scholar_id' | 'ta_guide_id'>
+        Update: Partial<TaGuideHistoryRow>
+        Relationships: []
+      }
+      server_provisioning: {
+        Row: ServerProvisioningRow
+        Insert: InsertShape<ServerProvisioningRow, 'user_id' | 'linux_username'>
+        Update: Partial<ServerProvisioningRow>
         Relationships: []
       }
     }

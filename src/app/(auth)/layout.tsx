@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import type { ReactNode } from 'react'
-import { Wordmark } from '@/components/brand/wordmark'
+import { BrandHeader } from '@/components/layout/brand-header'
 
 export const metadata: Metadata = {
   title: {
@@ -22,8 +22,10 @@ export default function AuthLayout({ children }: { children: ReactNode }) {
         className="pointer-events-none absolute inset-0 paper-grain opacity-70"
       />
 
-      <header className="relative z-10 flex justify-center px-6 pt-10 sm:pt-14">
-        <Wordmark className="h-12 sm:h-14" priority />
+      <header className="relative z-10 border-b border-line">
+        <div className="mx-auto w-full max-w-3xl px-5 py-4 sm:px-6 sm:py-5">
+          <BrandHeader preload />
+        </div>
       </header>
 
       <main className="relative z-10 flex flex-1 items-center justify-center px-5 py-10 sm:px-6">

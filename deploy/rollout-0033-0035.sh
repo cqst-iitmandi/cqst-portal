@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  CQST Portal - delta rollout 0033-0035 (onboarding + committees)
+#  Production is at 0032; run this after app.tgz has been uploaded.
+# =============================================================================
+set -euo pipefail
+
+APP=/opt/cqst-services/cqst-portal
+DB=postgresql://postgres:postgres@127.0.0.1:54322/postgres
+MIGRATIONS=(
+  0033_onboarding_and_committees.sql
+  0034_onboarding_form_support.sql
+  0035_committee_policy_recursion.sql
+)
+
+cd "$APP"
+
+rm -rf tests/e2e playwright.config.ts "src/app/verify/[ref]"
+
+echo "--- migrations present and non-empty ---"
+for f in "${MIGRATIONS[@]}"; do
+  test -s "supabase/migrations/$f" || { echo "missing or empty: $f"; exit 1; }
+  printf '  %-55s %s bytes\n' "$f" "$(wc -c < "supabase/migrations/$f")"
+done
+
+echo "--- applying migrations ---"
+for f in "${MIGRATIONS[@]}"; do
+  echo "-> $f"
+  DATABASE_URL="$DB" node scripts/apply-sql.mjs "supabase/migrations/$f" 2>&1 | tail -3
+done
+
+echo "--- install, build, restart ---"
+npm ci --no-audit --no-fund >/tmp/cqst-npm-ci.log 2>&1 || { tail -30 /tmp/cqst-npm-ci.log; exit 1; }
+npm run build >/tmp/cqst-build.log 2>&1 || { tail -40 /tmp/cqst-build.log; exit 1; }
+
+pm2 restart cqst-nextjs >/dev/null
+sleep 5
+
+echo "--- health ---"
+curl -fsS http://127.0.0.1:3000/api/health
+echo
+pm2 list | sed -n '1,8p'

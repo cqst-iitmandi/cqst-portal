@@ -109,6 +109,24 @@ docker exec -i supabase_db_cqst-portal pg_restore -U postgres -d postgres --clea
 - The app container runs read-only, drops all capabilities, and runs as a non-root user.
 - Caddy sets `X-Frame-Options: DENY`, `nosniff`, and a strict referrer policy.
 
+## Workstation accounts and fair-use queues
+
+The portal only *generates* per-user scripts — it never connects to the server or
+runs anything. An `office`, `chair` or `super_admin` admin downloads the script
+from `/admin/onboarding/[id]`, reviews it, and runs it as root.
+
+```bash
+sudo bash deploy/setup-cqst-server.sh          # once, idempotent
+sudo bash deploy/provision-user.sh --username alice --tier gpu \
+  --groups cqst,cqst-gpu --ssh-key-file /root/alice.pub --nas
+```
+
+`scripts/setup-cqst-server.sh` is superseded by `deploy/setup-cqst-server.sh`.
+Groups (`cqst`, `cqst-gpu`, `cqst-lab`, `cqst-nas`), the Pueue `cpu`/`gpu`
+queues, the 96 CPU / 22 GB / 1 GPU fair-use caps, NAS quotas, optional
+JupyterHub and the SSH hardening order are documented in
+[../docs/SERVER-PROVISIONING.md](../docs/SERVER-PROVISIONING.md).
+
 ## Troubleshooting
 
 | Symptom | Check |

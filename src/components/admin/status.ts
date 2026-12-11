@@ -16,9 +16,13 @@ export const ROLE_SHORT_LABELS: Record<RoleKey, string> = {
   resources_manager: 'Resources mgr',
   office: 'Office',
   phd: 'PhD',
+  iphd: 'iPhD',
+  joint_phd: 'Joint PhD',
   mtech: 'M.Tech',
+  mtech_coursework: 'M.Tech (CW)',
   postdoc: 'Postdoc',
   project_staff: 'Project staff',
+  intern: 'Intern',
 }
 
 export function isProfileStatus(value: string | undefined): value is ProfileStatus {

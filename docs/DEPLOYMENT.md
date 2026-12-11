@@ -66,12 +66,32 @@ node scripts/upload.mjs app.tgz /home/cqst_server/app.tgz
 
 # 3. extract, migrate, build, restart, health-check
 node scripts/remote.mjs "tar xzf /home/cqst_server/app.tgz -C /opt/cqst-services/cqst-portal"
-node scripts/remote.mjs "bash /opt/cqst-services/cqst-portal/deploy/rollout-0024-0032.sh"
+node scripts/remote.mjs "bash /opt/cqst-services/cqst-portal/deploy/rollout-0033-0035.sh"
 ```
 
-`deploy/rollout-0024-0032.sh` applies migrations `0024`-`0032` to the local Postgres, runs
+`deploy/rollout-0033-0035.sh` applies migrations `0033`-`0035` to the local Postgres, runs
 `npm ci && npm run build`, restarts PM2 and prints `/api/health`. Every migration is idempotent, so
 a failed rollout can be re-run after deleting the stale paths it names.
+
+For a **fresh** database, apply the full history in order (`0024`-`0035`) with
+`scripts/apply-sql.mjs` before the first build; `deploy/rollout-0024-0035.sh` documents that
+sequence. Do not re-run the 0024-0032 files on a database that already has them: 0025 creates
+policies without a `drop`, so only the delta script is safe on the current production.
+
+### Server provisioning (one-time)
+
+The application generates a per-user shell script; it never executes it. An administrator with
+root runs the one-time setup once and then the reviewed per-user scripts:
+
+```bash
+sudo bash deploy/setup-cqst-server.sh          # groups, Pueue, NAS, quota tools
+# optional: sudo APPLY_SSH_HARDENING=1 bash deploy/setup-cqst-server.sh
+# optional: sudo INSTALL_JUPYTERHUB=1 bash deploy/setup-cqst-server.sh
+```
+
+The `cqst_server` SSH account is not in sudoers, so this step needs the root password or a
+sudo-capable account. The portal keeps working without it; provisioning records stay `scripted`
+until the script is applied. Full runbook: `docs/SERVER-PROVISIONING.md`.
 
 For a single migration:
 

@@ -50,6 +50,7 @@ export function GroupForm({
   const router = useRouter()
 
   const [name, setName] = useState('')
+  const [code, setCode] = useState('')
   const [advisorId, setAdvisorId] = useState('')
   const [description, setDescription] = useState('')
   const [busy, setBusy] = useState(false)
@@ -70,6 +71,7 @@ export function GroupForm({
     try {
       const result = await createGroup({
         name,
+        code: code.trim() || undefined,
         description: description.trim() || undefined,
         advisorId: advisorId || undefined,
       })
@@ -78,6 +80,7 @@ export function GroupForm({
 
       if (result.ok) {
         setName('')
+        setCode('')
         setDescription('')
         setAdvisorId('')
         if (result.id) router.push(`/admin/groups/${result.id}`)
@@ -99,6 +102,21 @@ export function GroupForm({
             placeholder="Quantum Imaging Group"
             maxLength={120}
             required
+          />
+        </Field>
+
+        <Field
+          id="groupCode"
+          label="Short code"
+          hint="Acronym used for server groups and tagging, e.g. QIG."
+        >
+          <Input
+            id="groupCode"
+            value={code}
+            onChange={(event) => setCode(event.target.value.toUpperCase())}
+            placeholder="QIG"
+            maxLength={16}
+            pattern="[A-Za-z0-9-]+"
           />
         </Field>
 
@@ -163,7 +181,7 @@ export function GroupForm({
 }
 
 export interface GroupEditFormProps {
-  group: { id: string; name: string; description: string | null }
+  group: { id: string; name: string; code: string | null; description: string | null }
 }
 
 /** Rename a group or change its description. The advisor never moves. */
@@ -171,6 +189,7 @@ export function GroupEditForm({ group }: GroupEditFormProps) {
   const router = useRouter()
 
   const [name, setName] = useState(group.name)
+  const [code, setCode] = useState(group.code ?? '')
   const [description, setDescription] = useState(group.description ?? '')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
@@ -183,6 +202,7 @@ export function GroupEditForm({ group }: GroupEditFormProps) {
       const result = await updateGroup({
         groupId: group.id,
         name,
+        code: code.trim() || undefined,
         description: description.trim() || undefined,
       })
       setNotice({ ok: result.ok, text: result.message })
@@ -201,6 +221,20 @@ export function GroupEditForm({ group }: GroupEditFormProps) {
           onChange={(event) => setName(event.target.value)}
           maxLength={120}
           required
+        />
+      </Field>
+
+      <Field
+        id="editGroupCode"
+        label="Short code"
+        hint="Used for server groups and tagging."
+      >
+        <Input
+          id="editGroupCode"
+          value={code}
+          onChange={(event) => setCode(event.target.value.toUpperCase())}
+          maxLength={16}
+          pattern="[A-Za-z0-9-]+"
         />
       </Field>
 

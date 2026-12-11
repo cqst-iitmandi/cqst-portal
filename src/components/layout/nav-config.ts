@@ -29,9 +29,13 @@ export type Role =
   | 'resources_manager'
   | 'office'
   | 'phd'
+  | 'iphd'
+  | 'joint_phd'
   | 'mtech'
+  | 'mtech_coursework'
   | 'postdoc'
   | 'project_staff'
+  | 'intern'
 
 export interface NavItem {
   href: string
@@ -53,9 +57,13 @@ const EVERYONE: readonly Role[] = [
   'resources_manager',
   'office',
   'phd',
+  'iphd',
+  'joint_phd',
   'mtech',
+  'mtech_coursework',
   'postdoc',
   'project_staff',
+  'intern',
 ]
 
 const STAFF: readonly Role[] = ['super_admin', 'chair', 'office']
@@ -81,7 +89,8 @@ export const NAV_SECTIONS: readonly NavSection[] = [
       { href: '/bookings', label: 'Hall booking', icon: DoorOpen, roles: EVERYONE },
       { href: '/meetings', label: 'Meetings', icon: Users, roles: EVERYONE },
       { href: '/tasks', label: 'Tasks & Kanban', icon: KanbanSquare, roles: EVERYONE },
-      { href: '/chat', label: 'Chat & WhatsApp', icon: MessageSquare, roles: EVERYONE },
+      { href: '/progress', label: 'Progress reports', icon: FileText, roles: EVERYONE },
+      { href: '/chat', label: 'Chat', icon: MessageSquare, roles: EVERYONE },
       { href: '/resources', label: 'Resources', icon: Package, roles: EVERYONE },
       { href: '/compute', label: 'Compute jobs', icon: Cpu, roles: EVERYONE },
       { href: '/tickets', label: 'Tickets', icon: Ticket, roles: EVERYONE },
@@ -95,6 +104,7 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     items: [
       { href: '/projects', label: 'Projects', icon: FolderKanban, roles: ACADEMIC_STAFF },
       { href: '/admin/groups', label: 'Research groups', icon: UsersRound, roles: ACADEMIC_STAFF },
+      { href: '/admin/committees', label: 'Committees', icon: UsersRound, roles: ['super_admin', 'chair', 'office', 'prof'] },
       { href: '/admin/advisees', label: 'Guides', icon: GraduationCap, roles: STAFF },
     ],
   },
@@ -103,6 +113,7 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     label: 'Accounts',
     items: [
       { href: '/admin/users', label: 'Accounts', icon: Users, roles: STAFF },
+      { href: '/admin/onboarding', label: 'Onboarding', icon: UserPlus, roles: STAFF },
       { href: '/admin/users/new', label: 'New account', icon: UserPlus, roles: STAFF },
     ],
   },

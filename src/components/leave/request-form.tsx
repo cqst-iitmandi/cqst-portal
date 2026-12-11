@@ -72,8 +72,6 @@ interface FormState {
   leaveType: LeaveTypeKey
   startsOn: string
   endsOn: string
-  halfDayStart: boolean
-  halfDayEnd: boolean
   reason: string
   leavingStation: boolean
   destination: string
@@ -106,7 +104,8 @@ interface Preview extends Context {
 const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
 
 function defaultLeaveTypeForRoles(roles: readonly RoleKey[]): LeaveTypeKey {
-  const eligible = roles.length > 0 ? leaveTypesForRoles(roles).filter((entry) => entry.key !== 'half_day') : Object.values(LEAVE_TYPE_CONFIG).filter((entry) => entry.key !== 'half_day')
+  const eligible =
+    roles.length > 0 ? leaveTypesForRoles(roles) : Object.values(LEAVE_TYPE_CONFIG)
   if (eligible.some((t) => t.key === 'personal')) return 'personal'
   if (eligible.some((t) => t.key === 'casual')) return 'casual'
   return eligible[0]?.key ?? 'personal'
@@ -117,8 +116,6 @@ function makeInitialState(roles: readonly RoleKey[]): FormState {
     leaveType: defaultLeaveTypeForRoles(roles),
     startsOn: '',
     endsOn: '',
-    halfDayStart: false,
-    halfDayEnd: false,
     reason: '',
     leavingStation: false,
     destination: '',
@@ -188,9 +185,9 @@ export function RequestForm({
     activePreview?.hasActivePrimaryAdvisor ?? initialHasPrimaryAdvisor
 
   const availableTypes = useMemo(() => {
-    if (applicantRoles.length === 0) return Object.values(LEAVE_TYPE_CONFIG).filter((entry) => entry.key !== 'half_day')
-    const filtered = leaveTypesForRoles(applicantRoles).filter((entry) => entry.key !== 'half_day')
-    return filtered.length > 0 ? filtered : Object.values(LEAVE_TYPE_CONFIG).filter((entry) => entry.key !== 'half_day')
+    if (applicantRoles.length === 0) return Object.values(LEAVE_TYPE_CONFIG)
+    const filtered = leaveTypesForRoles(applicantRoles)
+    return filtered.length > 0 ? filtered : Object.values(LEAVE_TYPE_CONFIG)
   }, [applicantRoles])
 
   const config = LEAVE_TYPE_CONFIG[values.leaveType]
@@ -216,8 +213,6 @@ export function RequestForm({
     const days = computeTotalDays({
       startsOn: values.startsOn,
       endsOn: values.endsOn,
-      halfDayStart: values.halfDayStart,
-      halfDayEnd: values.halfDayEnd,
     })
 
     if (!days.ok) return { days, overlap: null, quota: null, notice: null, stretch: null, clubbing: null } as const
@@ -357,8 +352,6 @@ export function RequestForm({
       leaveType: values.leaveType,
       startsOn: values.startsOn,
       endsOn: values.endsOn,
-      halfDayStart: values.halfDayStart,
-      halfDayEnd: values.halfDayEnd,
       reason: values.reason,
       leavingStation: values.leavingStation,
       destination: values.destination || undefined,
@@ -425,8 +418,10 @@ export function RequestForm({
       formData.set('leaveType', values.leaveType)
       formData.set('startsOn', values.startsOn)
       formData.set('endsOn', values.endsOn)
-      formData.set('halfDayStart', String(values.halfDayStart))
-      formData.set('halfDayEnd', String(values.halfDayEnd))
+      // Half-day leave is retired; send explicit false so the action's boolean
+      // parse is unambiguous for an older cached bundle.
+      formData.set('halfDayStart', 'false')
+      formData.set('halfDayEnd', 'false')
       formData.set('reason', values.reason)
       formData.set('leavingStation', String(values.leavingStation))
       formData.set('destination', values.destination)
@@ -640,30 +635,6 @@ export function RequestForm({
             />
           </Field>
         </div>
-
-        <fieldset className="rounded-sm border border-line bg-surface px-4 py-3">
-          <legend className="text-stamp px-1 text-ink-400">Half days</legend>
-          <div className="mt-1 space-y-2">
-            <label className="flex items-center gap-2.5 text-[13px] text-ink-600">
-              <input
-                type="checkbox"
-                className="size-4 accent-gold"
-                checked={values.halfDayStart}
-                onChange={(event) => set('halfDayStart', event.target.checked)}
-              />
-              First day is a half day
-            </label>
-            <label className="flex items-center gap-2.5 text-[13px] text-ink-600">
-              <input
-                type="checkbox"
-                className="size-4 accent-gold"
-                checked={values.halfDayEnd}
-                onChange={(event) => set('halfDayEnd', event.target.checked)}
-              />
-              Last day is a half day
-            </label>
-          </div>
-        </fieldset>
 
         {shortNotice || values.emergencyException ? (
           <div className="space-y-3 rounded-sm border border-warning/40 bg-warning-soft/40 px-4 py-3.5">
@@ -958,9 +929,7 @@ export function RequestForm({
                 <span className="tnum font-mono text-[28px] leading-none text-ink">
                   {derived?.days.ok ? derived.days.days : '—'}
                 </span>
-                <span className="text-[12px] text-ink-400">
-                  {derived?.days.ok && derived.days.days === 0.5 ? 'day' : 'days'}
-                </span>
+                <span className="text-[12px] text-ink-400">days</span>
               </p>
             </div>
 

@@ -41,7 +41,7 @@ export default async function GroupDetailPage({
 
   const { data: group } = await supabase
     .from('prof_groups')
-    .select('id, name, advisor_id, description, created_at')
+    .select('id, name, code, advisor_id, description, created_at')
     .eq('id', id)
     .maybeSingle()
 
@@ -286,7 +286,12 @@ export default async function GroupDetailPage({
           <CardContent>
             <div className="max-w-xl">
               <GroupEditForm
-                group={{ id: group.id, name: group.name, description: group.description }}
+                group={{
+                  id: group.id,
+                  name: group.name,
+                  code: group.code,
+                  description: group.description,
+                }}
               />
             </div>
           </CardContent>

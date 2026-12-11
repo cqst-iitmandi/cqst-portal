@@ -24,9 +24,13 @@ const EVERYONE: readonly RoleKey[] = [
   'resources_manager',
   'office',
   'phd',
+  'iphd',
+  'joint_phd',
   'mtech',
+  'mtech_coursework',
   'postdoc',
   'project_staff',
+  'intern',
 ]
 
 const STAFF: readonly RoleKey[] = ['super_admin', 'chair', 'office']
@@ -35,7 +39,7 @@ const ACADEMIC_STAFF: readonly RoleKey[] = ['super_admin', 'chair', 'prof', 'off
 export const ROUTE_ACCESS: readonly RouteRule[] = [
   // Leave: anyone may view their own record. Scholars and project staff raise
   // their own; the office and professors may raise on another person's behalf.
-  { prefix: '/leave/new', roles: ['phd', 'mtech', 'postdoc', 'project_staff', 'office', 'prof'] },
+  { prefix: '/leave/new', roles: ['phd', 'iphd', 'joint_phd', 'mtech', 'mtech_coursework', 'postdoc', 'project_staff', 'office', 'prof'] },
   { prefix: '/leave', roles: EVERYONE },
 
   // Approvals: only people who can decide something.
@@ -43,7 +47,7 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
 
   // Bills: scholars, project staff and faculty submit their own; office and
   // super_admin may open /claims/new solely for proxy entry (`canRaiseFor`).
-  { prefix: '/claims/new', roles: ['phd', 'mtech', 'postdoc', 'project_staff', 'prof', 'office', 'super_admin'] },
+  { prefix: '/claims/new', roles: ['phd', 'iphd', 'joint_phd', 'mtech', 'mtech_coursework', 'postdoc', 'project_staff', 'prof', 'office', 'super_admin'] },
   { prefix: '/claims', roles: EVERYONE },
 
   // Meetings: staff call them; everyone sees the ones they are invited to.
@@ -66,10 +70,12 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
   { prefix: '/mfa', roles: EVERYONE },
   { prefix: '/dashboard', roles: EVERYONE },
   { prefix: '/profile', roles: EVERYONE },
+  { prefix: '/progress', roles: EVERYONE },
 
   // Project & group administration.
   { prefix: '/projects', roles: ACADEMIC_STAFF },
   { prefix: '/admin/groups', roles: ACADEMIC_STAFF },
+  { prefix: '/admin/committees', roles: ['super_admin', 'chair', 'office', 'prof'] },
 
   // Tickets, resources, computation jobs, tasks & chat.
   { prefix: '/tickets', roles: EVERYONE },

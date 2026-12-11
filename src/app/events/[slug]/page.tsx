@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation'
 import { CalendarPlus, MapPin } from 'lucide-react'
 
 import { PublicOptInForm } from '@/components/events/public-optin-form'
+import { BrandHeader } from '@/components/layout/brand-header'
 import { buttonVariants } from '@/components/ui/button'
 import { googleCalendarUrl } from '@/lib/calendar-links'
 import { createAdminClient } from '@/lib/supabase/server'
@@ -43,12 +44,10 @@ export default async function PublicEventPage({
 
   return (
     <div className="min-h-screen bg-paper text-ink">
-      <header className="border-b border-line bg-ink px-6 py-4 text-white">
-        <div className="mx-auto max-w-3xl">
-          <p className="font-mono text-[11px] tracking-widest text-gold uppercase">
-            CQST · IIT Mandi
-          </p>
-          <p className="text-[12px] text-ink-200">Public Event</p>
+      <header className="border-b border-line bg-paper">
+        <div className="mx-auto max-w-3xl px-6 py-5">
+          <BrandHeader />
+          <p className="mt-4 text-stamp text-gold-700">Public Event</p>
         </div>
       </header>
 

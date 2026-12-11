@@ -402,8 +402,12 @@ export const USE_CASES: readonly UseCase[] = [
 ]
 
 export const ROLE_ORDER: readonly RoleKey[] = [
+  'intern',
   'phd',
+  'iphd',
+  'joint_phd',
   'mtech',
+  'mtech_coursework',
   'postdoc',
   'project_staff',
   'prof',
@@ -420,7 +424,11 @@ export const ROLE_SHORT: Record<RoleKey, string> = {
   resources_manager: 'Resources mgr',
   office: 'Office',
   phd: 'PhD',
-  postdoc: 'Postdoc',
+  iphd: 'iPhD',
+  joint_phd: 'Joint PhD',
   mtech: 'M.Tech',
+  mtech_coursework: 'M.Tech (CW)',
+  postdoc: 'Postdoc',
   project_staff: 'Project staff',
+  intern: 'Intern',
 }

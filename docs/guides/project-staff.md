@@ -10,7 +10,7 @@ You do not manage your own project record and you do not see the Projects screen
 
 1. **Open Dashboard.** Check that the academic year is right and that your name and role appear in the header.
 2. **Open Leave.** Read the Balance card: used, pending and available against a 30-day annual entitlement. Pending days count.
-3. **Open Leave → New request.** Read the fields once without submitting: type, From, To, half-day, reason, destination, contact while away.
+3. **Open Leave → New request.** Read the fields once without submitting: type, From, To, reason, destination, contact while away.
 4. **Open Directory.** Confirm your designation, project and advisor. Your advisor is set by the office when your account is created; you cannot change it.
 5. **Open Calendar.** Find this week's talks and meetings, and subscribe to the ICS feed if you use a calendar app.
 6. **Open Hall booking.** Read the availability grid and the 15-minute buffer before your first booking.
@@ -47,7 +47,7 @@ You do not manage your own project record and you do not see the Projects screen
 
 1. **Open Leave** and choose **New request**.
 2. Pick the type. Under IIT Mandi Ordinance `4706-13` (AY 1 August – 31 July), Personal Leave has a 30-day annual quota and a 21-day continuous stretch cap per semester, and non-emergency requests require **10 days advance notice**; Medical, Maternity, Paternity, Duty and Research Visit do not deduct from Personal Leave.
-3. Set **From** and **To**, and tick half-day if it applies. Different leave types cannot be clubbed across strictly adjacent calendar days.
+3. Set **From** and **To**. Different leave types cannot be clubbed across strictly adjacent calendar days.
 4. Write the reason with enough context for your advisor to decide: what, where, and how the project is covered while you are away.
 5. Complete station-leave fields (destination and contact number if leaving campus) and acknowledge the prior-sanction rule.
 6. Check the summary: days requested, available now, balance after. Submit.

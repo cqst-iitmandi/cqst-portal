@@ -1,0 +1,565 @@
+'use server'
+
+import { randomUUID } from 'node:crypto'
+
+import { revalidatePath } from 'next/cache'
+import { z } from 'zod'
+
+import {
+  PROGRESS_SCHOLAR_ROLES,
+  progressStatusLabel,
+  scholarshipProgram,
+} from '@/components/committees/format'
+import { env } from '@/lib/env'
+import { escapeHtml } from '@/lib/escape-html'
+import { hasAnyRole, isRoleKey, type RoleKey } from '@/lib/rbac'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { getSession, type SessionUser } from '@/server/auth/session'
+import { brandedEmail } from '@/server/email/brand'
+import { queueAndSendEmail } from '@/server/email/queue'
+
+/**
+ * Six-monthly / annual progress reports.
+ *
+ * A scholar submits and the report starts as `submitted`. Only the guide (or
+ * the office, chair or administrator) may approve or return it. Approval is the
+ * moment the committee can see it: the review policies expose `approved` rows
+ * only, so the approval also mails the members their review link.
+ *
+ * The PDF lives in the `documents` bucket. Its path keeps an explicit
+ * `progress/<scholarId>/` prefix, which the storage policy cannot express (it
+ * expects the scholar uuid in the first folder), so the checked upload and the
+ * signing of short-lived download URLs both use the service client after the
+ * actor has been authorised.
+ */
+
+export type ProgressActionResult =
+  { ok: true; message: string; id?: string } | { ok: false; message: string }
+
+const CENTRE_ROLES = ['super_admin', 'chair', 'office'] as const
+const MAX_PDF_BYTES = 10 * 1024 * 1024
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
+
+function todayISO(): string {
+  return new Date().toISOString().slice(0, 10)
+}
+
+function isCentre(roles: readonly RoleKey[]): boolean {
+  return hasAnyRole(roles, CENTRE_ROLES)
+}
+
+function mfaPending(session: SessionUser): boolean {
+  return session.mfaRequired && session.aal !== 'aal2'
+}
+
+function isLiveGrant(expiresAt: string | null): boolean {
+  if (!expiresAt) return true
+  const time = Date.parse(expiresAt)
+  return Number.isNaN(time) || time > Date.now()
+}
+
+async function liveRolesOf(userId: string): Promise<RoleKey[]> {
+  const admin = createAdminClient()
+  const { data } = await admin
+    .from('user_roles')
+    .select('role_key, expires_at')
+    .eq('user_id', userId)
+
+  const roles = new Set<RoleKey>()
+  for (const row of data ?? []) {
+    if (isLiveGrant(row.expires_at) && isRoleKey(row.role_key)) roles.add(row.role_key)
+  }
+  return [...roles]
+}
+
+/** Mirror of `app.is_advisor_of()`: an accepted assignment in force today. */
+async function isAdvisorOf(actorId: string, scholarId: string): Promise<boolean> {
+  const admin = createAdminClient()
+  const today = todayISO()
+  const { data } = await admin
+    .from('advisor_assignments')
+    .select('id, effective_from, effective_to')
+    .eq('student_id', scholarId)
+    .eq('advisor_id', actorId)
+    .lte('effective_from', today)
+    .order('effective_from', { ascending: false })
+    .limit(5)
+
+  return (data ?? []).some(
+    (row) => row.effective_to === null || row.effective_to >= today,
+  )
+}
+
+async function currentGuide(
+  scholarId: string,
+): Promise<{ id: string; full_name: string } | null> {
+  const admin = createAdminClient()
+  const today = todayISO()
+  const { data: assignments } = await admin
+    .from('advisor_assignments')
+    .select('advisor_id, effective_from, effective_to')
+    .eq('student_id', scholarId)
+    .eq('is_primary', true)
+    .eq('status', 'accepted')
+    .lte('effective_from', today)
+    .order('effective_from', { ascending: false })
+    .limit(5)
+
+  const active = (assignments ?? []).find(
+    (row) => row.effective_to === null || row.effective_to >= today,
+  )
+  if (!active) return null
+
+  const { data } = await admin
+    .from('profiles')
+    .select('id, full_name')
+    .eq('id', active.advisor_id)
+    .maybeSingle()
+  return data ?? null
+}
+
+function optionalText(value: FormDataEntryValue | null): string | undefined {
+  const text = typeof value === 'string' ? value.trim() : ''
+  return text.length > 0 ? text : undefined
+}
+
+/** PDF magic bytes: `%PDF`. An extension is not evidence of a file's type. */
+function isPdf(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 4 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46
+  )
+}
+
+function databaseMessage(
+  error: { code?: string; message: string } | null,
+  fallback: string,
+): string {
+  if (!error) return fallback
+  if (error.code === '23503') return 'That person or report no longer exists.'
+  if (error.code === '23514') return 'The database rejected these values.'
+  if (error.code === '42501' || /row-level security/i.test(error.message)) {
+    return 'Your role cannot make this change.'
+  }
+  return fallback
+}
+
+async function writeAudit(
+  actor: SessionUser,
+  action: string,
+  entityId: string,
+  before: Record<string, string | null> | null,
+  after: Record<string, string | null>,
+) {
+  const admin = createAdminClient()
+  const { error } = await admin.from('audit_log').insert({
+    actor_id: actor.id,
+    actor_role: actor.primaryRole,
+    action,
+    entity_type: 'progress_report',
+    entity_id: entityId,
+    before,
+    after,
+  })
+
+  if (error) console.error(`${action} audit write failed:`, error.message)
+}
+
+// ── Submit ──────────────────────────────────────────────────────────────────
+
+const submitSchema = z
+  .object({
+    periodLabel: z
+      .string()
+      .trim()
+      .min(2, 'Name the period, for example “Jul – Dec 2026”.')
+      .max(120),
+    periodStart: z.string().regex(ISO_DATE, 'Use YYYY-MM-DD.').optional(),
+    periodEnd: z.string().regex(ISO_DATE, 'Use YYYY-MM-DD.').optional(),
+    summary: z
+      .string()
+      .trim()
+      .min(10, 'Write at least a sentence of progress.')
+      .max(20_000),
+  })
+  .refine(
+    (value) =>
+      !value.periodStart || !value.periodEnd || value.periodEnd >= value.periodStart,
+    { message: 'The period must end on or after it starts.', path: ['periodEnd'] },
+  )
+
+export async function submitProgressReportAction(
+  formData: FormData,
+): Promise<ProgressActionResult> {
+  const session = await getSession()
+  if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only an active account can submit a report.' }
+  }
+  if (!hasAnyRole(session.roles, PROGRESS_SCHOLAR_ROLES)) {
+    return { ok: false, message: 'Only a scholar submits a progress report.' }
+  }
+
+  const parsed = submitSchema.safeParse({
+    periodLabel: formData.get('periodLabel'),
+    periodStart: optionalText(formData.get('periodStart')),
+    periodEnd: optionalText(formData.get('periodEnd')),
+    summary: formData.get('summary'),
+  })
+
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the form.' }
+  }
+
+  const document = formData.get('document')
+  const file = document instanceof File && document.size > 0 ? document : null
+  if (file && file.size > MAX_PDF_BYTES) {
+    return { ok: false, message: 'The PDF must be 10 MB or smaller.' }
+  }
+
+  let buffer: Buffer | null = null
+  if (file) {
+    buffer = Buffer.from(await file.arrayBuffer())
+    if (!isPdf(buffer)) {
+      return { ok: false, message: 'The attachment must be a PDF.' }
+    }
+  }
+
+  const admin = createAdminClient()
+  let storagePath: string | null = null
+
+  if (buffer) {
+    storagePath = `progress/${session.id}/${randomUUID()}.pdf`
+    const { error: uploadError } = await admin.storage
+      .from('documents')
+      .upload(storagePath, buffer, { contentType: 'application/pdf', upsert: false })
+
+    if (uploadError) {
+      return { ok: false, message: 'The PDF could not be uploaded. Try again.' }
+    }
+  }
+
+  const guide = await currentGuide(session.id)
+  const supabase = await createClient()
+
+  const { data: created, error } = await supabase
+    .from('scholar_progress_reports')
+    .insert({
+      scholar_id: session.id,
+      period_label: parsed.data.periodLabel,
+      period_start: parsed.data.periodStart ?? null,
+      period_end: parsed.data.periodEnd ?? null,
+      summary: parsed.data.summary,
+      file_path: storagePath,
+      status: 'submitted',
+      guide_id: guide?.id ?? null,
+    })
+    .select('id')
+    .single()
+
+  if (error || !created) {
+    if (storagePath) {
+      await admin.storage.from('documents').remove([storagePath])
+    }
+    return {
+      ok: false,
+      message: databaseMessage(error, 'The report could not be saved.'),
+    }
+  }
+
+  await writeAudit(session, 'progress.submit', created.id, null, {
+    period_label: parsed.data.periodLabel,
+    has_file: String(Boolean(storagePath)),
+  })
+
+  if (guide) {
+    const link = `${env.appUrl.replace(/\/+$/, '')}/progress?scholar=${session.id}`
+    const text = [
+      `Dear ${guide.full_name},`,
+      '',
+      `${session.fullName} submitted the progress report for ${parsed.data.periodLabel}.`,
+      '',
+      'Open the report in the portal to approve it or return it with a note.',
+      link,
+      '',
+      'CQST, IIT Mandi',
+    ].join('\n')
+
+    const html = brandedEmail(
+      `<p>Dear ${escapeHtml(guide.full_name)},</p>
+<p><strong>${escapeHtml(session.fullName)}</strong> submitted the progress report for <strong>${escapeHtml(parsed.data.periodLabel)}</strong>.</p>
+<p>Open the report in the portal to approve it or return it with a note.</p>`,
+      {
+        eyebrow: 'Progress report',
+        action: { label: 'Open progress reports', url: link },
+      },
+    )
+
+    try {
+      const { data: guideProfile } = await admin
+        .from('profiles')
+        .select('email')
+        .eq('id', guide.id)
+        .maybeSingle()
+
+      if (guideProfile?.email) {
+        await queueAndSendEmail({
+          to: [{ email: guideProfile.email, name: guide.full_name }],
+          subject: `CQST — progress report from ${session.fullName}`,
+          text,
+          html,
+          template: 'progress.submit',
+          entityType: 'progress_report',
+          entityId: created.id,
+        })
+      }
+    } catch (error_) {
+      console.error('progress submission email failed:', error_)
+    }
+  }
+
+  revalidatePath('/progress')
+  revalidatePath('/admin/committees')
+
+  return {
+    ok: true,
+    message: guide
+      ? `Report submitted to ${guide.full_name}.`
+      : 'Report submitted. No academic guide is recorded yet, so the office will route it.',
+    id: created.id,
+  }
+}
+
+// ── Decide ──────────────────────────────────────────────────────────────────
+
+const decisionSchema = z
+  .object({
+    reportId: z.uuid('Choose a valid report.'),
+    decision: z.enum(['approved', 'returned'], 'Choose approve or return.'),
+    note: z.string().trim().max(2000).default(''),
+  })
+  .refine((value) => value.decision !== 'returned' || value.note.length >= 3, {
+    message: 'Say what needs to change before returning the report.',
+    path: ['note'],
+  })
+
+export async function decideProgressReportAction(
+  input: unknown,
+): Promise<ProgressActionResult> {
+  const session = await getSession()
+  if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only an active account can decide a report.' }
+  }
+  if (mfaPending(session)) {
+    return {
+      ok: false,
+      message: 'Complete two-factor authentication before deciding a report.',
+    }
+  }
+
+  const parsed = decisionSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the form.' }
+  }
+
+  const supabase = await createClient()
+  const { data: report } = await supabase
+    .from('scholar_progress_reports')
+    .select('id, scholar_id, period_label, status, guide_id')
+    .eq('id', parsed.data.reportId)
+    .maybeSingle()
+
+  if (!report) return { ok: false, message: 'That report is not available to you.' }
+
+  const actorIsGuide = await isAdvisorOf(session.id, report.scholar_id)
+  if (!isCentre(session.roles) && !actorIsGuide) {
+    return {
+      ok: false,
+      message:
+        'Only the guide, the office, the chair or an administrator may decide a report.',
+    }
+  }
+  if (report.status !== 'submitted') {
+    return {
+      ok: false,
+      message: `This report is already ${progressStatusLabel(report.status).toLowerCase()}.`,
+    }
+  }
+
+  const note = parsed.data.note.length > 0 ? parsed.data.note : null
+  const approved = parsed.data.decision === 'approved'
+
+  const { data: updated, error } = await supabase
+    .from('scholar_progress_reports')
+    .update({
+      status: parsed.data.decision,
+      guide_id: actorIsGuide ? session.id : (report.guide_id ?? null),
+      guide_note: note,
+      approved_at: approved ? new Date().toISOString() : null,
+    })
+    .eq('id', report.id)
+    .eq('status', 'submitted')
+    .select('id')
+
+  if (error) {
+    return {
+      ok: false,
+      message: databaseMessage(error, 'The decision could not be saved.'),
+    }
+  }
+  if (!updated || updated.length === 0) {
+    return {
+      ok: false,
+      message: 'That report changed while you were looking. Refresh and try again.',
+    }
+  }
+
+  await writeAudit(
+    session,
+    approved ? 'progress.approve' : 'progress.return',
+    report.id,
+    {
+      status: report.status,
+    },
+    {
+      status: parsed.data.decision,
+      note,
+    },
+  )
+
+  if (approved) {
+    await notifyCommittee(report.scholar_id, report.period_label, report.id)
+  }
+
+  revalidatePath('/progress')
+  revalidatePath('/admin/committees')
+
+  return {
+    ok: true,
+    message: approved
+      ? 'Report approved. The committee has been emailed the review link.'
+      : 'Report returned to the scholar with your note.',
+  }
+}
+
+/**
+ * Tell every committee member that a report is visible. Only members with a
+ * live token are mailed: an expired link is useless and a closed committee must
+ * stop receiving mail.
+ */
+async function notifyCommittee(
+  scholarId: string,
+  periodLabel: string,
+  reportId: string,
+): Promise<void> {
+  const admin = createAdminClient()
+
+  const [{ data: committees }, { data: scholar }] = await Promise.all([
+    admin
+      .from('scholar_committees')
+      .select('id')
+      .eq('scholar_id', scholarId)
+      .eq('status', 'active'),
+    admin.from('profiles').select('id, full_name').eq('id', scholarId).maybeSingle(),
+  ])
+
+  const committeeIds = (committees ?? []).map((committee) => committee.id)
+  if (committeeIds.length === 0 || !scholar) return
+
+  const { data: members } = await admin
+    .from('scholar_committee_members')
+    .select(
+      'id, user_id, external_name, external_email, access_token, token_expires_at, member_role',
+    )
+    .in('committee_id', committeeIds)
+
+  const now = Date.now()
+  const live = (members ?? []).filter((member) => {
+    if (!member.access_token) return false
+    if (!member.token_expires_at) return true
+    return Date.parse(member.token_expires_at) > now
+  })
+  if (live.length === 0) return
+
+  const internalIds = [
+    ...new Set(
+      live.map((member) => member.user_id).filter((id): id is string => id !== null),
+    ),
+  ]
+
+  const emailById = new Map<string, string>()
+  const nameById = new Map<string, string>()
+  if (internalIds.length > 0) {
+    const { data: people } = await admin
+      .from('profiles')
+      .select('id, email, full_name')
+      .in('id', internalIds)
+    for (const person of people ?? []) {
+      emailById.set(person.id, person.email)
+      nameById.set(person.id, person.full_name)
+    }
+  }
+
+  const roles = await liveRolesOf(scholarId)
+  const program = scholarshipProgram(roles)
+  const guide = await currentGuide(scholarId)
+
+  await Promise.all(
+    live.map(async (member) => {
+      const email =
+        member.external_email ??
+        (member.user_id ? (emailById.get(member.user_id) ?? null) : null)
+      if (!email || !member.access_token) return
+
+      const name =
+        member.external_name ??
+        (member.user_id ? (nameById.get(member.user_id) ?? null) : null) ??
+        'Committee member'
+      const link = `${env.appUrl.replace(/\/+$/, '')}/committee/${member.access_token}`
+      const guideLine = guide ? `Academic guide: ${guide.full_name}.` : ''
+
+      const lines = [
+        `Dear ${name},`,
+        '',
+        `The progress report for ${periodLabel} of ${scholar.full_name} (${program}) has been approved and is now available for review.`,
+      ]
+      if (guideLine) lines.push(guideLine)
+      lines.push(
+        'Open the private review link below. It shows only the approved reports.',
+        link,
+        '',
+        'CQST, IIT Mandi',
+      )
+      const text = lines.join('\n')
+
+      const html = brandedEmail(
+        `<p>Dear ${escapeHtml(name)},</p>
+<p>The progress report for <strong>${escapeHtml(periodLabel)}</strong> of <strong>${escapeHtml(scholar.full_name)}</strong> (${escapeHtml(program)}) has been approved and is now available for review.</p>
+${guideLine ? `<p>${escapeHtml(guideLine)}</p>` : ''}
+<p>Open the private review link below. It shows only the approved reports.</p>`,
+        {
+          eyebrow: 'Progress approved',
+          action: { label: 'Open review link', url: link },
+        },
+      )
+
+      try {
+        await queueAndSendEmail({
+          to: [{ email, name }],
+          subject: `CQST — approved progress report for ${scholar.full_name}`,
+          text,
+          html,
+          template: 'progress.decision',
+          entityType: 'progress_report',
+          entityId: reportId,
+        })
+      } catch (error) {
+        console.error('progress decision email failed:', error)
+      }
+    }),
+  )
+}

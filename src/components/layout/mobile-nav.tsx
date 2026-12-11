@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Menu, X } from 'lucide-react'
-import { Wordmark } from '@/components/brand/wordmark'
 import { Button } from '@/components/ui/button'
+import { BrandHeader } from './brand-header'
 import { Sidebar } from './sidebar'
 
 export interface MobileNavProps {
@@ -63,10 +63,10 @@ export function MobileNav({ roles, user }: MobileNavProps) {
             aria-labelledby="mobile-navigation-title"
             className="absolute inset-y-0 left-0 flex w-[min(18rem,86vw)] flex-col border-r border-line bg-paper animate-fade"
           >
-            <div className="flex h-16 items-center justify-between border-b border-line px-4">
-              <span className="inline-flex items-center rounded-xs bg-surface px-2 py-1.5">
-                <Wordmark variant="mark" className="h-6" />
-              </span>
+            <div className="flex shrink-0 items-start gap-2 border-b border-line px-3 py-3">
+              <div className="min-w-0 flex-1">
+                <BrandHeader compact />
+              </div>
               <h2 id="mobile-navigation-title" className="sr-only">
                 Navigation
               </h2>
@@ -75,7 +75,7 @@ export function MobileNav({ roles, user }: MobileNavProps) {
                 type="button"
                 aria-label="Close navigation"
                 onClick={() => setOpen(false)}
-                className="flex size-8 items-center justify-center rounded-xs text-ink-400 hover:bg-ink-50 hover:text-ink"
+                className="flex size-8 shrink-0 items-center justify-center rounded-xs text-ink-400 hover:bg-ink-50 hover:text-ink"
               >
                 <X aria-hidden="true" strokeWidth={1.75} className="size-4" />
               </button>

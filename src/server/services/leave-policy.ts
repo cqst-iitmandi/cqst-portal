@@ -22,7 +22,6 @@ export const LEAVE_TYPES = [
   'paternity',
   'vacation',
   'special',
-  'half_day',
 ] as const
 
 export type LeaveTypeKey = (typeof LEAVE_TYPES)[number]
@@ -53,7 +52,11 @@ export interface LeaveTypeConfig {
 const SCHOLAR_ROLES: readonly RoleKey[] = ['phd', 'mtech', 'postdoc', 'project_staff']
 const STAFF_FACULTY_ROLES: readonly RoleKey[] = ['prof', 'office']
 
-/** Mirror of `leave_types` in `0015` and `seed.sql`. Keep them in step. */
+/**
+ * Types offered on new requests. Mirrors `leave_types` in `0015` and
+ * `seed.sql`, except for the retired rows listed in
+ * `RETIRED_LEAVE_TYPE_LABELS`.
+ */
 export const LEAVE_TYPE_CONFIG: Record<LeaveTypeKey, LeaveTypeConfig> = {
   personal: {
     key: 'personal',
@@ -165,18 +168,17 @@ export const LEAVE_TYPE_CONFIG: Record<LeaveTypeKey, LeaveTypeConfig> = {
     advanceNoticeDays: 0,
     applicableRoles: null,
   },
-  half_day: {
-    key: 'half_day',
-    label: 'Half Day',
-    requiresDocument: false,
-    documentRequiredAboveDays: null,
-    maxDaysPerInstance: 0.5,
-    continuousStretchCap: null,
-    subCapDays: null,
-    countsAgainstQuota: true,
-    advanceNoticeDays: 0,
-    applicableRoles: null,
-  },
+}
+
+/**
+ * Leave types that exist in `leave_types` and on historical `leave_requests`
+ * rows but are no longer offered. Half-day leave was withdrawn from new
+ * requests; the DB row and the `half_day_*` columns stay because approved and
+ * published records are immutable and still print from them, and deleting the
+ * row would orphan those rows. Labels live here so history keeps a human name.
+ */
+export const RETIRED_LEAVE_TYPE_LABELS: Readonly<Record<string, string>> = {
+  half_day: 'Half Day',
 }
 
 /** Master annual quota in days (IIT Mandi Clause 4: 30 days Personal Leave / AY). */
@@ -189,16 +191,16 @@ export const ADVANCE_NOTICE_DAYS = 10
 export const MEDICAL_DOCUMENT_THRESHOLD_DAYS = 0
 
 /**
- * Clause 15: School/Centre Chair sanctions Personal/Casual/Vacation/Half-Day;
- * Dean (Academics) sanctions Medical, Maternity, Paternity, Special, Duty, Research
- * (endorsed & forwarded via Chairperson, CQST).
+ * Clause 15: School/Centre Chair sanctions Personal/Casual/Vacation (Half-Day
+ * was in this group before it was retired); Dean (Academics) sanctions Medical,
+ * Maternity, Paternity, Special, Duty, Research (endorsed & forwarded via
+ * Chairperson, CQST).
  */
 export function sanctioningAuthorityFor(leaveType: LeaveTypeKey): SanctioningAuthority {
   switch (leaveType) {
     case 'personal':
     case 'casual':
     case 'vacation':
-    case 'half_day':
       return 'chair'
     case 'medical':
     case 'maternity':
@@ -401,9 +403,10 @@ export type DaysResult =
   | { ok: false; code: 'invalid_date' | 'reversed_range' | 'empty_range'; message: string }
 
 /**
- * Total chargeable days. Half-days subtract 0.5 from the first and/or last day;
- * a request that nets to zero is refused rather than silently becoming a full
- * day of leave.
+ * Total chargeable days. Half-days subtract 0.5 from the first and/or last day.
+ * The flags remain supported only to recompute and print historical rows; new
+ * requests are refused in `validateLeaveRequest`. A request that nets to zero
+ * is refused rather than silently becoming a full day of leave.
  */
 export function computeTotalDays(input: DateRangeInput): DaysResult {
   const { startsOn, endsOn } = input
@@ -748,10 +751,7 @@ export function checkClubbing(
     const immediatelyAfter = addDaysIso(candidate.endsOn, 1) === window.startsOn
 
     if (immediatelyBefore || immediatelyAfter) {
-      const otherLabel =
-        window.leaveType in LEAVE_TYPE_CONFIG
-          ? LEAVE_TYPE_CONFIG[window.leaveType as LeaveTypeKey].label
-          : window.leaveType
+      const otherLabel = leaveTypeLabelFor(window.leaveType)
       const refLabel = window.reference ? ` (${window.reference})` : ''
       return {
         ok: false,
@@ -820,9 +820,20 @@ export function validateLeaveRequest(
 
   const config = LEAVE_TYPE_CONFIG[input.leaveType]
   if (!config) {
+    // Only a historical row can reach here (e.g. a returned `half_day` request
+    // resubmitted after the type was retired), so name the remedy.
+    const retiredLabel = RETIRED_LEAVE_TYPE_LABELS[input.leaveType]
     return {
       ok: false,
-      issues: [{ field: 'type', code: 'unknown_type', message: 'Choose a leave type.' }],
+      issues: [
+        {
+          field: 'type',
+          code: retiredLabel ? 'type_retired' : 'unknown_type',
+          message: retiredLabel
+            ? `${retiredLabel} is no longer offered. Raise a new full-day request.`
+            : 'Choose a leave type.',
+        },
+      ],
     }
   }
 
@@ -858,11 +869,13 @@ export function validateLeaveRequest(
 
   const days = daysResult.days
 
-  if (input.leaveType === 'half_day' && days !== 0.5) {
+  // Half-day leave was withdrawn from the portal. Historical rows keep their
+  // labels, but a new or corrected request may only cover whole calendar days.
+  if (input.halfDayStart === true || input.halfDayEnd === true) {
     issues.push({
-      field: 'type',
-      code: 'half_day_shape',
-      message: 'A half day is exactly one date with one half marked.',
+      field: 'dates',
+      code: 'half_day_removed',
+      message: 'Half-day leave is no longer offered. Choose a full day.',
     })
   }
 
@@ -975,6 +988,9 @@ export const leaveRequestSchema = z
     leaveType: z.enum(LEAVE_TYPES),
     startsOn: z.string().regex(ISO_DATE, 'Use YYYY-MM-DD'),
     endsOn: z.string().regex(ISO_DATE, 'Use YYYY-MM-DD'),
+    // Kept so an older payload still parses. A true value is rejected by
+    // `validateLeaveRequest` (`half_day_removed`) rather than silently coerced
+    // into a full-day charge.
     halfDayStart: z.boolean().default(false),
     halfDayEnd: z.boolean().default(false),
     reason: z
@@ -1063,6 +1079,17 @@ function trim(value: number) {
   return Number.isInteger(value) ? String(value) : value.toFixed(1)
 }
 
+/**
+ * Human label for a stored leave type key, including retired types so a
+ * historical `half_day` row still reads "Half Day" instead of a raw key.
+ */
+export function leaveTypeLabelFor(key: string): string {
+  if (key in LEAVE_TYPE_CONFIG) {
+    return LEAVE_TYPE_CONFIG[key as LeaveTypeKey].label
+  }
+  return RETIRED_LEAVE_TYPE_LABELS[key] ?? key
+}
+
 function humanStatus(status: LeaveStatus) {
   switch (status) {
     case 'approved':
@@ -1090,6 +1117,7 @@ function formatDay(iso: string) {
       })
 }
 
+// `half_day` stays so a historical short request is still assessed the same way.
 const BRIDGE_EXEMPT_TYPES = new Set<string>(['personal', 'casual', 'half_day', 'special'])
 
 export interface BridgeExemptionResult {

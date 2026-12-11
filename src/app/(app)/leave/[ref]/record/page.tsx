@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation'
 import { ArrowLeft, Download, ShieldCheck } from 'lucide-react'
 
 import { buttonVariants } from '@/components/ui/button'
+import { BrandHeader } from '@/components/layout/brand-header'
 import { requirePageAccess } from '@/server/auth/guard'
 import { ReportSheet } from '@/server/reports/sheet'
 
@@ -57,6 +58,12 @@ export default async function LeaveRecordPrintPage({
             Public verifier
           </Link>
         </div>
+      </div>
+
+      {/* Print-only letterhead: the screen toolbar already labels the page, so
+          the printed copy is what actually needs the two marks and the name. */}
+      <div className="hidden print:mb-5 print:block print:border-b print:border-line print:pb-4">
+        <BrandHeader compact />
       </div>
 
       <div className="mx-auto max-w-[880px] border border-line bg-surface print:max-w-none print:border-0">

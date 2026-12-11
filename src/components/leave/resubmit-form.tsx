@@ -16,8 +16,6 @@ export interface ResubmitFormProps {
   reference: string
   startsOn: string
   endsOn: string
-  halfDayStart: boolean
-  halfDayEnd: boolean
   reason: string
 }
 
@@ -31,15 +29,11 @@ export function ResubmitForm({
   reference,
   startsOn: initialStartsOn,
   endsOn: initialEndsOn,
-  halfDayStart: initialHalfDayStart,
-  halfDayEnd: initialHalfDayEnd,
   reason: initialReason,
 }: ResubmitFormProps) {
   const router = useRouter()
   const [startsOn, setStartsOn] = useState(initialStartsOn)
   const [endsOn, setEndsOn] = useState(initialEndsOn)
-  const [halfDayStart, setHalfDayStart] = useState(initialHalfDayStart)
-  const [halfDayEnd, setHalfDayEnd] = useState(initialHalfDayEnd)
   const [reason, setReason] = useState(initialReason)
   const [error, setError] = useState<string | null>(null)
   const [pending, startTransition] = useTransition()
@@ -47,8 +41,6 @@ export function ResubmitForm({
   function reset() {
     setStartsOn(initialStartsOn)
     setEndsOn(initialEndsOn)
-    setHalfDayStart(initialHalfDayStart)
-    setHalfDayEnd(initialHalfDayEnd)
     setReason(initialReason)
     setError(null)
   }
@@ -60,8 +52,9 @@ export function ResubmitForm({
       const result = await resubmitLeave(requestId, {
         startsOn,
         endsOn,
-        halfDayStart,
-        halfDayEnd,
+        // Half-day leave is retired: a correction is always a full day.
+        halfDayStart: false,
+        halfDayEnd: false,
         reason,
       })
       if (!result.ok) {
@@ -104,32 +97,6 @@ export function ResubmitForm({
           />
         </Field>
       </div>
-
-      <fieldset className="mt-4 rounded-sm border border-line bg-surface px-4 py-3">
-        <legend className="text-stamp px-1 text-ink-400">Half days</legend>
-        <div className="mt-1 space-y-2">
-          <label className="flex items-center gap-2.5 text-[13px] text-ink-600">
-            <input
-              type="checkbox"
-              className="size-4 accent-gold"
-              checked={halfDayStart}
-              disabled={pending}
-              onChange={(event) => setHalfDayStart(event.target.checked)}
-            />
-            First day is a half day
-          </label>
-          <label className="flex items-center gap-2.5 text-[13px] text-ink-600">
-            <input
-              type="checkbox"
-              className="size-4 accent-gold"
-              checked={halfDayEnd}
-              disabled={pending}
-              onChange={(event) => setHalfDayEnd(event.target.checked)}
-            />
-            Last day is a half day
-          </label>
-        </div>
-      </fieldset>
 
       <Field
         id="resubmit-reason"

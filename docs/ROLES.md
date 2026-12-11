@@ -209,7 +209,7 @@ Leave policy and forms follow IIT Mandi Academics Section Notification `IITMandi
 - **Advance notice:** Non-emergency applications (Personal, Duty, Research, Vacation, Maternity, Paternity) require at least **10 days** advance notice unless an emergency exception with a written reason is recorded.
 - **Pools and caps:** Personal Leave is **30 days/AY** with a **21-day continuous stretch cap** per semester. Medical Leave has a separate **30 days/AY** pool (`counts_against_quota = false`), requiring Institute Medical Officer verification and a fitness certificate (half-scholarship rule for scholars). Maternity Leave (180 days, once per tenure), Paternity Leave (15 days, once per tenure), Duty Leave, and Research Visit do not consume the 30-day Personal Leave pool.
 - **No clubbing:** Two different leave types cannot be clubbed across strictly adjacent calendar days (Saturdays/Sundays/closed holidays may be prefixed or suffixed).
-- **Sanctioning authority:** Personal, Casual, Vacation, and Half-day leaves are sanctioned by the **Chairperson, CQST**. Medical, Maternity, Paternity, Special, Duty, and Research leaves are **endorsed & forwarded by the Chairperson, CQST for Dean (Academics) Sanction**.
+- **Sanctioning authority:** Personal, Casual and Vacation leaves are sanctioned by the **Chairperson, CQST**. Medical, Maternity, Paternity, Special, Duty, and Research leaves are **endorsed & forwarded by the Chairperson, CQST for Dean (Academics) Sanction**.
 
 ## Related documents
 

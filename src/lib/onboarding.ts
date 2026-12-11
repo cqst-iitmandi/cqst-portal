@@ -1,0 +1,218 @@
+/**
+ * Onboarding taxonomy — the single source of truth shared by the public `/join`
+ * form, its server actions and the office approval screens.
+ *
+ * Everything here is pure data: no React, no database, no environment. The
+ * office agent imports these lists so a label is never re-typed (and therefore
+ * never drifts) between the application form and the review screen.
+ *
+ * Role keys mirror `public.roles.key` (0033 adds `iphd`, `joint_phd`,
+ * `mtech_coursework` and `intern`); the option order is the order the public
+ * form shows, which is faculty first, then the time-boxed positions.
+ */
+
+import type { RoleKey } from '@/types/database'
+
+export interface OnboardingOption<T extends string = string> {
+  value: T
+  label: string
+}
+
+// ── Roles ──────────────────────────────────────────────────────────────────
+
+export const ONBOARDING_ROLE_OPTIONS = [
+  { roleKey: 'prof', label: 'Faculty / Professor' },
+  { roleKey: 'postdoc', label: 'Postdoctoral Fellow' },
+  { roleKey: 'phd', label: 'PhD Scholar' },
+  { roleKey: 'iphd', label: 'Integrated PhD (M.Sc + PhD)' },
+  { roleKey: 'joint_phd', label: 'Joint PhD Scholar' },
+  { roleKey: 'mtech', label: 'M.Tech (Research)' },
+  { roleKey: 'mtech_coursework', label: 'M.Tech (Coursework) / M.Sc. Project' },
+  { roleKey: 'project_staff', label: 'JRF / SRF / Project Associate' },
+  { roleKey: 'intern', label: 'Research Intern / Visiting Student' },
+] as const satisfies readonly { roleKey: RoleKey; label: string }[]
+
+export type OnboardingRoleKey = (typeof ONBOARDING_ROLE_OPTIONS)[number]['roleKey']
+
+export const ONBOARDING_ROLE_KEYS = ONBOARDING_ROLE_OPTIONS.map(
+  (option) => option.roleKey,
+) as readonly OnboardingRoleKey[]
+
+/** The one role that does not need a guide and has no personal branch. */
+export const FACULTY_ROLE: OnboardingRoleKey = 'prof'
+
+export function isOnboardingRole(value: unknown): value is OnboardingRoleKey {
+  return (
+    typeof value === 'string' &&
+    (ONBOARDING_ROLE_KEYS as readonly string[]).includes(value)
+  )
+}
+
+export function isFacultyRole(role: string): boolean {
+  return role === FACULTY_ROLE
+}
+
+/**
+ * Only faculty skip the guide step. Scholars, postdocs, project staff and
+ * interns are all attached to a CQST faculty member who vouches for them.
+ */
+export function requiresGuide(role: string): boolean {
+  return isOnboardingRole(role) && !isFacultyRole(role)
+}
+
+export function roleLabel(role: string): string {
+  return (
+    ONBOARDING_ROLE_OPTIONS.find((option) => option.roleKey === role)?.label ??
+    role
+  )
+}
+
+// ── Affiliation ────────────────────────────────────────────────────────────
+
+/** Literal tuple, so `z.enum(AFFILIATION_VALUES)` needs no cast. */
+export const AFFILIATION_VALUES = ['cqst', 'sps', 'scee', 'smss', 'other'] as const
+
+export type OnboardingAffiliation = (typeof AFFILIATION_VALUES)[number]
+
+export const AFFILIATIONS = [
+  { value: 'cqst', label: 'CQST — Centre for Quantum Science and Technologies' },
+  { value: 'sps', label: 'SPS — School of Physical Sciences' },
+  { value: 'scee', label: 'SCEE — School of Chemical Engineering' },
+  { value: 'smss', label: 'SMSS — School of Mathematical and Statistical Sciences' },
+  { value: 'other', label: 'Other (specify)' },
+] as const satisfies readonly OnboardingOption<OnboardingAffiliation>[]
+
+export function affiliationLabel(value: string): string {
+  return AFFILIATIONS.find((item) => item.value === value)?.label ?? value
+}
+
+// ── Faculty branch ─────────────────────────────────────────────────────────
+
+export const ACADEMIC_RANKS = [
+  { value: 'professor', label: 'Professor' },
+  { value: 'associate_professor', label: 'Associate Professor' },
+  { value: 'assistant_professor', label: 'Assistant Professor' },
+  { value: 'visiting_faculty', label: 'Visiting Faculty' },
+  { value: 'adjunct_faculty', label: 'Adjunct Faculty' },
+  { value: 'emeritus', label: 'Emeritus Professor' },
+  { value: 'other', label: 'Other' },
+] as const satisfies readonly OnboardingOption[]
+
+export type AcademicRank = (typeof ACADEMIC_RANKS)[number]['value']
+
+export const RESEARCH_DOMAINS = [
+  { value: 'quantum_computing', label: 'Quantum computing' },
+  { value: 'quantum_communication', label: 'Quantum communication & cryptography' },
+  { value: 'quantum_sensing', label: 'Quantum sensing & metrology' },
+  { value: 'quantum_materials', label: 'Quantum materials' },
+  { value: 'quantum_information', label: 'Quantum information theory' },
+  { value: 'photonics', label: 'Photonics & integrated optics' },
+  { value: 'cold_atoms', label: 'Cold atoms & trapped ions' },
+  { value: 'superconducting_qubits', label: 'Superconducting qubits' },
+  { value: 'quantum_algorithms', label: 'Quantum algorithms & simulation' },
+  { value: 'quantum_error_correction', label: 'Quantum error correction' },
+  { value: 'cryogenics', label: 'Cryogenics & instrumentation' },
+  { value: 'other', label: 'Other' },
+] as const satisfies readonly OnboardingOption[]
+
+export type ResearchDomain = (typeof RESEARCH_DOMAINS)[number]['value']
+
+// ── Scholar branch ─────────────────────────────────────────────────────────
+
+export const FUNDING_SOURCES = [
+  { value: 'institute_fellowship', label: 'Institute fellowship (IIT Mandi)' },
+  { value: 'project_jrf_srf', label: 'Project JRF / SRF' },
+  { value: 'external_fellowship', label: 'External fellowship (CSIR / UGC / DBT / DST)' },
+  { value: 'institute_project_staff', label: 'Institute project staff' },
+  { value: 'self_funded', label: 'Self-funded' },
+  { value: 'sponsored', label: 'Sponsored by an external organisation' },
+  { value: 'other', label: 'Other' },
+] as const satisfies readonly OnboardingOption[]
+
+export type FundingSource = (typeof FUNDING_SOURCES)[number]['value']
+
+export const GENDER_VALUES = ['male', 'female', 'non_binary', 'prefer_not_to_say'] as const
+
+export type OnboardingGender = (typeof GENDER_VALUES)[number]
+
+export const GENDERS = [
+  { value: 'male', label: 'Male' },
+  { value: 'female', label: 'Female' },
+  { value: 'non_binary', label: 'Non-binary' },
+  { value: 'prefer_not_to_say', label: 'Prefer not to say' },
+] as const satisfies readonly OnboardingOption<OnboardingGender>[]
+
+export const BLOOD_GROUPS = [
+  { value: 'A+', label: 'A+' },
+  { value: 'A-', label: 'A−' },
+  { value: 'B+', label: 'B+' },
+  { value: 'B-', label: 'B−' },
+  { value: 'AB+', label: 'AB+' },
+  { value: 'AB-', label: 'AB−' },
+  { value: 'O+', label: 'O+' },
+  { value: 'O-', label: 'O−' },
+  { value: 'unknown', label: 'Unknown / prefer not to say' },
+] as const satisfies readonly OnboardingOption[]
+
+export type BloodGroup = (typeof BLOOD_GROUPS)[number]['value']
+
+// ── Server / compute access ────────────────────────────────────────────────
+
+export const COMPUTE_TIER_VALUES = ['cpu', 'gpu', 'high_memory'] as const
+
+export type ComputeTier = (typeof COMPUTE_TIER_VALUES)[number]
+
+export const COMPUTE_TIERS = [
+  { value: 'cpu', label: 'CPU nodes — notebooks, builds and small jobs' },
+  { value: 'gpu', label: 'GPU node — simulation and machine learning' },
+  { value: 'high_memory', label: 'High-memory node — large state-vector work' },
+] as const satisfies readonly OnboardingOption<ComputeTier>[]
+
+export const TOOLS = [
+  { value: 'python', label: 'Python' },
+  { value: 'qiskit', label: 'Qiskit' },
+  { value: 'cirq', label: 'Cirq' },
+  { value: 'pennylane', label: 'PennyLane' },
+  { value: 'qiskit_aer', label: 'Qiskit Aer / simulator backends' },
+  { value: 'julia', label: 'Julia' },
+  { value: 'matlab', label: 'MATLAB' },
+  { value: 'cpp', label: 'C / C++' },
+  { value: 'rust', label: 'Rust' },
+  { value: 'cuda', label: 'CUDA / GPU programming' },
+  { value: 'pytorch', label: 'PyTorch' },
+  { value: 'tensorflow', label: 'TensorFlow' },
+  { value: 'jupyter', label: 'Jupyter' },
+  { value: 'latex', label: 'LaTeX' },
+  { value: 'git', label: 'Git' },
+  { value: 'docker', label: 'Docker' },
+  { value: 'singularity', label: 'Singularity / Apptainer' },
+  { value: 'lumerical', label: 'Lumerical / FDTD' },
+  { value: 'comsol', label: 'COMSOL' },
+  { value: 'other', label: 'Other' },
+] as const satisfies readonly OnboardingOption[]
+
+export type OnboardingTool = (typeof TOOLS)[number]['value']
+
+export const REQUESTED_RESOURCE_VALUES = ['portal', 'compute', 'lab', 'nas'] as const
+
+export type RequestedResource = (typeof REQUESTED_RESOURCE_VALUES)[number]
+
+export const REQUESTED_RESOURCES = [
+  { value: 'portal', label: 'Portal account (leave, bookings, directory)' },
+  { value: 'compute', label: 'Computing cluster account' },
+  { value: 'lab', label: 'Laboratory access and desk' },
+  { value: 'nas', label: 'Shared NAS storage' },
+] as const satisfies readonly OnboardingOption<RequestedResource>[]
+
+/** Requests that need a Linux account, and therefore a username and optional key. */
+export const LINUX_RESOURCE_VALUES: readonly RequestedResource[] = ['compute', 'nas']
+
+export function needsLinuxAccount(resources: readonly string[]): boolean {
+  return LINUX_RESOURCE_VALUES.some((value) => resources.includes(value))
+}
+
+export const LINUX_USERNAME_PATTERN = /^[a-z][a-z0-9_-]{2,15}$/
+
+/** Loose shape check for an OpenSSH public key; the server still stores it as text. */
+export const SSH_PUBLIC_KEY_PATTERN =
+  /^(ssh-(rsa|ed25519)|ecdsa-sha2-nistp(256|384|521))\s+AAAA[A-Za-z0-9+/=]+/

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
-import { Wordmark } from '@/components/brand/wordmark'
 import { ProfileCard } from '@/components/profile/profile-card'
+import { BrandHeader } from './brand-header'
 import { Sidebar } from './sidebar'
 import { Topbar } from './topbar'
 import type { Role } from './nav-config'
@@ -51,8 +51,8 @@ export function AppShell({ user, children }: AppShellProps) {
       </a>
 
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col border-r border-line bg-surface lg:flex">
-        <div className="flex h-16 shrink-0 items-center border-b border-line px-4">
-          <Wordmark variant="full" className="h-9" priority />
+        <div className="shrink-0 border-b border-line px-3 py-3">
+          <BrandHeader compact />
         </div>
 
         <div className="flex-1 overflow-y-auto px-2 py-6">

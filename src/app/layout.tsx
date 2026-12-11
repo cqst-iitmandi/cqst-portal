@@ -33,7 +33,7 @@ const plexMono = IBM_Plex_Mono({
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL ?? 'http://172.18.72.31:3000'),
   title: {
-    default: 'CQST Portal',
+    default: 'CQST Portal · IIT Mandi',
     template: '%s · CQST Portal',
   },
   description:
@@ -42,8 +42,8 @@ export const metadata: Metadata = {
   authors: [{ name: 'CQST, IIT Mandi' }],
   openGraph: {
     type: 'website',
-    siteName: 'CQST Portal',
-    title: 'CQST Portal',
+    siteName: 'CQST Portal · IIT Mandi',
+    title: 'CQST Portal · IIT Mandi',
     description:
       'Academic leave, events, conferences and announcements for the Centre for Quantum Science and Technologies, IIT Mandi.',
   },

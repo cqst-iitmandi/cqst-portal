@@ -70,7 +70,7 @@ export default async function ApprovalsPage() {
         <p className="text-stamp text-gold-700">Decisions only you can record</p>
         <h1 className="mt-2 font-display text-3xl leading-tight text-ink">Approvals</h1>
         <p className="mt-1.5 max-w-2xl text-[13px] leading-relaxed text-ink-500">
-          {LEAVE_COPY.approvalsIntro} Personal, Casual, Vacation, and Half-Day leaves are
+          {LEAVE_COPY.approvalsIntro} Personal, Casual, and Vacation leaves are
           sanctioned by the Chairperson; Medical, Maternity, Paternity, Special, Duty, and
           Research leaves are endorsed and forwarded for Dean (Academics) sanction.
         </p>

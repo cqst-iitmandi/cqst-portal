@@ -4,6 +4,7 @@ import { usePathname } from 'next/navigation'
 import { Bell, Search } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
+import { BrandMarks } from './brand-header'
 import { MobileNav } from './mobile-nav'
 import { navLabelForPath, type Role } from './nav-config'
 import { UserMenu } from './user-menu'
@@ -30,7 +31,9 @@ export function Topbar({ user }: { user: TopbarUser }) {
         />
 
         <div className="min-w-0 flex-1">
-          <p className="text-stamp text-ink-300 lg:hidden">CQST Portal</p>
+          {/* The rail is hidden on small screens; the two marks keep the
+              institutional identity in the mobile header without a second bar. */}
+          <BrandMarks className="mb-0.5 lg:hidden" />
           <h1 className="truncate font-display text-[17px] leading-tight text-ink">
             {title}
           </h1>

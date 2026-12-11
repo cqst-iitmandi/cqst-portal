@@ -1496,6 +1496,126 @@ try {
     assert.equal(Number(balance[0].entitled_days), 20)
   })
 
+  await test('onboarding, committees and progress: office-only intake, guide-managed committee, approved-report visibility', async () => {
+    const { rows: appRows } = await client.query(
+      `insert into public.onboarding_applications
+         (full_name, institute_email, personal_email, phone, role_key, affiliation, status)
+       values ('RLS Applicant', 'rls-applicant@iitmandi.ac.in', 'rls.applicant@example.com',
+               '9876543210', 'phd', 'cqst', 'office_review')
+       returning id, ref`,
+    )
+    const applicationId = appRows[0].id
+    assert.match(appRows[0].ref, /^CQST\/APP\/\d{4}\/\d{4}$/)
+
+    assert.equal(
+      (await asUser(u.office, () =>
+        client.query(`select id from public.onboarding_applications where id = $1`, [applicationId]),
+      )).rowCount,
+      1,
+    )
+    assert.equal(
+      (await asUser(u.profAdvisor, () =>
+        client.query(`select id from public.onboarding_applications where id = $1`, [applicationId]),
+      )).rowCount,
+      0,
+    )
+
+    const { rows: committeeRows } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.scholar_committees (scholar_id, kind, created_by)
+         values ($1, 'dc', $2) returning id`,
+        [u.mtech, u.profAdvisor],
+      ),
+    )
+    const committeeId = committeeRows[0].id
+
+    await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.scholar_committee_members (committee_id, user_id, member_role, added_by)
+         values ($1, $2, 'member', $3)`,
+        [committeeId, u.profOther, u.profAdvisor],
+      ),
+    )
+
+    assert.equal(
+      (await asUser(u.mtech, () => client.query(`select id from public.scholar_committees where id = $1`, [committeeId]))).rowCount,
+      1,
+    )
+    assert.equal(
+      (await asUser(u.phd, () => client.query(`select id from public.scholar_committees where id = $1`, [committeeId]))).rowCount,
+      0,
+    )
+    assert.equal(
+      (await asUser(u.profOther, () => client.query(`select id from public.scholar_committees where id = $1`, [committeeId]))).rowCount,
+      1,
+    )
+
+    const { rows: reportRows } = await asUser(u.mtech, () =>
+      client.query(
+        `insert into public.scholar_progress_reports (scholar_id, period_label, summary)
+         values ($1, 'Jul-Dec 2027', 'Completed the first experiment and drafted the paper.') returning id`,
+        [u.mtech],
+      ),
+    )
+    const reportId = reportRows[0].id
+
+    assert.equal(
+      (await asUser(u.phd, () => client.query(`select id from public.scholar_progress_reports where id = $1`, [reportId]))).rowCount,
+      0,
+    )
+
+    // A committee member sees the report only after the guide approves it.
+    assert.equal(
+      (await asUser(u.profOther, () => client.query(`select id from public.scholar_progress_reports where id = $1`, [reportId]))).rowCount,
+      0,
+    )
+    await asUser(u.profAdvisor, () =>
+      client.query(
+        `update public.scholar_progress_reports
+            set status = 'approved', guide_id = $2, approved_at = now()
+          where id = $1`,
+        [reportId, u.profAdvisor],
+      ),
+    )
+    assert.equal(
+      (await asUser(u.profOther, () => client.query(`select id from public.scholar_progress_reports where id = $1`, [reportId]))).rowCount,
+      1,
+    )
+
+    await asUser(u.office, () =>
+      client.query(
+        `insert into public.ta_guide_history (scholar_id, ta_guide_id, reason, changed_by)
+         values ($1, $2, 'Lab rotation', $3)`,
+        [u.mtech, u.profOther, u.office],
+      ),
+    )
+    assert.equal(
+      (await asUser(u.mtech, () => client.query(`select id from public.ta_guide_history where scholar_id = $1`, [u.mtech]))).rowCount,
+      1,
+    )
+    assert.equal(
+      (await asUser(u.phd, () => client.query(`select id from public.ta_guide_history where scholar_id = $1`, [u.mtech]))).rowCount,
+      0,
+    )
+
+    await asUser(u.office, () =>
+      client.query(
+        `insert into public.server_provisioning
+           (user_id, application_id, linux_username, compute_tier, status)
+         values ($1, $2, 'rls-scholar', 'cpu', 'pending')`,
+        [u.phd, applicationId],
+      ),
+    )
+    assert.equal(
+      (await asUser(u.phd, () => client.query(`select id from public.server_provisioning where user_id = $1`, [u.phd]))).rowCount,
+      0,
+    )
+    assert.equal(
+      (await asUser(u.office, () => client.query(`select id from public.server_provisioning where user_id = $1`, [u.phd]))).rowCount,
+      1,
+    )
+  })
+
   await test('leave bridge exemption: accepted weekend days are excluded from the chargeable total', async () => {
     const { rows } = await client.query(
       `insert into public.leave_requests

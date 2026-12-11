@@ -21,6 +21,29 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   compress: true,
+  // Public profile photos live in the Supabase `avatars` bucket and are rendered
+  // through next/image. The host is derived at build time so the LAN IP and the
+  // local stack both work without hard-coding a hostname.
+  images: (() => {
+    const raw = process.env.NEXT_PUBLIC_SUPABASE_URL
+    if (!raw) return undefined
+    try {
+      const url = new URL(raw)
+      const protocol = url.protocol === 'https:' ? 'https' : 'http'
+      return {
+        remotePatterns: [
+          {
+            protocol,
+            hostname: url.hostname,
+            port: url.port,
+            pathname: '/storage/v1/object/public/**',
+          },
+        ],
+      }
+    } catch {
+      return undefined
+    }
+  })(),
   // Self-hosted on the CQST server: emit a minimal server bundle.
   output: 'standalone',
   // Email rendering uses react-dom/server inside route handlers; keep it out of

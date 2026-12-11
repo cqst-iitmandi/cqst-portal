@@ -1,5 +1,6 @@
 import { Badge } from '@/components/ui/badge'
 import { Avatar } from '@/components/ui/avatar'
+import { env } from '@/lib/env'
 import { roleLabel, type RoleKey } from '@/lib/rbac'
 
 export interface DirectoryPerson {
@@ -19,9 +20,13 @@ const SHORT_ROLE: Record<RoleKey, string> = {
   resources_manager: 'Resources mgr',
   office: 'Office',
   phd: 'PhD',
+  iphd: 'iPhD',
+  joint_phd: 'Joint PhD',
   mtech: 'M.Tech',
+  mtech_coursework: 'M.Tech (CW)',
   postdoc: 'Postdoc',
   project_staff: 'Project staff',
+  intern: 'Intern',
 }
 
 export interface PersonCardProps {
@@ -31,10 +36,15 @@ export interface PersonCardProps {
 
 /** One directory entry: name, post, department, role keys and email. */
 export function PersonCard({ person, roles }: PersonCardProps) {
+  const avatarUrl =
+    person.avatar_path && env.supabaseUrl
+      ? `${env.supabaseUrl}/storage/v1/object/public/avatars/${person.avatar_path}`
+      : undefined
+
   return (
     <article className="hairline flex h-full flex-col rounded-sm bg-surface p-4">
       <div className="flex items-start gap-3">
-        <Avatar name={person.full_name} size="lg" />
+        <Avatar name={person.full_name} src={avatarUrl} size="lg" />
         <div className="min-w-0">
           <h2 className="truncate font-display text-[15px] leading-snug text-ink">
             {person.full_name}

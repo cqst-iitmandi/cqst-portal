@@ -266,7 +266,9 @@ export default async function LeaveDetailPage({
             <p className="tnum mt-1 text-[13px] text-ink-500">
               {formatRange(record.startsOn, record.endsOn)} ·{' '}
               {daysLabel(record.totalDays)}
-              {record.halfDayStart || record.halfDayEnd ? ' · half day' : ''}
+              {record.halfDayStart || record.halfDayEnd
+                ? ` · ${LEAVE_COPY.historicalHalfDay}`
+                : ''}
             </p>
           </div>
 
@@ -397,8 +399,6 @@ export default async function LeaveDetailPage({
                   reference={record.ref ?? record.id}
                   startsOn={record.startsOn}
                   endsOn={record.endsOn}
-                  halfDayStart={record.halfDayStart}
-                  halfDayEnd={record.halfDayEnd}
                   reason={record.reason}
                 />
               </CardContent>

@@ -1,7 +1,7 @@
 import type { StampVariant } from '@/components/ui/stamp'
 import type { LeaveStatus } from '@/types/database'
 import {
-  LEAVE_TYPE_CONFIG,
+  leaveTypeLabelFor,
   type SanctioningAuthority,
 } from '@/server/services/leave-policy'
 import { pluralise } from '@/lib/utils'
@@ -57,11 +57,16 @@ export const LEAVE_COPY = {
   verifyLink: 'Verify hash seal',
   resubmitTitle: 'Correct and resubmit',
   resubmitHint:
-    'Change the dates, the half-day marks, or the reason, then send the request back to the first approver.',
+    'Change the dates or the reason, then send the request back to the first approver.',
   resubmitAction: 'Resubmit for review',
   resubmitPending: 'Resubmitting…',
   resubmitReset: 'Discard changes',
   resubmitReasonLabel: 'Reason for leave',
+  /**
+   * Retired types still print on records. The label marks them as history so a
+   * reader is not led to think half-day leave can still be requested.
+   */
+  historicalHalfDay: 'half day (historical)',
 } as const
 
 export const STATUS_LABELS: Record<LeaveStatus, string> = {
@@ -92,10 +97,7 @@ export function statusVariant(status: LeaveStatus): StampVariant {
 
 /** The database stores the type key; the label lives in the policy config. */
 export function leaveTypeLabel(key: string): string {
-  if (key in LEAVE_TYPE_CONFIG) {
-    return LEAVE_TYPE_CONFIG[key as keyof typeof LEAVE_TYPE_CONFIG].label
-  }
-  return key
+  return leaveTypeLabelFor(key)
 }
 
 export function sanctioningAuthorityLabel(

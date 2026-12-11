@@ -1,9 +1,9 @@
 import type { Metadata } from 'next'
-import Image from 'next/image'
 import { notFound } from 'next/navigation'
 import { ShieldAlert, ShieldCheck, ShieldQuestion } from 'lucide-react'
 
 import { formatMoment, STATUS_LABELS, statusVariant } from '@/components/leave/copy'
+import { BrandHeader } from '@/components/layout/brand-header'
 import { StatusStamp } from '@/components/ui/stamp'
 import { sha256Hex } from '@/lib/crypto'
 import { createAdminClient } from '@/lib/supabase/server'
@@ -211,26 +211,16 @@ export default async function PublicVerifyLeavePage({
   return (
     <div className="min-h-dvh bg-paper px-4 py-12 text-ink">
       <main className="mx-auto max-w-lg space-y-6 rounded-sm border border-line bg-surface p-6 sm:p-8">
-        <header className="flex items-center justify-between gap-4 border-b border-line pb-5">
-          <div className="flex items-center gap-3">
-            <Image
-              src="/brand/cqst-logo.png"
-              alt="CQST"
-              width={36}
-              height={36}
-              unoptimized
-              className="size-9 shrink-0 object-contain"
-            />
-            <div>
-              <p className="text-stamp text-gold-700">IIT Mandi · CQST</p>
-              <h1 className="mt-0.5 font-display text-xl text-ink">
-                Leave Record Verification
-              </h1>
-            </div>
+        <header className="space-y-3 border-b border-line pb-5">
+          <BrandHeader compact />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h1 className="font-display text-xl text-ink">
+              Leave Record Verification
+            </h1>
+            <StatusStamp variant={statusVariant(record.status)}>
+              {STATUS_LABELS[record.status]}
+            </StatusStamp>
           </div>
-          <StatusStamp variant={statusVariant(record.status)}>
-            {STATUS_LABELS[record.status]}
-          </StatusStamp>
         </header>
 
         <div

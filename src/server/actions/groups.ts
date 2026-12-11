@@ -298,8 +298,17 @@ async function backfillAcceptedScholars(
 
 // ── Groups ──────────────────────────────────────────────────────────────────
 
+const groupCodeSchema = z
+  .string()
+  .trim()
+  .min(2, 'Give the group a short code.')
+  .max(16, 'Keep the code to 16 characters.')
+  .regex(/^[A-Za-z0-9-]+$/, 'Use letters, digits and hyphens only.')
+  .transform((value) => value.toUpperCase())
+
 const createGroupSchema = z.object({
   name: z.string().trim().min(2, 'Give the group a name.').max(120),
+  code: groupCodeSchema.optional(),
   /** Omitted by a professor creating their own group. */
   advisorId: z.uuid('Choose a valid professor.').optional(),
   description: z.string().trim().max(1000).optional(),
@@ -365,6 +374,7 @@ export async function createGroup(input: unknown): Promise<GroupActionResult> {
     .from('prof_groups')
     .insert({
       name: data.name,
+      code: data.code ?? null,
       advisor_id: advisorId,
       description:
         data.description && data.description.length > 0 ? data.description : null,
@@ -400,6 +410,7 @@ export async function createGroup(input: unknown): Promise<GroupActionResult> {
 const updateGroupSchema = z.object({
   groupId: z.uuid('Choose a valid group.'),
   name: z.string().trim().min(2, 'Give the group a name.').max(120),
+  code: groupCodeSchema.optional(),
   description: z.string().trim().max(1000).optional(),
 })
 
@@ -435,6 +446,7 @@ export async function updateGroup(input: unknown): Promise<GroupActionResult> {
     .from('prof_groups')
     .update({
       name: parsed.data.name,
+      code: parsed.data.code ?? null,
       description:
         parsed.data.description && parsed.data.description.length > 0
           ? parsed.data.description
