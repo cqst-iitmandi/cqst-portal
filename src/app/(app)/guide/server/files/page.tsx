@@ -29,7 +29,7 @@ export default async function FilesGuidePage() {
         scholar:
           'Keep code and results inside your own folder, sync large trees with rsync, and pull what matters to your laptop or institute storage weekly.',
         resources:
-          'Watch free space, keep the NAS group and setgid bit intact, and enable per-user quotas when the mount is next maintained.',
+          'Watch free space, keep the NAS group and setgid bit intact, and adjust the active quotas when a project needs more room.',
         office:
           'Share links to the agreed folder rather than attaching research files to mail, and keep personal data out of shared directories.',
       }}
@@ -68,9 +68,10 @@ export default async function FilesGuidePage() {
         <GuideNote title="The NAS is the same machine, not a backup" tone="warn">
           <p>
             <code>/srv/cqst/nas</code> is a convenient shared location, not a second copy
-            on different hardware. Per-user quotas are installed but not enabled on the
-            current ext4 mount; until the resources manager turns them on, nothing stops
-            one runaway checkpoint folder from filling the disk.
+            on different hardware. Quotas are active (professor 540/560 GB, student
+            120/140 GB, NAS group 700/720 GB), so a runaway checkpoint folder hits a hard
+            limit instead of filling the disk. That limit is shared by everyone on the
+            same role account.
           </p>
         </GuideNote>
       </GuideSection>

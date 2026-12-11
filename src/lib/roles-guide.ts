@@ -93,6 +93,7 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
       'Submit bills with a receipt for each line',
       'Book the common hall for centre work',
       'RSVP to meeting invitations',
+      'Use the shared student account, Pueue queues, NAS and JupyterHub',
     ],
     cannot: [
       'Approve any request, including their own',
@@ -113,6 +114,7 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
       'Submit bills with a receipt for each line',
       'Book the common hall for centre work',
       'RSVP to meeting invitations',
+      'Use the shared student account, Pueue queues, NAS and JupyterHub',
     ],
     cannot: [
       'Approve any request, including their own',
@@ -133,6 +135,7 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
       'Submit bills with a receipt for each line',
       'Book the common hall for centre work',
       'RSVP to meeting invitations',
+      'Use the shared student account, Pueue queues, NAS and JupyterHub',
     ],
     cannot: [
       'Approve any request, including their own',
@@ -190,6 +193,7 @@ export const ROLE_GUIDES: readonly RoleGuide[] = [
       'Approve or reject resource access requests',
       'Schedule, start, complete, or manage computation jobs',
       'Triage and resolve tickets assigned to resources',
+      'Adjust NAS quotas and JupyterHub/Pueue capacity when a project needs it',
     ],
     cannot: [
       'Grant or revoke user roles or change account statuses',

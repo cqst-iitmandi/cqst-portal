@@ -6,12 +6,12 @@ Two environments, and the rule that matters: **a local command must never point 
 |---|---|---|
 | Where | your machine | `172.18.72.31` |
 | Portal | `http://localhost:3000` | `http://172.18.72.31:3000` |
-| Database | Docker via `supabase start` | same stack, long-running, PM2-supervised app |
+| Database | Docker via `supabase start` | same stack, long-running, systemd-supervised app |
 | API | `http://127.0.0.1:54321` | `http://172.18.72.31:54321` |
 | Studio | `http://127.0.0.1:54323` | disabled |
 | Mail | Gmail (or Mailpit locally) | Gmail |
 | Env file | `.env.local` | `.env.production` (chmod 600) |
-| Managed by | you | PM2 process `cqst-nextjs` |
+| Managed by | you | systemd service `cqst-portal` (user `cqstapp`) |
 
 See [DEPLOYMENT.md](./DEPLOYMENT.md) for the production host.
 

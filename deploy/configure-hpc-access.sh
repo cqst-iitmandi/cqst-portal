@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# HISTORICAL: superseded by deploy/configure-pueue-isolation.sh. The live host
+# runs one Pueue daemon per login account, not a shared socket.
 # =============================================================================
 #  CQST - finish the HPC access layer on the workstation
 #

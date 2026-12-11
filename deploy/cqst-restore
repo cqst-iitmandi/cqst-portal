@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# Restore the CQST portal from a backup produced by /usr/local/sbin/cqst-backup.
+#
+#   cqst-restore --list
+#   cqst-restore --test [stamp]        restore into a scratch database only
+#   cqst-restore [stamp] [--db-only|--app-only|--storage-only] [--yes]
+#
+# With no scope flag the database, storage files and application are restored.
+# The app is stopped first, so run this during a maintenance window.
+set -euo pipefail
+
+ROOT=/var/backups/cqst
+DB=supabase_db_cqst-portal
+APP=/opt/cqst-services/cqst-portal
+STORAGE=/var/lib/docker/volumes/supabase_storage_cqst-portal/_data
+SCOPE=all
+STAMP=
+ASSUME_YES=0
+TEST=0
+
+usage() {
+  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+  exit 1
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --list)
+      echo "Available backups:"
+      find "$ROOT" -mindepth 1 -maxdepth 1 -type d -name '20*' -printf '%f  %k KB\n' | sort -r
+      exit 0
+      ;;
+    --test)
+      TEST=1
+      shift
+      if [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then STAMP="$1"; shift; fi
+      ;;
+    --db-only) SCOPE=db; shift ;;
+    --app-only) SCOPE=app; shift ;;
+    --storage-only) SCOPE=storage; shift ;;
+    --yes) ASSUME_YES=1; shift ;;
+    -h|--help) usage ;;
+    *)
+      if [ -z "$STAMP" ] && [ "${1#--}" = "$1" ]; then
+        STAMP="$1"
+        shift
+      else
+        echo "Unknown argument: $1" >&2
+        usage
+      fi
+      ;;
+  esac
+done
+
+if [ -z "$STAMP" ]; then
+  STAMP=$(basename "$(readlink -f "$ROOT/latest")")
+fi
+
+if [ "$STAMP" = "latest" ]; then
+  STAMP=$(basename "$(readlink -f "$ROOT/latest")")
+fi
+
+DIR="$ROOT/$STAMP"
+[ -d "$DIR" ] || { echo "Backup not found: $DIR" >&2; exit 1; }
+
+echo "Backup: $DIR"
+(
+  cd "$DIR"
+  sha256sum -c SHA256SUMS
+)
+
+restore_test() {
+  TESTDB="cqst_restore_check_$(date +%s)"
+  echo "Creating scratch database $TESTDB"
+  docker exec "$DB" psql -U supabase_admin -d template1 -v ON_ERROR_STOP=1 \
+    -c "create database \"$TESTDB\"" >/dev/null
+
+  set +e
+  docker exec -i -e PGOPTIONS='-c check_function_bodies=off' "$DB" \
+    pg_restore -U supabase_admin -d "$TESTDB" < "$DIR/db-full.dump" \
+    > /tmp/cqst-restore-test.log 2>&1
+  STATUS=$?
+  set -e
+
+  if [ "$STATUS" -ne 0 ]; then
+    echo "Restore test FAILED; last lines:" >&2
+    tail -20 /tmp/cqst-restore-test.log >&2
+  else
+    echo "Restore test completed; row counts:"
+    docker exec "$DB" psql -U supabase_admin -d "$TESTDB" -tAc \
+      "select 'profiles='||count(*) from public.profiles union all select 'auth_users='||count(*) from auth.users"
+    echo "Restore test PASSED"
+  fi
+
+  docker exec "$DB" psql -U supabase_admin -d template1 -v ON_ERROR_STOP=1 -c \
+    "select pg_terminate_backend(pid) from pg_stat_activity where datname='$TESTDB' and pid <> pg_backend_pid();" >/dev/null
+  docker exec "$DB" psql -U supabase_admin -d template1 -v ON_ERROR_STOP=1 \
+    -c "drop database \"$TESTDB\"" >/dev/null
+  exit "$STATUS"
+}
+
+if [ "$TEST" = "1" ]; then
+  restore_test
+fi
+
+if [ "$ASSUME_YES" -ne 1 ]; then
+  echo
+  echo "This will overwrite the live portal ($SCOPE)."
+  read -r -p "Type RESTORE to continue: " answer
+  [ "$answer" = "RESTORE" ] || { echo "Aborted."; exit 1; }
+fi
+
+PM2_USER=cqst_server
+[ -d /home/cqstapp/.pm2 ] && PM2_USER=cqstapp
+
+echo "Stopping application"
+systemctl stop cqst-portal >/dev/null 2>&1 || \
+  runuser -u "$PM2_USER" -- pm2 stop cqst-nextjs >/dev/null 2>&1 || true
+
+if [ "$SCOPE" = "all" ] || [ "$SCOPE" = "db" ]; then
+  TS=$(date +%Y%m%d%H%M%S)
+  NEWDB="cqst_restore_$TS"
+  OLDDB="postgres_old_$TS"
+
+  echo "Stopping Supabase services"
+  mapfile -t SERVICES < <(docker ps --format '{{.Names}}' | grep '^supabase_' | grep -v "^${DB}$" || true)
+  if [ "${#SERVICES[@]}" -gt 0 ]; then
+    docker stop "${SERVICES[@]}" >/dev/null 2>&1 || true
+  fi
+
+  echo "Restoring backup into $NEWDB"
+  docker exec "$DB" psql -U supabase_admin -d template1 -v ON_ERROR_STOP=1 \
+    -c "create database \"$NEWDB\"" >/dev/null
+
+  if ! docker exec -i -e PGOPTIONS='-c check_function_bodies=off' "$DB" \
+      pg_restore -U supabase_admin -d "$NEWDB" < "$DIR/db-full.dump"; then
+    echo "Restore failed; dropping $NEWDB and restarting services" >&2
+    docker exec "$DB" psql -U supabase_admin -d template1 -v ON_ERROR_STOP=1 \
+      -c "drop database \"$NEWDB\"" >/dev/null 2>&1 || true
+    [ "${#SERVICES[@]}" -gt 0 ] && docker start "${SERVICES[@]}" >/dev/null 2>&1 || true
+    exit 1
+  fi
+
+  echo "Verifying restored database"
+  COUNTS=$(docker exec "$DB" psql -U supabase_admin -d "$NEWDB" -tAc \
+    "select 'profiles='||count(*) from public.profiles union all select 'auth_users='||count(*) from auth.users")
+  echo "$COUNTS"
+
+  echo "Swapping $NEWDB into place (old database kept as $OLDDB)"
+  docker exec "$DB" psql -U supabase_admin -d template1 -v ON_ERROR_STOP=1 -c \
+    "select pg_terminate_backend(pid) from pg_stat_activity where datname in ('postgres', '$NEWDB') and pid <> pg_backend_pid();" >/dev/null
+  docker exec "$DB" psql -U supabase_admin -d template1 -v ON_ERROR_STOP=1 \
+    -c "alter database postgres rename to \"$OLDDB\""
+
+  if ! docker exec "$DB" psql -U supabase_admin -d template1 -v ON_ERROR_STOP=1 \
+      -c "alter database \"$NEWDB\" rename to postgres"; then
+    echo "Database swap failed; rolling back" >&2
+    docker exec "$DB" psql -U supabase_admin -d template1 -v ON_ERROR_STOP=1 \
+      -c "alter database \"$OLDDB\" rename to postgres" >/dev/null 2>&1 || true
+    [ "${#SERVICES[@]}" -gt 0 ] && docker start "${SERVICES[@]}" >/dev/null 2>&1 || true
+    exit 1
+  fi
+
+  echo "Starting Supabase services"
+  [ "${#SERVICES[@]}" -gt 0 ] && docker start "${SERVICES[@]}" >/dev/null || true
+fi
+
+if [ "$SCOPE" = "all" ] || [ "$SCOPE" = "storage" ]; then
+  echo "Restoring storage files"
+  docker stop supabase_storage_cqst-portal >/dev/null 2>&1 || true
+  find "$STORAGE" -mindepth 1 -delete
+  tar -C "$STORAGE" -xzf "$DIR/storage.tar.gz"
+  docker start supabase_storage_cqst-portal >/dev/null
+fi
+
+if [ "$SCOPE" = "all" ] || [ "$SCOPE" = "app" ]; then
+  echo "Restoring application"
+  tar -C /opt/cqst-services -xzf "$DIR/app.tar.gz"
+  cp -a "$DIR/env.production" "$APP/.env.production"
+  (
+    cd "$APP"
+    npm ci --no-audit --no-fund
+    npm run build
+  )
+fi
+
+echo "Starting application"
+systemctl start cqst-portal >/dev/null 2>&1 || \
+  runuser -u "$PM2_USER" -- pm2 start cqst-nextjs --update-env >/dev/null 2>&1 || \
+  runuser -u "$PM2_USER" -- pm2 restart cqst-nextjs --update-env >/dev/null
+
+for i in $(seq 1 30); do
+  if curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
+    echo "Health: OK"
+    exit 0
+  fi
+  sleep 2
+done
+
+echo "Health check failed after restore" >&2
+systemctl --no-pager --lines=40 status cqst-portal >&2 || true
+exit 1

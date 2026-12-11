@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# File-integrity check for the portal application.
+#
+#   cqst-integrity --update    write a fresh manifest (after a deploy)
+#   cqst-integrity             verify the tree and report changes
+#
+# The manifest covers source, public assets and the .next build, excluding
+# node_modules, runtime cache, .git and the environment file. A mismatch is
+# written to /var/log/cqst-integrity.log and to the portal audit log.
+set -euo pipefail
+
+APP=/opt/cqst-services/cqst-portal
+STATE=/var/lib/cqst
+MANIFEST="$STATE/integrity.sha256"
+LOG=/var/log/cqst-integrity.log
+DB=supabase_db_cqst-portal
+
+install -d -m 0700 "$STATE"
+
+list_files() {
+  find "$APP" \
+    \( -path "$APP/node_modules" -o -path "$APP/.git" -o -path "$APP/.next/cache" \) -prune -o \
+    -type f ! -name '.env.production' ! -name 'app.tgz' -print0
+}
+
+if [ "${1:-}" = "--update" ]; then
+  list_files | sort -z | xargs -0 -r sha256sum > "$MANIFEST"
+  chmod 0600 "$MANIFEST"
+  echo "manifest updated: $(wc -l < "$MANIFEST") files"
+  exit 0
+fi
+
+[ -s "$MANIFEST" ] || { echo "no manifest; run cqst-integrity --update" >&2; exit 1; }
+
+FAILED=0
+if ! sha256sum -c --quiet "$MANIFEST" > /tmp/cqst-integrity.out 2>&1; then
+  FAILED=1
+fi
+
+PERM_ISSUES=$(find "$APP" -path "$APP/node_modules" -prune -o -path "$APP/.git" -prune -o -type f -perm /022 -print | head -20)
+if [ -n "$PERM_ISSUES" ]; then
+  FAILED=1
+  printf 'world/group-writable:\n%s\n' "$PERM_ISSUES" >> /tmp/cqst-integrity.out
+fi
+
+ENV_MODE=$(stat -c '%U:%G %a' "$APP/.env.production" 2>/dev/null || echo missing)
+case "$ENV_MODE" in
+  root:cqstapp\ 640|root:cqstapp\ 440) ;;
+  *) FAILED=1; echo "environment file mode: $ENV_MODE" >> /tmp/cqst-integrity.out ;;
+esac
+
+if getent group docker | grep -q '\bcqst_server\b'; then
+  FAILED=1
+  echo "cqst_server is still in the docker group" >> /tmp/cqst-integrity.out
+fi
+
+RUNNER=$(ps -eo user=,cmd= | awk '/next-server/ && !/awk/ {print $1; exit}')
+if [ -n "$RUNNER" ] && [ "$RUNNER" != "cqstapp" ]; then
+  FAILED=1
+  echo "portal process runs as $RUNNER, expected cqstapp" >> /tmp/cqst-integrity.out
+fi
+
+if [ "$FAILED" -eq 1 ]; then
+  {
+    echo "[$(date -Is)] INTEGRITY FAILURE"
+    cat /tmp/cqst-integrity.out
+  } >> "$LOG"
+  logger -p auth.warning -t cqst-integrity "portal file integrity check failed"
+  docker exec "$DB" psql -U postgres -d postgres -v ON_ERROR_STOP=0 -c \
+    "insert into public.audit_log (actor_id, actor_role, action, entity_type, entity_id, before, after)
+     values (null, 'system', 'integrity.mismatch', 'deployment', null, null,
+             jsonb_build_object('at', now(), 'detail', 'Portal file integrity check failed; see /var/log/cqst-integrity.log'))" \
+    >/dev/null 2>&1 || true
+  echo "INTEGRITY FAILURE; see $LOG" >&2
+  cat /tmp/cqst-integrity.out >&2
+  exit 1
+fi
+
+echo "integrity OK ($(wc -l < "$MANIFEST") files)"

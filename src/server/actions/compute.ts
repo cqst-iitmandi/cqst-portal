@@ -191,17 +191,48 @@ export async function updateComputeJobAction(
   if (parsed.data.status === 'running' || parsed.data.status === 'scheduled') {
     const { data: job } = await supabase
       .from('compute_jobs')
-      .select('ref, command_summary, cpu_cores, gpu_count')
+      .select(
+        'id, ref, command_summary, cpu_cores, gpu_count, submitted_by, runner_account',
+      )
       .eq('id', parsed.data.jobId)
       .maybeSingle()
     if (job) {
-      const { dispatchToPueue } = await import('@/server/services/compute-runner')
-      await dispatchToPueue({
+      const { dispatchToPueue, runnerAccountForRoles } = await import(
+        '@/server/services/compute-runner'
+      )
+
+      let account = job.runner_account
+      if (!account) {
+        const { data: roles } = await supabase
+          .from('user_roles')
+          .select('role_key')
+          .eq('user_id', job.submitted_by)
+        account = runnerAccountForRoles((roles ?? []).map((row) => row.role_key))
+      }
+
+      const dispatch = await dispatchToPueue({
         ref: job.ref ?? parsed.data.jobId.slice(0, 8),
         command: job.command_summary,
         cpuCores: job.cpu_cores,
         gpuCount: job.gpu_count,
-      }).catch(() => {})
+        account,
+      })
+
+      await supabase
+        .from('compute_jobs')
+        .update({
+          runner_account: account,
+          pueue_task_id: dispatch.pueueTaskId ?? null,
+          dispatch_error: dispatch.dispatched ? null : dispatch.note,
+          status: dispatch.dispatched ? undefined : 'scheduled',
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', job.id)
+
+      if (!dispatch.dispatched) {
+        revalidatePath('/compute')
+        return { ok: false, message: `Job saved but not dispatched: ${dispatch.note}` }
+      }
     }
   }
 
@@ -223,7 +254,7 @@ export async function cancelComputeJobAction(
   const supabase = await createClient()
   const { data: job } = await supabase
     .from('compute_jobs')
-    .select('id, ref, submitted_by, status')
+    .select('id, ref, submitted_by, status, runner_account')
     .eq('id', jobId)
     .maybeSingle()
 
@@ -241,8 +272,18 @@ export async function cancelComputeJobAction(
   if (error) return { ok: false, message: error.message }
 
   if (job.ref) {
-    const { killPueueTask } = await import('@/server/services/compute-runner')
-    await killPueueTask(job.ref).catch(() => {})
+    const { killPueueTask, runnerAccountForRoles } = await import(
+      '@/server/services/compute-runner'
+    )
+    let account = job.runner_account
+    if (!account) {
+      const { data: roles } = await supabase
+        .from('user_roles')
+        .select('role_key')
+        .eq('user_id', job.submitted_by)
+      account = runnerAccountForRoles((roles ?? []).map((row) => row.role_key))
+    }
+    await killPueueTask(job.ref, account).catch(() => {})
   }
 
   // A manager cancelling somebody else's job must tell the submitter.
@@ -284,14 +325,24 @@ export async function readComputeJobLogAction(
   const supabase = await createClient()
   const { data: job } = await supabase
     .from('compute_jobs')
-    .select('id, ref, manager_note')
+    .select('id, ref, manager_note, submitted_by, runner_account')
     .eq('id', jobId)
     .maybeSingle()
 
   if (!job) return { ok: false, message: 'Job not found.' }
 
-  const { readPueueLog } = await import('@/server/services/compute-runner')
-  const pueueLog = await readPueueLog(job.ref ?? job.id.slice(0, 8))
+  const { readPueueLog, runnerAccountForRoles } = await import(
+    '@/server/services/compute-runner'
+  )
+  let account = job.runner_account
+  if (!account) {
+    const { data: roles } = await supabase
+      .from('user_roles')
+      .select('role_key')
+      .eq('user_id', job.submitted_by)
+    account = runnerAccountForRoles((roles ?? []).map((row) => row.role_key))
+  }
+  const pueueLog = await readPueueLog(job.ref ?? job.id.slice(0, 8), account)
   return {
     ok: true,
     log: job.manager_note ? `Manager note: ${job.manager_note}\n\n${pueueLog}` : pueueLog,

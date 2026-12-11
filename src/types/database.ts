@@ -1001,6 +1001,9 @@ export type ComputeJobRow = {
   status: 'queued' | 'scheduled' | 'running' | 'completed' | 'failed' | 'cancelled'
   assigned_manager: string | null
   manager_note: string | null
+  runner_account: 'cqst_prof' | 'cqst_student' | null
+  pueue_task_id: string | null
+  dispatch_error: string | null
   started_at: string | null
   finished_at: string | null
   created_at: string

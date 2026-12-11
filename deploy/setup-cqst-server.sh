@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# HISTORICAL (pre-2026-12-11): superseded by deploy/configure-pueue-isolation.sh,
+# deploy/enable-quotas.sh and deploy/install-jupyterhub.sh. Do not re-run this on
+# the current host; it creates the old single shared Pueue daemon.
 # ==============================================================================
 # CQST GPU workstation / portal server — one-time, idempotent provisioning
 #

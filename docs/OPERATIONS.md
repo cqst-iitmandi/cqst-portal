@@ -1,6 +1,6 @@
 # Operations log
 
-## 2026-12-11 — production reset and HPC base
+## 2026-12-11 â€” production reset and HPC base
 
 The centre requested a clean production slate before the beta launch.
 
@@ -21,3 +21,35 @@ The centre requested a clean production slate before the beta launch.
 
 The reset was performed from a reviewed SQL file; the file is kept outside the repository. The
 pre-wipe dump remains on the server for rollback.
+
+## 2026-12-11 â€” HPC isolation, quotas, backups, protected runtime
+
+Follow-up to the beta setup, using the host administrator login `user` (sudo) on `172.18.72.31`.
+
+- **Pueue isolation:** the single daemon that ran as `cqst_server` was replaced by
+  `pueued@cqst_prof` and `pueued@cqst_student`. A portal job now goes through
+  `/usr/local/sbin/cqst-pueue`, which drops to the shared login account before `pueue add`; a job
+  can never run as the web user. Verified: `whoami` in a portal-dispatched task returned
+  `cqst_student`, and a professor-account task returned `cqst_prof`.
+- **Quotas enabled:** `/` was remounted with `usrquota,grpquota`, `quotacheck`/`quotaon` run and
+  `/etc/fstab` updated. Limits: `cqst_prof` 540/560 GB, `cqst_student` 120/140 GB, `cqst_server`
+  60/70 GB, group `cqst-nas` 700/720 GB, 7-day grace.
+- **JupyterHub 6.2** installed at `http://172.18.72.31:8000`, PAM against the two shared accounts;
+  HTTP retained by instruction.
+- **Runtime protection:** a new `cqstapp` system user (nologin, no Docker, no sudo except the Pueue
+  helper) runs `cqst-portal.service`; the source tree is root-owned and read-only, `.env.production`
+  is `root:cqstapp 0640`, and `cqst_server` was removed from the Docker group.
+- **Backups:** `/usr/local/sbin/cqst-backup` runs nightly at 02:30 (14 daily, 8 weekly, 6 monthly)
+  and stores a full database dump, storage, app, env and host configuration in `/var/backups/cqst`.
+  `cqst-restore --test` restored the full dump into a scratch database and reported
+  `profiles=3`, `auth_users=3`; the live restore path swaps in a freshly restored database and keeps
+  the old one for rollback.
+- **Integrity:** hourly `cqst-integrity.timer` checks a 5,500-file manifest and reports mismatches
+  to `/var/log/cqst-integrity.log` and the portal audit log.
+- **Faculty auto-approval tested live:** a throw-away `@iitmandi.ac.in` application created the
+  professor profile, `prof` role and research group, then cleanly removed itself. The missing
+  group was traced to inserting `prof_groups` before its `profiles` row and fixed.
+- **Android APK:** signed WebView app built with the Debian Android SDK, served at
+  `/downloads/CQST_Portal.apk` (SHA-256 in the deploy log).
+- **Final state:** exactly three accounts remain (`super_admin`, `office`, `chair`); portal health
+  green; no HTTPS, no GitHub Actions.

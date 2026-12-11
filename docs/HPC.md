@@ -12,54 +12,118 @@ Live inventory captured on 11 December 2026 from `172.18.72.31` (`cqst`).
 | Memory | 30 GiB RAM + 14 GiB swap |
 | GPU | NVIDIA RTX A1000 — 8 GB VRAM, driver 615.71.09 |
 | Disk | 899 GB NVMe, about 825 GB free |
-| Services | nginx, PM2 (`cqst-nextjs`), Docker, Supabase (db, auth, rest, storage, kong), Pueue |
+| Services | nginx, Docker, Supabase (db, auth, rest, storage, kong), Pueue, JupyterHub, `cqst-portal.service` |
 
 ## Software installed and why
 
 | Software | Why |
 |---|---|
-| Pueue 3.4.1 | Fair-use scheduler; `cpu` 4 slots, `gpu` 1 slot, `default` 1 slot |
+| Pueue 3.4.1 | Fair-use scheduler; one daemon per login account, `cpu` 4 slots, `gpu` 1 slot, `default` 1 slot |
+| JupyterHub 6.2 + JupyterLab | Browser notebooks for the two shared accounts, `http://172.18.72.31:8000` |
 | Python 3.12, pip, venv | QuTiP, Qiskit, NumPy and research code; users create their own environment |
 | tmux, screen | Persistent SSH sessions for long runs |
 | rsync | File transfer to and from the workstation |
 | acl | Shared NAS permissions |
-| quota | Per-user NAS caps (installed; not yet enabled on the ext4 mount) |
+| quota | Active per-account and group caps on `/` (see below) |
 | jq | Scripting and Pueue JSON output |
 | curl, git, gnupg, ca-certificates | Downloads, repositories and signed packages |
 | Node.js 22.24, npm 10.9.9 | The portal build and runtime |
-| Docker 29.1.3, PM2, Supabase, nginx | Portal, database, auth, storage and reverse proxy |
+| Android SDK / dalvik-exchange | Builds the signed WebView APK in `mobile/android/` |
+| Docker 29.1.3, Supabase, nginx | Portal, database, auth, storage and reverse proxy |
 
-Not installed by default: JupyterHub (optional; Jupyter runs over an SSH tunnel), MATLAB, COMSOL, LabVIEW (licensed, installed per licence by the resources manager), and SSH hardening (opt-in).
+Not installed by default: MATLAB, COMSOL, LabVIEW (licensed; installed per licence by the
+resources manager). SSH hardening and HTTPS are deliberately not enabled.
 
 ## Accounts and groups
 
 | Item | Value |
 |---|---|
-| Group accounts | `cqst_prof` (faculty) and `cqst_student` (students, postdocs, project staff, interns). Passwords are delivered role-by-role in `/guide/server` and the onboarding email; they are not stored in this repository. |
-| Portal runtime account | `cqst_server` |
+| Group accounts | `cqst_prof` (faculty, administration, managers) and `cqst_student` (students, postdocs, project staff, interns). Passwords are delivered role-by-role in `/guide/server` and the onboarding email; they are not stored in this repository. |
+| Portal runtime account | `cqstapp` — no shell, no sudo except the Pueue helper, not in the Docker group |
+| Administrative login | `user` — sudo on the host |
 | Groups | `cqst`, `cqst-gpu`, `cqst-lab`, `cqst-nas` |
-| Shared queue socket | `/run/pueue/pueue.socket` (`cqst_server:cqst`, 0770) |
+| Pueue sockets | `/run/pueue/cqst_prof/pueue.socket`, `/run/pueue/cqst_student/pueue.socket` (one daemon per account) |
+| Pueue config | `/home/<account>/.config/pueue/pueue.yml`; `.bashrc` exports `PUEUE_CONFIG_PATH` |
 | NAS | `/srv/cqst/nas/<account>` (`<account>:cqst-nas`, 2770 setgid) |
-| Queues | `cpu` 4 parallel, `gpu` 1 parallel, `default` 1 parallel |
+| Queues | `cpu` 4 parallel, `gpu` 1 parallel, `default` 1 parallel, per account |
 
 The group accounts are shared by role and are an interim measure. A per-person account with the
-person's own SSH key is the recommended long-term setup; the office/resources manager provisions it with
-the reviewed script from `/admin/onboarding` (or `deploy/provision-user.sh`). The responsibility chair
-account (`chaircqst@`) is chair-only and cannot guide.
+person's own SSH key is the recommended long-term setup; the office/resources manager provisions it
+with the reviewed script from `/admin/onboarding` (or `deploy/provision-user.sh`). The responsibility
+chair account (`chaircqst@`) is chair-only and cannot guide.
+
+## Quotas (fixed soft/hard, not dynamic)
+
+Quotas are active on `/` with old-style quota files (`usrquota,grpquota` in `/etc/fstab`). They do
+not grow automatically; an administrator changes them live with `setquota`.
+
+| Account or group | Soft | Hard | Grace |
+|---|---:|---:|---|
+| `cqst_prof` (all faculty combined) | 540 GB | 560 GB | 7 days |
+| `cqst_student` (all students/staff combined) | 120 GB | 140 GB | 7 days |
+| `cqst_server` | 60 GB | 70 GB | 7 days |
+| `cqstapp` | unlimited | unlimited | — |
+| group `cqst-nas` | 700 GB | 720 GB | 7 days |
+
+A 500 GB professor dataset fits in the 560 GB hard cap, but it consumes almost the whole shared
+professor allowance and leaves little room for outputs. The portal database and Supabase storage are
+on the same filesystem, so large jobs must leave headroom. Check with:
+
+```bash
+quota -s
+repquota -s /
+```
 
 ## Fair use
 
 - Maximum **96 CPU threads**, **22 GB RAM**, **one GPU job** at a time.
 - Jobs longer than a few minutes go through Pueue or `tmux`/`screen`.
 - Large data belongs in the NAS, not the home directory.
-- Quotas are installed but need the ext4 mount to enable `usrquota`; the resources manager owns that
-  change and the `setquota` values.
+- The web process never runs a member's job: `cqst-pueue` drops to `cqst_prof` or `cqst_student`
+  before calling Pueue.
 
-## Operator notes
+## JupyterHub
 
-- The daemon runs as `cqst_server` with `PUEUE_CONFIG_PATH=/etc/pueue/pueue.yml`.
-- A wrapper at `/usr/local/bin/pueue` pins the shared config for every user.
-- `/etc/tmpfiles.d/cqst-pueue.conf` recreates `/run/pueue` after a reboot.
-- The portal reads `COMPUTE_RUNNER=pueue` and `PUEUE_CONFIG_PATH` from `.env.production`.
-- The one-time host setup lives in `deploy/setup-cqst-server.sh`; per-user provisioning is
-  `deploy/provision-user.sh` and the portal-generated script.
+- URL: `http://172.18.72.31:8000` (campus network only, no TLS by instruction).
+- Allowed logins: `cqst_prof` and `cqst_student` with their shared passwords.
+- Runs as `root` only to spawn the per-user server; notebooks run as the login account.
+- Because the accounts are shared, two people signing in as `cqst_student` share one notebook
+  server. For individual isolation use SSH and a per-person account.
+- Restart: `systemctl restart jupyterhub`; logs: `journalctl -u jupyterhub`.
+
+## Backups and recovery
+
+- Nightly at 02:30 IST: `/usr/local/sbin/cqst-backup`, timer `cqst-backup.timer`.
+- Location: `/var/backups/cqst/<UTC timestamp>/`, root-only.
+- Contents: full PostgreSQL dump (all schemas), storage files, application source and `.next`,
+  `.env.production`, host configuration, globals, SHA-256 sums.
+- Retention: 14 daily, 8 weekly, 6 monthly (hardlinked).
+- List: `/usr/local/sbin/cqst-restore --list`.
+- Verify without touching production: `/usr/local/sbin/cqst-restore --test` (restores into a scratch
+  database, prints profile/auth counts, drops it).
+- Restore: `/usr/local/sbin/cqst-restore [timestamp] --yes`. It stops the portal and Supabase
+  services, restores the full database into a new database, swaps it in, keeps the old database as
+  `postgres_old_<timestamp>`, restores storage and the app, then restarts and health-checks.
+- File integrity: `/usr/local/sbin/cqst-integrity` checks a 5,500-file manifest hourly
+  (`cqst-integrity.timer`) and writes failures to `/var/log/cqst-integrity.log` and the portal audit
+  log. Run `cqst-integrity --update` only after a reviewed deploy.
+
+## Portal runtime and deploys
+
+- `cqst-portal.service` runs `next start` as `cqstapp`; the source tree is root-owned, read-only to
+  the runtime, and `.env.production` is `root:cqstapp 0640`.
+- Deploy with `bash deploy/deploy-safe.sh /tmp/cqst-app.tgz` as root. It stops the service, extracts,
+  installs, builds, resets permissions and restarts.
+- The old `cqst_server` account can read neither `.env.production` nor the source and is no longer in
+  the Docker group.
+- The portal dispatches compute jobs through `sudo -n /usr/local/sbin/cqst-pueue`; the sudoers entry
+  allows only that helper for `cqst_server` and `cqstapp`.
+
+## Mobile app
+
+- Signed Android WebView APK: `/downloads/CQST_Portal.apk` on the portal and
+  `/opt/cqst-mobile/CQST_Portal.apk` on the host.
+- Build: `bash mobile/android/build-apk.sh`. The signing key is
+  `/opt/cqst-mobile/cqst.keystore` (root 0600); keep it to ship updates.
+- iPhone/desktop use Add to Home Screen; full PWA install still needs HTTPS, which is intentionally
+  off.

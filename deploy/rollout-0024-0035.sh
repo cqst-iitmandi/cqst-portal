@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# HISTORICAL: rollout for the 0024-0035 wave; kept for reference only.
 # =============================================================================
 #  CQST Portal - rollout for the centre-operations wave (0024-0035)
 #

@@ -20,12 +20,12 @@ export default async function JupyterGuidePage() {
     <GuidePage
       section="/guide/server/jupyter"
       title="Jupyter notebooks"
-      lede="The notebook server runs on the workstation, so the GPU and the 30 GiB of RAM do the work while your laptop only draws the page. It listens on the server’s own loopback and is reached through an SSH tunnel."
+      lede="The notebook server runs on the workstation, so the GPU and the 30 GiB of RAM do the work while your laptop only draws the page. Use the browser JupyterHub, or bind your own server to loopback and reach it through an SSH tunnel."
       roles={session.roles}
       roleLabel={session.roleLabel}
       roleNotes={{
         professor:
-          'Point your group at a shared venv recipe rather than one conda copy per person; JupyterHub is not installed, so concurrent notebook servers are each person’s own.',
+          'Point your group at a shared venv recipe rather than one conda copy per person. JupyterHub at http://172.18.72.31:8000 serves the shared professor account; it is not per-person isolated.',
         scholar:
           'Create the environment in your own folder, bind the server to 127.0.0.1, and shut the kernel down when you stop so the GPU is released.',
         resources:
@@ -39,6 +39,15 @@ export default async function JupyterGuidePage() {
         title="A Python environment in your home"
         description="The system Python is 3.12.3 with pip and venv available. Research packages still belong in your own environment, because a shared machine cannot afford one person’s upgrade to break another person’s run."
       >
+        <GuideNote title="Browser option: JupyterHub" tone="ok">
+          <p>
+            Open <code>http://172.18.72.31:8000</code> and sign in as{' '}
+            <code>cqst_prof</code> or <code>cqst_student</code>. It runs over the campus
+            HTTP network, so treat the password as visible on the LAN. Because the login
+            accounts are shared, notebooks are shared too; the private tunnel recipe below
+            remains the better choice for sensitive work.
+          </p>
+        </GuideNote>
         <GuideTable
           columns={['Option', 'When to use it', 'Where it lives']}
           rows={[

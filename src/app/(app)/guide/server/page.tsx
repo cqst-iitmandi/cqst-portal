@@ -32,7 +32,12 @@ const SOFTWARE = [
   [
     'NAS tools',
     'rsync, acl, quota',
-    'Shared storage, group permissions and future per-user quotas.',
+    'Shared storage, group permissions and active per-account quotas.',
+  ],
+  [
+    'Notebooks',
+    'JupyterHub 6.2, JupyterLab',
+    'Browser notebooks at http://172.18.72.31:8000 for the two shared accounts.',
   ],
   [
     'Utilities',
@@ -41,7 +46,7 @@ const SOFTWARE = [
   ],
   [
     'Already present',
-    'Docker, Node.js 22, PM2, Supabase, nginx',
+    'Docker, Node.js 22, Supabase, nginx, systemd',
     'Portal, database, auth and reverse proxy.',
   ],
 ] as const
@@ -217,9 +222,10 @@ pueue log <id>`}
               <code>cqst-nas</code> with the setgid bit, so new files stay shareable.
             </p>
             <p>
-              Per-user quotas are installed but not enabled on the current ext4 mount; the
-              resources manager enables them with <code>usrquota</code> and{' '}
-              <code>setquota</code>.
+              Quotas are active. The professor account has 540 GB soft / 560 GB hard, the
+              student account 120 GB soft / 140 GB hard, and the <code>cqst-nas</code> group
+              700 GB / 720 GB, with a 7-day grace at the soft limit. A 500 GB dataset fits,
+              but it uses almost the whole shared professor allowance.
             </p>
           </CardContent>
         </Card>

@@ -104,8 +104,8 @@ export default async function SpecsGuidePage() {
             ],
             [
               'Quotas',
-              'Installed as a package, not enabled on the current ext4 mount',
-              'The resources manager enables usrquota and sets limits when the mount is next maintained.',
+              'Active on /: cqst_prof 540/560 GB, cqst_student 120/140 GB, cqst-nas group 700/720 GB',
+              'Soft limit starts a 7-day grace; the hard limit blocks writes. Ask the resources manager for a change.',
             ],
           ]}
         />
@@ -138,7 +138,7 @@ export default async function SpecsGuidePage() {
             [
               'Pueue',
               '3.4.1',
-              'Shared scheduler: cpu and gpu queues with fixed parallel slots.',
+              'One daemon per login account: cpu and gpu queues with fixed parallel slots; a job runs as that account.',
             ],
             [
               'Python',
@@ -153,7 +153,7 @@ export default async function SpecsGuidePage() {
             [
               'rsync, acl, quota',
               'Distribution packages',
-              'File sync, group permissions and the (not yet enabled) per-user quotas.',
+              'File sync, group permissions and the active per-account quotas.',
             ],
             [
               'jq, curl, git, gnupg',
@@ -168,12 +168,17 @@ export default async function SpecsGuidePage() {
             [
               'nginx',
               'Distribution package',
-              'TLS termination and reverse proxy in front of the portal.',
+              'Reverse proxy in front of the portal; TLS is intentionally off.',
             ],
             [
-              'PM2',
-              'Node process manager',
-              'Keeps the portal process alive and restarts it after a failure.',
+              'systemd',
+              'Distribution package',
+              'Runs cqst-portal as the unprivileged cqstapp user and restarts it after a failure.',
+            ],
+            [
+              'JupyterHub',
+              '6.2 + JupyterLab',
+              'Browser notebooks for the shared accounts at http://172.18.72.31:8000.',
             ],
             [
               'Supabase',
@@ -188,7 +193,7 @@ export default async function SpecsGuidePage() {
       <GuideSection
         id="queues"
         title="Pueue queues"
-        description="The only shared scheduler on the machine. It runs commands; it is not a login and has no file isolation."
+        description="One scheduler daemon per login account. It runs commands as that same account, so a job never runs as the web server."
       >
         <GuideTable
           columns={['Group', 'Parallel slots', 'Intended work']}
@@ -220,11 +225,6 @@ export default async function SpecsGuidePage() {
               'Ask the resources manager through an office request; a licence or a module is installed only when the entitlement is confirmed.',
             ],
             [
-              'JupyterHub',
-              'It is a multi-user service with its own authentication and resource policy, and the portal already provides identity.',
-              'Run your own notebook server on 127.0.0.1 and reach it through an SSH tunnel.',
-            ],
-            [
               'A system-wide scientific Python stack',
               'One shared upgrade breaks everyone’s environment at once.',
               'Create ~/venvs/<name> or ~/miniconda3 and pip install there.',
@@ -235,12 +235,18 @@ export default async function SpecsGuidePage() {
               'Prebuilt wheels such as PyTorch’s CUDA build carry their own runtime; ask before installing a toolkit system-wide.',
             ],
             [
-              'Per-user quotas (enabled)',
-              'The package is installed but the mount does not enforce it yet.',
-              'Delete what you no longer need and tell the resources manager before a large campaign.',
+              'HTTPS / automatic PWA install',
+              'The centre asked to keep the current plain-HTTP address.',
+              'Use the signed Android APK, or Add to Home Screen; the Android app does not need HTTPS.',
             ],
           ]}
         />
+
+        <p className="text-[12px] leading-relaxed text-ink-600">
+          JupyterHub is installed at <code>http://172.18.72.31:8000</code>, but it is a
+          shared-account service, not a per-person sandbox. For isolated work use SSH and
+          your own folder.
+        </p>
 
         <p className="text-[12px] leading-relaxed text-ink-600">
           Research accounts have no <code>sudo</code>. That is why the reference material

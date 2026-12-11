@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# HISTORICAL: one-off 0022/0023 rollout. Use deploy/deploy-safe.sh instead.
 set -euo pipefail
 
 APP=/opt/cqst-services/cqst-portal

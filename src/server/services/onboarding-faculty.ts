@@ -47,30 +47,6 @@ export async function autoApproveFacultyApplication(applicationId: string): Prom
     const now = new Date().toISOString()
     const groupCode = row.group_code?.trim().toUpperCase() || null
 
-    if (row.group_name?.trim()) {
-      const base = row.group_name.trim()
-      const candidates: Array<[string, string | null]> = [
-        [base, groupCode],
-        [`${base} (${userId.slice(0, 8)})`, null],
-      ]
-      for (const [name, code] of candidates) {
-        const { data: group } = await admin
-          .from('prof_groups')
-          .insert({
-            name,
-            code,
-            advisor_id: userId,
-            description: code ? `Group code ${code}` : null,
-          })
-          .select('id')
-          .single()
-        if (group) {
-          groupId = group.id
-          break
-        }
-      }
-    }
-
     const { error: profileError } = await admin.from('profiles').upsert(
       {
         id: userId,
@@ -96,12 +72,42 @@ export async function autoApproveFacultyApplication(applicationId: string): Prom
         software_other: row.software_other,
         photo_path: row.photo_path,
         status: 'active',
-        group_id: groupId,
+        group_id: null,
         consent_at: now,
       },
       { onConflict: 'id' },
     )
     if (profileError) throw new Error(profileError.message)
+
+    // `prof_groups.advisor_id` references profiles, so the profile row must
+    // exist before the group is inserted.
+    if (row.group_name?.trim()) {
+      const base = row.group_name.trim()
+      const candidates: Array<[string, string | null]> = [
+        [base, groupCode],
+        [`${base} (${userId.slice(0, 8)})`, null],
+      ]
+      for (const [name, code] of candidates) {
+        const { data: group, error: groupError } = await admin
+          .from('prof_groups')
+          .insert({
+            name,
+            code,
+            advisor_id: userId,
+            description: code ? `Group code ${code}` : null,
+          })
+          .select('id')
+          .single()
+        if (group) {
+          groupId = group.id
+          await admin.from('profiles').update({ group_id: groupId }).eq('id', userId)
+          break
+        }
+        if (groupError) {
+          console.error('faculty group insert failed:', name, groupError.message)
+        }
+      }
+    }
 
     const { error: roleError } = await admin.from('user_roles').insert({
       user_id: userId,

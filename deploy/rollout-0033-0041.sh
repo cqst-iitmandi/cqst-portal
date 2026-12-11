@@ -39,10 +39,10 @@ echo "--- install, build, restart ---"
 npm ci --no-audit --no-fund >/tmp/cqst-npm-ci.log 2>&1 || { tail -30 /tmp/cqst-npm-ci.log; exit 1; }
 npm run build >/tmp/cqst-build.log 2>&1 || { tail -40 /tmp/cqst-build.log; exit 1; }
 
-pm2 restart cqst-nextjs >/dev/null
+systemctl restart cqst-portal
 sleep 5
 
 echo "--- health ---"
 curl -fsS http://127.0.0.1:3000/api/health
 echo
-pm2 list | sed -n '1,8p'
+systemctl is-active cqst-portal

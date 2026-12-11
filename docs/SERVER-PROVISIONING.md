@@ -5,7 +5,7 @@ machine itself is rebuilt from a bare Ubuntu install. This covers the
 `deploy/setup-cqst-server.sh` and `deploy/provision-user.sh` scripts and the
 onboarding record the portal keeps in `public.server_provisioning`.
 
-Related documents: [DEPLOYMENT.md](./DEPLOYMENT.md) (portal stack, PM2,
+Related documents: [DEPLOYMENT.md](./DEPLOYMENT.md) (portal stack, systemd,
 Supabase), [SECURITY.md](./SECURITY.md) (data policy), [AS-BUILT.md](./AS-BUILT.md)
 (what the portal currently does).
 
@@ -92,7 +92,7 @@ only one place.
 | RAM | 30 GiB |
 | GPU | NVIDIA RTX A1000, 8 GB (one) |
 | OS | Ubuntu 22.04 or 24.04 LTS, x86_64 |
-| Portal | `/opt/cqst-services/cqst-portal`, PM2 process `cqst-nextjs`, port 3000 |
+| Portal | `/opt/cqst-services/cqst-portal`, systemd service `cqst-portal` (user `cqstapp`), port 3000 |
 | App account | `cqst_server` (owns the Pueue daemon and its socket) |
 
 Do not put passwords or the production address in this repository. Use the
@@ -613,5 +613,5 @@ Notes:
   generator in the same change.
 - Never add a secret, a real password, the production IP credential, a private
   key or a raw customer record to this document or to either script.
-- This runbook does not cover the portal stack itself: PM2, Supabase, Caddy and
+- This runbook does not cover the portal stack itself: systemd, Supabase, nginx and
   backups stay in [DEPLOYMENT.md](./DEPLOYMENT.md).

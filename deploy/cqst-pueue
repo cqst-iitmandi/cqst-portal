@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Root-owned Pueue helper for the portal. The web process runs as cqst_server
+# and may call only this script through sudo; the script drops to the shared
+# login account before touching Pueue, so a job can never run as the web user.
+set -euo pipefail
+
+ACCOUNT="${1:-}"
+ACTION="${2:-}"
+PUEUE=/usr/local/bin/pueue
+
+case "$ACCOUNT" in
+  cqst_prof|cqst_student) ;;
+  *)
+    echo "cqst-pueue: unknown account" >&2
+    exit 2
+    ;;
+esac
+
+CONFIG="/home/$ACCOUNT/.config/pueue/pueue.yml"
+if [ ! -r "$CONFIG" ]; then
+  echo "cqst-pueue: missing $CONFIG" >&2
+  exit 3
+fi
+
+# A clean environment: the daemon copies the client environment into the task,
+# and the web process must not leak its own variables into a member's job.
+run_pueue() {
+  runuser -u "$ACCOUNT" -- env -i \
+    HOME="/home/$ACCOUNT" \
+    USER="$ACCOUNT" \
+    LOGNAME="$ACCOUNT" \
+    SHELL=/bin/bash \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin \
+    LANG=C.UTF-8 \
+    PUEUE_CONFIG_PATH="$CONFIG" \
+    "$PUEUE" -c "$CONFIG" "$@"
+}
+
+case "$ACTION" in
+  submit)
+    GROUP="${3:-}"
+    LABEL="${4:-}"
+    THREADS="${5:-}"
+    shift 5 || true
+    COMMAND="${*:-}"
+
+    case "$GROUP" in
+      cpu|gpu) ;;
+      *)
+        echo "cqst-pueue: group must be cpu or gpu" >&2
+        exit 2
+        ;;
+    esac
+
+    if ! printf '%s' "$LABEL" | grep -Eq '^[A-Za-z0-9._:-]{1,64}$'; then
+      echo "cqst-pueue: invalid label" >&2
+      exit 2
+    fi
+
+    if ! printf '%s' "$THREADS" | grep -Eq '^[0-9]{1,3}$'; then
+      echo "cqst-pueue: invalid thread count" >&2
+      exit 2
+    fi
+    if [ "$THREADS" -lt 1 ] || [ "$THREADS" -gt 96 ]; then
+      echo "cqst-pueue: thread count outside 1-96" >&2
+      exit 2
+    fi
+
+    if [ "${#COMMAND}" -lt 1 ] || [ "${#COMMAND}" -gt 2000 ]; then
+      echo "cqst-pueue: command length outside 1-2000" >&2
+      exit 2
+    fi
+
+    exec runuser -u "$ACCOUNT" -- env -i \
+      HOME="/home/$ACCOUNT" \
+      USER="$ACCOUNT" \
+      LOGNAME="$ACCOUNT" \
+      SHELL=/bin/bash \
+      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin \
+      LANG=C.UTF-8 \
+      PUEUE_CONFIG_PATH="$CONFIG" \
+      "$PUEUE" -c "$CONFIG" add \
+      --working-directory "/home/$ACCOUNT" \
+      --group "$GROUP" --label "$LABEL" --print-task-id -- bash -lc "$COMMAND"
+    ;;
+
+  status)
+    run_pueue status --json
+    ;;
+
+  log)
+    TASK="${3:-}"
+    LINES="${4:-80}"
+    if ! printf '%s' "$TASK" | grep -Eq '^[0-9]{1,9}$'; then
+      echo "cqst-pueue: invalid task id" >&2
+      exit 2
+    fi
+    if ! printf '%s' "$LINES" | grep -Eq '^[0-9]{1,4}$'; then
+      echo "cqst-pueue: invalid line count" >&2
+      exit 2
+    fi
+    run_pueue log "$TASK" --lines "$LINES"
+    ;;
+
+  kill)
+    TASK="${3:-}"
+    if ! printf '%s' "$TASK" | grep -Eq '^[0-9]{1,9}$'; then
+      echo "cqst-pueue: invalid task id" >&2
+      exit 2
+    fi
+    exec runuser -u "$ACCOUNT" -- env -i \
+      HOME="/home/$ACCOUNT" \
+      USER="$ACCOUNT" \
+      LOGNAME="$ACCOUNT" \
+      SHELL=/bin/bash \
+      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin \
+      LANG=C.UTF-8 \
+      PUEUE_CONFIG_PATH="$CONFIG" \
+      "$PUEUE" -c "$CONFIG" kill "$TASK"
+    ;;
+
+  *)
+    echo "cqst-pueue: unknown action" >&2
+    exit 2
+    ;;
+esac

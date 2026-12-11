@@ -68,27 +68,23 @@ Open **http://172.18.72.31**. Sign in, change the password, enable MFA.
 
 Edit those two values, then `supabase stop && supabase start`.
 
-## Backups — nightly, 30-day retention
+## Backups — nightly, 14 daily / 8 weekly / 6 monthly
+
+The live host installs the timer from `deploy/cqst-backup` and `deploy/cqst-restore`:
 
 ```bash
-sudo mkdir -p /var/backups/cqst
-sudo cp deploy/cqst-backup.service deploy/cqst-backup.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now cqst-backup.timer
+sudo install -m 0755 deploy/cqst-backup /usr/local/sbin/cqst-backup
+sudo install -m 0755 deploy/cqst-restore /usr/local/sbin/cqst-restore
+sudo install -m 0755 deploy/cqst-integrity /usr/local/sbin/cqst-integrity
+sudo systemctl enable --now cqst-backup.timer cqst-integrity.timer
 ```
 
-- Runs daily at 02:00, writes `db_*.dump`, `storage_*.tar.gz`, `config_*.tar.gz`.
-- Verifies each dump with `pg_restore --list` before pruning.
-- Deletes files older than 30 days.
-
-Manual run: `sudo /opt/cqst-portal/deploy/backup.sh`.
-
-Restore:
-
-```bash
-docker exec -i supabase_db_cqst-portal pg_restore -U postgres -d postgres --clean --if-exists \
-  < /var/backups/cqst/db_YYYY-MM-DD_HHMM.dump
-```
+- Runs daily at 02:30 into `/var/backups/cqst/<UTC timestamp>/`.
+- Full database dump (all schemas), storage files, application source/`.next`, env, host config and
+  SHA-256 sums.
+- Verify without touching production: `sudo cqst-restore --test`.
+- Restore: `sudo cqst-restore [timestamp] --yes` (keeps the old database as `postgres_old_<ts>`).
+- Integrity: `sudo cqst-integrity` hourly; update the manifest only after a reviewed deploy.
 
 ## Operations
 
@@ -137,4 +133,4 @@ JupyterHub and the SSH hardening order are documented in
 | Health reports `storage: false` | `supabase_storage_cqst-portal` not running |
 | Backup "storage volume not found" | `docker volume ls` and set `STORAGE_VOLUME` |
 
-> **As deployed:** the live portal uses PM2 (`cqst-nextjs`) and the local Supabase stack on 172.18.72.31, not the Docker Compose file below. The Compose file remains a valid alternative. Authoritative steps: [../docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md).
+> **As deployed:** the live portal uses systemd (`cqst-portal`, user `cqstapp`) and the local Supabase stack on 172.18.72.31, not the Docker Compose file below. The Compose file remains a valid alternative. Authoritative steps: [../docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md).

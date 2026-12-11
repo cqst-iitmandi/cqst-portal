@@ -215,6 +215,6 @@ Scheduled by `pg_cron`; never run ad hoc in production without a dry run.
 4. **Verify** the counts decrease as expected and that no evidence row for a record within retention was touched.
 5. Record the run date, counts and operator in the operations log.
 
-> **Updated:** production is the CQST server at 172.18.72.31, managed by PM2.
+> **Updated:** production is the CQST server at 172.18.72.31, managed by systemd (cqst-portal).
 > Deployment, mail and backup steps live in [DEPLOYMENT.md](./DEPLOYMENT.md).
 > Vercel references in this runbook are historical.

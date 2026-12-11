@@ -9,7 +9,7 @@ import { buttonVariants } from '@/components/ui/button'
 export const metadata: Metadata = {
   title: 'Install the app',
   description:
-    'Add the CQST Portal to your home screen on Android or iPhone. No app store, no download.',
+    'Install the CQST Portal on Android from the signed APK, or add it to your home screen on Android or iPhone.',
 }
 
 export default function InstallPage() {
@@ -65,6 +65,38 @@ export default function InstallPage() {
             HTTPS. This portal runs on the centre&rsquo;s local network over plain HTTP, by
             design, so the prompt never appears. The browser&rsquo;s own &ldquo;Add to Home
             screen&rdquo; menu works anyway and gives the same result.
+          </p>
+        </div>
+
+        <div className="mt-6 rounded-sm border border-line bg-surface p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="font-display text-lg text-ink">Android app (signed APK)</p>
+              <p className="mt-1 text-[12px] leading-relaxed text-ink-500">
+                A small app shell around the same portal. It works on the campus HTTP
+                address, covers the full screen, and does not need an app store.
+              </p>
+            </div>
+            <a
+              href="/downloads/CQST_Portal.apk"
+              download="CQST_Portal.apk"
+              className={buttonVariants({ variant: 'primary', size: 'sm' })}
+            >
+              Download APK
+              <ArrowRight aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
+            </a>
+          </div>
+          <ol className="mt-3 space-y-1 text-[12px] leading-relaxed text-ink-500">
+            <li>1. Download the APK on the Android phone.</li>
+            <li>
+              2. Open it and allow &ldquo;Install unknown apps&rdquo; for the browser or
+              Files app when Android asks.
+            </li>
+            <li>3. Open CQST Portal and sign in with your CQST account.</li>
+          </ol>
+          <p className="mt-2 text-[11px] leading-relaxed text-ink-400">
+            The APK is signed by the centre; future updates keep the same signing key.
+            iPhone users should use the Add to Home Screen steps below.
           </p>
         </div>
 

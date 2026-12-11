@@ -9,9 +9,9 @@ the CQST research server; there is no cloud dependency except Gmail for outbound
 |---|---|
 | Portal | `http://172.18.72.31:3000` |
 | Health | `http://172.18.72.31:3000/api/health` |
-| SSH | `ssh cqst_server@172.18.72.31` |
-| App directory | `/opt/cqst-services/cqst-portal` |
-| PM2 process | `cqst-nextjs` (`npm start`, port 3000) |
+| SSH | `ssh user@172.18.72.31` (sudo) or `ssh cqst_server@172.18.72.31` (no sudo) |
+| App directory | `/opt/cqst-services/cqst-portal` (root-owned, read-only to runtime) |
+| Runtime | `cqst-portal.service` as `cqstapp` (`next start`, port 3000) |
 | Supabase API | `http://172.18.72.31:54321` (loopback + LAN) |
 | Database | `postgresql://postgres@127.0.0.1:54322/postgres` |
 
@@ -19,7 +19,7 @@ the CQST research server; there is no cloud dependency except Gmail for outbound
 
 | Component | How it runs | Port |
 |---|---|---|
-| Next.js portal | PM2, `npm start` | 3000 |
+| Next.js portal | systemd `cqst-portal.service`, user `cqstapp` | 3000 |
 | Postgres | `supabase_db_cqst-portal` | 54322 |
 | GoTrue (auth) | `supabase_auth_cqst-portal` | via Kong |
 | PostgREST | `supabase_rest_cqst-portal` | via Kong |
@@ -31,7 +31,7 @@ the local mail catcher, and the edge runtime. Five containers remain.
 
 ## Environment
 
-`/opt/cqst-services/cqst-portal/.env.production` (chmod 600, never committed):
+`/opt/cqst-services/cqst-portal/.env.production` (`root:cqstapp 0640`, never committed):
 
 ```
 NEXT_PUBLIC_SUPABASE_URL=http://172.18.72.31:54321
@@ -53,25 +53,32 @@ restart.
 
 ## Deploy and update
 
-The GitHub Actions workflow cannot reach `172.18.72.31` from cloud runners (SSH times out), so the
-current production rollout is manual from a workstation on the LAN:
+The GitHub Actions workflow cannot reach `172.18.72.31` from cloud runners (SSH times out), and it
+was removed. The production rollout is manual from a workstation on the LAN:
 
 ```powershell
 # 1. package the source (no node_modules, .next, .git, or local env)
-tar --exclude=node_modules --exclude=.next --exclude=.git --exclude=.env.local -czf app.tgz .
+tar --exclude=node_modules --exclude=.next --exclude=.git --exclude=.env.local --exclude=.env.production -czf app.tgz .
 
 # 2. upload
 $env:SSH_HOST='172.18.72.31'; $env:SSH_USER='cqst_server'; $env:SSH_PASSWORD='<server password>'
-node scripts/upload.mjs app.tgz /home/cqst_server/app.tgz
+node scripts/upload.mjs app.tgz /tmp/cqst-app.tgz
 
-# 3. extract, migrate, build, restart, health-check
-node scripts/remote.mjs "tar xzf /home/cqst_server/app.tgz -C /opt/cqst-services/cqst-portal"
-node scripts/remote.mjs "bash /opt/cqst-services/cqst-portal/deploy/rollout-0033-0041.sh"
+# 3. extract, install, build, reset permissions, restart, health-check
+$env:SSH_USER='user'; $env:SSH_PASSWORD='<sudo password>'
+node scripts/root-remote.mjs "bash /tmp/deploy-safe.sh /tmp/cqst-app.tgz"
 ```
 
-`deploy/rollout-0033-0041.sh` applies migrations `0033`-`0041` to the local Postgres, runs
-`npm ci && npm run build`, restarts PM2 and prints `/api/health`. Every migration is idempotent, so
-a failed rollout can be re-run after deleting the stale paths it names.
+Apply migrations before the build when a release includes one:
+
+```bash
+docker exec -i supabase_db_cqst-portal psql -U supabase_admin -d postgres \
+  < supabase/migrations/00NN_name.sql
+```
+
+`deploy/deploy-safe.sh` stops `cqst-portal`, extracts, runs `npm ci && npm run build`, restores the
+root-owned permissions, starts the service, health-checks and refreshes the integrity manifest.
+Every migration is idempotent, so a failed rollout can be re-run.
 
 For a **fresh** database, apply the full history in order (`0024`-`0035`) with
 `scripts/apply-sql.mjs` before the first build; `deploy/rollout-0024-0035.sh` documents that
@@ -84,14 +91,14 @@ The application generates a per-user shell script; it never executes it. An admi
 root runs the one-time setup once and then the reviewed per-user scripts:
 
 ```bash
-sudo bash deploy/setup-cqst-server.sh          # groups, Pueue, NAS, quota tools
-# optional: sudo APPLY_SSH_HARDENING=1 bash deploy/setup-cqst-server.sh
-# optional: sudo INSTALL_JUPYTERHUB=1 bash deploy/setup-cqst-server.sh
+sudo bash deploy/configure-pueue-isolation.sh   # per-account Pueue daemons
+sudo bash deploy/enable-quotas.sh               # active soft/hard quotas
+sudo bash deploy/install-jupyterhub.sh          # browser notebooks
 ```
 
-The `cqst_server` SSH account is not in sudoers, so this step needs the root password or a
-sudo-capable account. The portal keeps working without it; provisioning records stay `scripted`
-until the script is applied. Full runbook: `docs/SERVER-PROVISIONING.md`.
+The `cqst_server` SSH account is not in sudoers, so host changes use the `user` account (sudo). The
+portal keeps working without host changes; provisioning records stay `scripted` until the script is
+applied. Full runbook: `docs/SERVER-PROVISIONING.md`.
 
 For a single migration:
 
@@ -101,7 +108,7 @@ DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres \
   node scripts/apply-sql.mjs supabase/migrations/0030_name.sql
 ```
 
-`pm2 save` after a successful start so the process list survives a reboot.
+The service restarts on failure and is enabled at boot (`systemctl enable cqst-portal`).
 
 ## First administrator
 
@@ -127,16 +134,19 @@ curl -X POST http://127.0.0.1:3000/api/mail/probe \
 
 ## Backups
 
-`deploy/backup.sh` dumps the database, archives the storage volume and the configuration,
-verifies the dump with `pg_restore --list`, and deletes anything older than 30 days.
-
-**Status: the script exists; the systemd timer is not yet installed on the server.** Until it
-is, run it manually or add the timer:
+`/usr/local/sbin/cqst-backup` dumps the full database, archives the storage volume, application,
+environment and host configuration, writes SHA-256 sums, and prunes to 14 daily, 8 weekly and 6
+monthly snapshots. The timer is installed and active:
 
 ```bash
-sudo cp deploy/cqst-backup.service deploy/cqst-backup.timer /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now cqst-backup.timer
+sudo systemctl list-timers cqst-backup.timer --no-pager
+sudo cqst-restore --list
+sudo cqst-restore --test          # restore into a scratch database only
+sudo cqst-restore <timestamp> --yes
 ```
+
+The restore swaps in a newly restored database and keeps the previous one as
+`postgres_old_<timestamp>`. File integrity is checked hourly by `cqst-integrity.timer`.
 
 ## Access control and MFA
 
@@ -153,8 +163,11 @@ Roles: `super_admin`, `chair`, `prof`, `office`, `phd`, `project_staff`.
 - LAN HTTP only; no TLS. Acceptable inside the IIT Mandi network, not beyond it.
 - Postgres and Kong bind `0.0.0.0`; restrict 54321/54322 to loopback with a firewall if the
   network is not trusted.
-- `deploy/.env` and `.env.production` are 600 and gitignored.
-- Rotate the SSH password and the Gmail App Password periodically; both have appeared in chat.
+- `.env.production` is `root:cqstapp 0640`; the source tree is root-owned and read-only to the
+  runtime user `cqstapp`.
+- `cqst_server` is no longer in the Docker group and can read neither the environment file nor the
+  source; it can only call the narrow `/usr/local/sbin/cqst-pueue` helper through sudo.
+- Rotate the SSH passwords and the Gmail App Password periodically; both have appeared in chat.
 
 ## Reaching the portal from campus
 

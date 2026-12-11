@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# HISTORICAL: superseded by deploy/deploy-safe.sh (systemd + cqstapp).
 # Points the running stack and the app at the server address, then rebuilds.
 # Keys are read from the running stack — no secrets in this file.
 set -euo pipefail

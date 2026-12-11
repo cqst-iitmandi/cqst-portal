@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Full nightly backup of the CQST portal: database, auth, storage files,
+# application source/build, environment and host configuration.
+#
+# Layout: /var/backups/cqst/<UTC timestamp>/
+#   db-full.dump      complete pg_dump (all schemas, disaster recovery)
+#   db-portal.dump    auth + public + app (targeted portal restore)
+#   storage-meta.dump storage.buckets + storage.objects rows
+#   storage.tar.gz    uploaded files volume
+#   app.tar.gz        application source and .next build (no node_modules)
+#   env.production    runtime environment
+#   system.tar.gz     nginx, systemd, sudoers, fstab copies
+#   globals.sql       database roles
+#   SHA256SUMS
+#
+# Retention: 14 daily, 8 weekly (hardlinked), 6 monthly (hardlinked).
+set -euo pipefail
+
+ROOT=/var/backups/cqst
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+DEST="$ROOT/$STAMP"
+DB=supabase_db_cqst-portal
+APP=/opt/cqst-services/cqst-portal
+STORAGE=/var/lib/docker/volumes/supabase_storage_cqst-portal/_data
+
+umask 077
+install -d -m 0700 "$ROOT" "$ROOT/weekly" "$ROOT/monthly"
+mkdir -p "$DEST"
+chmod 0700 "$DEST"
+
+echo "[$(date -Is)] dumping database"
+docker exec "$DB" pg_dump -U supabase_admin -d postgres -Fc > "$DEST/db-full.dump"
+docker exec "$DB" pg_dumpall -U supabase_admin --globals-only > "$DEST/globals.sql"
+
+test -s "$DEST/db-full.dump"
+
+echo "[$(date -Is)] archiving storage"
+if [ -d "$STORAGE" ]; then
+  tar -C "$STORAGE" -czf "$DEST/storage.tar.gz" .
+else
+  tar -czf "$DEST/storage.tar.gz" -T /dev/null
+fi
+
+echo "[$(date -Is)] archiving application"
+tar -C /opt/cqst-services \
+  --exclude='cqst-portal/node_modules' \
+  --exclude='cqst-portal/.git' \
+  --exclude='cqst-portal/.next/cache' \
+  --exclude='cqst-portal/app.tgz' \
+  -czf "$DEST/app.tar.gz" cqst-portal
+cp -a "$APP/.env.production" "$DEST/env.production"
+
+echo "[$(date -Is)] archiving host configuration"
+STAGE=$(mktemp -d)
+mkdir -p "$STAGE/system"
+for path in \
+  etc/fstab \
+  etc/nginx/sites-available \
+  etc/nginx/sites-enabled \
+  etc/systemd/system/jupyterhub.service \
+  etc/systemd/system/pueued@.service \
+  etc/systemd/system/cqst-portal.service \
+  etc/systemd/system/cqst-backup.service \
+  etc/systemd/system/cqst-backup.timer \
+  etc/systemd/system/cqst-integrity.service \
+  etc/systemd/system/cqst-integrity.timer \
+  etc/systemd/system/cqst-email-dispatch.service \
+  etc/systemd/system/cqst-email-dispatch.timer \
+  etc/sudoers.d/cqst-pueue \
+  etc/ssh/sshd_config \
+  home/cqst_prof/.config/pueue/pueue.yml \
+  home/cqst_student/.config/pueue/pueue.yml \
+  etc/jupyterhub/jupyterhub_config.py
+do
+  [ -e "/$path" ] && cp -a --parents "/$path" "$STAGE/system/"
+done
+tar -C "$STAGE/system" -czf "$DEST/system.tar.gz" .
+rm -rf "$STAGE"
+
+echo "[$(date -Is)] checksums"
+(
+  cd "$DEST"
+  find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort | xargs -r sha256sum > SHA256SUMS
+)
+
+ln -sfn "$DEST" "$ROOT/latest"
+
+# Hardlinked weekly/monthly snapshots cost no extra data blocks.
+if [ "$(date -u +%u)" = "7" ]; then
+  cp -al "$DEST" "$ROOT/weekly/$STAMP"
+fi
+if [ "$(date -u +%d)" = "01" ]; then
+  cp -al "$DEST" "$ROOT/monthly/$STAMP"
+fi
+
+echo "[$(date -Is)] retention"
+find "$ROOT" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +14 -exec rm -rf {} +
+find "$ROOT/weekly" -mindepth 1 -maxdepth 1 -type d -mtime +56 -exec rm -rf {} +
+find "$ROOT/monthly" -mindepth 1 -maxdepth 1 -type d -mtime +190 -exec rm -rf {} +
+
+echo "[$(date -Is)] done: $DEST ($(du -sh "$DEST" | cut -f1))"
