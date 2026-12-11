@@ -493,7 +493,8 @@ export async function approveOnboardingApplication(
       group_id: row.group_id,
       date_of_birth: row.date_of_birth,
       gender: profileGender(row.gender),
-      blood_group: row.blood_group,
+      // The form's "unknown" has no profiles equivalent; null is the profile-wide unknown.
+      blood_group: row.blood_group === 'unknown' ? null : row.blood_group,
       current_residence: row.current_residence,
       ta_guide_id: row.ta_guide_id ?? row.guide_id,
       group_admin: row.group_admin,

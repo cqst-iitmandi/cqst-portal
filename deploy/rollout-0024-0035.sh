@@ -25,6 +25,7 @@ MIGRATIONS=(
   0033_onboarding_and_committees.sql
   0034_onboarding_form_support.sql
   0035_committee_policy_recursion.sql
+  0036_onboarding_otp_attempts.sql
 )
 
 cd "$APP"

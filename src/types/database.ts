@@ -1137,6 +1137,8 @@ export type OnboardingApplicationRow = {
   data_policy_accepted: boolean
   email_otp_hash: string | null
   email_otp_expires_at: string | null
+  /** Failed verification attempts for the current code; reset on issue. */
+  email_otp_attempts: number
   email_verified_at: string | null
   guide_token: string | null
   guide_approved_at: string | null

@@ -68,6 +68,8 @@ const headerSchema = z
  */
 const CONTINGENCY_CLAIMANT_ROLES: readonly RoleKey[] = [
   'phd',
+  'iphd',
+  'joint_phd',
   'postdoc',
   'project_staff',
   'prof',

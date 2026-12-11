@@ -56,6 +56,8 @@ const ID_MAX_BYTES = 10 * 1024 * 1024
 const OTP_TTL_MS = 15 * 60 * 1000
 /** 14 minutes, leaving a one-minute floor between two codes. */
 const OTP_RESEND_PROXY_MS = 14 * 60 * 1000
+/** A six-digit code is only as strong as the attempt budget behind it. */
+const MAX_OTP_ATTEMPTS = 5
 const MAX_OFFICE_RECIPIENTS = 10
 
 const MIME_EXTENSION: Record<string, string> = {
@@ -1092,6 +1094,7 @@ export async function submitOnboardingAction(
       data_policy_accepted: data.dataPolicyAccepted,
       email_otp_hash: sha256Hex(otp),
       email_otp_expires_at: otpExpiresAt,
+      email_otp_attempts: 0,
     }
 
     const { data: created, error: insertError } = await admin
@@ -1163,7 +1166,7 @@ export async function verifyOnboardingEmailAction(
   const { data: application } = await admin
     .from('onboarding_applications')
     .select(
-      'id, ref, status, role_key, affiliation, full_name, institute_email, personal_email, joined_on, tenure_end, guide_id, email_otp_hash, email_otp_expires_at',
+      'id, ref, status, role_key, affiliation, full_name, institute_email, personal_email, joined_on, tenure_end, guide_id, email_otp_hash, email_otp_expires_at, email_otp_attempts',
     )
     .eq('ref', reference)
     .maybeSingle()
@@ -1183,11 +1186,49 @@ export async function verifyOnboardingEmailAction(
   if (!application.email_otp_hash || !application.email_otp_expires_at) {
     return { ok: false, message: 'No code is pending. Request a new one.' }
   }
+  if (application.email_otp_attempts >= MAX_OTP_ATTEMPTS) {
+    // The code is burnt: clear it so the page cannot be used to keep guessing,
+    // and make the applicant ask for a fresh code (which resets the counter).
+    await admin
+      .from('onboarding_applications')
+      .update({ email_otp_hash: null, email_otp_expires_at: null })
+      .eq('id', application.id)
+      .eq('status', 'email_verification')
+    return { ok: false, message: 'Too many incorrect codes. Request a new code.' }
+  }
   if (Date.parse(application.email_otp_expires_at) <= Date.now()) {
     return { ok: false, message: 'That code has expired. Request a new one.' }
   }
   if (!constantTimeEqual(sha256Hex(code), application.email_otp_hash)) {
-    return { ok: false, message: 'That code is not correct. Check the email and try again.' }
+    const nextAttempts = application.email_otp_attempts + 1
+    const exhausted = nextAttempts >= MAX_OTP_ATTEMPTS
+
+    // Guarded on the hash we just checked: if a resend replaced the code in
+    // between, this increment must not consume an attempt against the new one.
+    await admin
+      .from('onboarding_applications')
+      .update(
+        exhausted
+          ? {
+              email_otp_attempts: nextAttempts,
+              email_otp_hash: null,
+              email_otp_expires_at: null,
+            }
+          : { email_otp_attempts: nextAttempts },
+      )
+      .eq('id', application.id)
+      .eq('status', 'email_verification')
+      .eq('email_otp_hash', application.email_otp_hash)
+
+    if (exhausted) {
+      return { ok: false, message: 'Too many incorrect codes. Request a new code.' }
+    }
+
+    const remaining = MAX_OTP_ATTEMPTS - nextAttempts
+    return {
+      ok: false,
+      message: `That code is not correct. ${remaining} attempt${remaining === 1 ? '' : 's'} left before it is cancelled.`,
+    }
   }
 
   const faculty = isFacultyRole(application.role_key)
@@ -1201,6 +1242,7 @@ export async function verifyOnboardingEmailAction(
       email_verified_at: new Date().toISOString(),
       email_otp_hash: null,
       email_otp_expires_at: null,
+      email_otp_attempts: 0,
       guide_token: guideToken,
     })
     .eq('id', application.id)
@@ -1314,6 +1356,7 @@ export async function resendOnboardingOtpAction(
     .update({
       email_otp_hash: sha256Hex(otp),
       email_otp_expires_at: expiresAt,
+      email_otp_attempts: 0,
     })
     .eq('id', application.id)
     .eq('status', 'email_verification')

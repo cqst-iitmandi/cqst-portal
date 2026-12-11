@@ -66,10 +66,10 @@ node scripts/upload.mjs app.tgz /home/cqst_server/app.tgz
 
 # 3. extract, migrate, build, restart, health-check
 node scripts/remote.mjs "tar xzf /home/cqst_server/app.tgz -C /opt/cqst-services/cqst-portal"
-node scripts/remote.mjs "bash /opt/cqst-services/cqst-portal/deploy/rollout-0033-0035.sh"
+node scripts/remote.mjs "bash /opt/cqst-services/cqst-portal/deploy/rollout-0033-0038.sh"
 ```
 
-`deploy/rollout-0033-0035.sh` applies migrations `0033`-`0035` to the local Postgres, runs
+`deploy/rollout-0033-0038.sh` applies migrations `0033`-`0038` to the local Postgres, runs
 `npm ci && npm run build`, restarts PM2 and prints `/api/health`. Every migration is idempotent, so
 a failed rollout can be re-run after deleting the stale paths it names.
 

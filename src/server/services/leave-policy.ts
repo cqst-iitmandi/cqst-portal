@@ -49,7 +49,15 @@ export interface LeaveTypeConfig {
   applicableRoles: readonly RoleKey[] | null
 }
 
-const SCHOLAR_ROLES: readonly RoleKey[] = ['phd', 'mtech', 'postdoc', 'project_staff']
+const SCHOLAR_ROLES: readonly RoleKey[] = [
+  'phd',
+  'iphd',
+  'joint_phd',
+  'mtech',
+  'mtech_coursework',
+  'postdoc',
+  'project_staff',
+]
 const STAFF_FACULTY_ROLES: readonly RoleKey[] = ['prof', 'office']
 
 /**

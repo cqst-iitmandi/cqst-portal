@@ -1,4 +1,6 @@
 import type { Metadata } from 'next'
+import Link from 'next/link'
+
 import { LoginForm } from '@/components/auth/login-form'
 import { signInAction } from '@/server/actions/auth'
 
@@ -26,6 +28,16 @@ export default async function LoginPage({
       <div className="text-left">
         <LoginForm action={signInAction} initialError={error} />
       </div>
+
+      <p className="mt-6 text-[12px] leading-relaxed text-ink-500">
+        New to CQST?{' '}
+        <Link
+          href="/join"
+          className="font-medium text-ink underline underline-offset-4 transition-colors hover:text-gold-700"
+        >
+          Apply for a portal account
+        </Link>
+      </p>
     </div>
   )
 }

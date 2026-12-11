@@ -50,7 +50,13 @@ export function claimRouteFor(
   if (claimantRoles.includes('project_staff')) return 'guide'
   if (
     claimantRoles.some(
-      (role) => role === 'phd' || role === 'mtech' || role === 'postdoc',
+      (role) =>
+        role === 'phd' ||
+        role === 'iphd' ||
+        role === 'joint_phd' ||
+        role === 'mtech' ||
+        role === 'mtech_coursework' ||
+        role === 'postdoc',
     )
   ) {
     return 'guide_chair'
