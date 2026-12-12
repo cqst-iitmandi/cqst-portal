@@ -1140,17 +1140,21 @@ do $$
 declare
   v_org text := '';
 begin
-  if exists (
+  if not exists (
     select 1
     from information_schema.columns
     where table_schema = 'public'
       and table_name = 'leave_requests'
       and column_name = 'org_id'
   ) then
-    v_org := '
+    raise exception
+      '0046 requires 0045_multi_org.sql (leave_requests.org_id is missing); apply 0045 first'
+      using errcode = '42P01';
+  end if;
+
+  v_org := '
       and r.org_id is not null
       and app.is_org_member(r.org_id)';
-  end if;
 
   execute format($f$
     create or replace function app.can_view_leave(p_request uuid)
