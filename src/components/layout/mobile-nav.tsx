@@ -14,9 +14,26 @@ export interface MobileNavProps {
   /** Active org name, when the session knows it. */
   orgName?: string | null
   user: { fullName: string; roleLabel: string }
+  /** Session-derived nav gates (0049). */
+  studentAssignment?: boolean
+  supervision?: boolean
+  /** Live org seat flags for seat-only staff navigation. */
+  isOrgOffice?: boolean
+  isOrgChair?: boolean
+  isSuperAdmin?: boolean
 }
 
-export function MobileNav({ roles, orgCode, orgName, user }: MobileNavProps) {
+export function MobileNav({
+  roles,
+  orgCode,
+  orgName,
+  user,
+  studentAssignment,
+  supervision,
+  isOrgOffice,
+  isOrgChair,
+  isSuperAdmin,
+}: MobileNavProps) {
   const [open, setOpen] = useState(false)
   const closeRef = useRef<HTMLButtonElement>(null)
   const openerRef = useRef<HTMLButtonElement>(null)
@@ -97,6 +114,11 @@ export function MobileNav({ roles, orgCode, orgName, user }: MobileNavProps) {
                 roles={roles}
                 orgCode={orgCode}
                 onNavigate={() => setOpen(false)}
+                studentAssignment={studentAssignment}
+                supervision={supervision}
+                isOrgOffice={isOrgOffice}
+                isOrgChair={isOrgChair}
+                isSuperAdmin={isSuperAdmin}
               />
             </div>
 

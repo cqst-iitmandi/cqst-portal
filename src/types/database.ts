@@ -88,6 +88,8 @@ export type ProfileRow = {
   display_name: string | null
   role_title: string | null
   department: string | null
+  /** Home org from 0045. Authority is `org_memberships`, never this field. */
+  org_id: string | null
   roll_number: string | null
   phone_enc: string | null
   personal_email: string | null
@@ -239,6 +241,9 @@ export type OrgUnitRow = {
   chair_email: string | null
   active: boolean
   timezone: string
+  /** One-time platform setup bookkeeping (0053). NULL means incomplete. */
+  setup_completed_at: string | null
+  setup_by: string | null
   created_at: string
   updated_at: string
 }
@@ -270,6 +275,51 @@ export type OrgRoleSeatRow = {
   holder_id: string | null
   starts_on: string
   ends_on: string | null
+  created_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+// =============================================================================
+//  COURSE-BASED STUDENT ACCESS (0049)
+// =============================================================================
+
+export type MtpStatus = 'active' | 'completed' | 'cancelled'
+
+/** `public.mtp_students` — a supervised MTP or M.Sc project (0049). */
+export type MtpStudentRow = {
+  id: string
+  org_id: string
+  student_id: string
+  guide_id: string | null
+  project_id: string | null
+  term: string
+  title: string
+  starts_on: string
+  ends_on: string
+  status: MtpStatus
+  created_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type InternshipKind = 'external' | 'internal'
+export type InternshipStatus = 'active' | 'completed' | 'cancelled'
+
+/** `public.internships` — external/internal internship; the intern's access (0049). */
+export type InternshipRow = {
+  id: string
+  org_id: string
+  person_id: string
+  kind: InternshipKind
+  supervisor_id: string | null
+  project_id: string | null
+  title: string
+  starts_on: string
+  ends_on: string | null
+  status: InternshipStatus
+  stipend_amount: number | null
+  notes: string | null
   created_by: string | null
   created_at: string
   updated_at: string
@@ -698,6 +748,8 @@ export type AnnouncementRow = {
   status: string
   published_at: string | null
   expires_at: string | null
+  /** NULL for a platform-wide changelog (0053). */
+  org_id: string | null
   created_by: string
   created_at: string
   updated_at: string
@@ -719,14 +771,44 @@ export type AnnouncementReadRow = {
 export type NotificationRow = {
   id: string
   user_id: string
+  org_id: string | null
+  event_key: string | null
   category: string
+  urgency: string
   title: string
   body: string | null
+  deep_link: string | null
+  record_type: string | null
+  record_id: string | null
   href: string | null
   entity_type: string | null
   entity_id: string | null
   read_at: string | null
   emailed_at: string | null
+  created_at: string
+}
+
+export type NotificationPreferenceRow = {
+  user_id: string
+  org_id: string | null
+  category: string
+  in_app: boolean
+  push: boolean
+  email: boolean
+  digest: boolean
+  updated_at: string
+}
+
+export type NotificationDigestQueueRow = {
+  id: number
+  user_id: string
+  org_id: string | null
+  event_key: string
+  channel: string
+  payload: Json
+  scheduled_for: string
+  sent_at: string | null
+  attempts: number
   created_at: string
 }
 
@@ -795,6 +877,8 @@ export type AuditLogRow = {
   entity_id: string | null
   before: Json | null
   after: Json | null
+  /** Org the row belongs to (0045). */
+  org_id: string | null
   ip_hash: string | null
   ua_hash: string | null
   request_id: string | null
@@ -1562,6 +1646,24 @@ export type Database = {
         Update: Partial<OrgRoleSeatRow>
         Relationships: []
       }
+      mtp_students: {
+        Row: MtpStudentRow
+        Insert: InsertShape<
+          MtpStudentRow,
+          'student_id' | 'term' | 'title' | 'ends_on'
+        >
+        Update: Partial<MtpStudentRow>
+        Relationships: []
+      }
+      internships: {
+        Row: InternshipRow
+        Insert: InsertShape<
+          InternshipRow,
+          'person_id' | 'kind' | 'title' | 'starts_on'
+        >
+        Update: Partial<InternshipRow>
+        Relationships: []
+      }
       prof_groups: {
         Row: ProfGroupRow
         Insert: InsertShape<ProfGroupRow, 'name' | 'advisor_id'>
@@ -1808,6 +1910,18 @@ export type Database = {
         Row: NotificationRow
         Insert: InsertShape<NotificationRow, 'user_id' | 'title'>
         Update: Partial<NotificationRow>
+        Relationships: []
+      }
+      notification_preferences: {
+        Row: NotificationPreferenceRow
+        Insert: InsertShape<NotificationPreferenceRow, 'user_id' | 'category'>
+        Update: Partial<NotificationPreferenceRow>
+        Relationships: []
+      }
+      notification_digest_queue: {
+        Row: NotificationDigestQueueRow
+        Insert: InsertShape<NotificationDigestQueueRow, 'user_id' | 'event_key'>
+        Update: Partial<NotificationDigestQueueRow>
         Relationships: []
       }
       digest_preferences: {
@@ -2188,6 +2302,18 @@ export type Database = {
       review_window_open: {
         Args: { p_kind: string }
         Returns: boolean
+      }
+      setup_org: {
+        Args: {
+          p_code: string
+          p_name: string
+          p_kind: string
+          p_parent: string | null
+          p_logo_path: string | null
+          p_office_holder: string
+          p_chair_holder: string
+        }
+        Returns: string
       }
       transfer_chair: {
         Args: { p_target: string; p_reason: string; p_org?: string | null }

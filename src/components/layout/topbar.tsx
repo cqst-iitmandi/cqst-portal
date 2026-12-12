@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { Search } from 'lucide-react'
 import { orgBranding } from '@/lib/branding'
 import { BrandMarks } from './brand-header'
+import { NotificationBell } from '@/components/notifications/notification-bell'
 import { MobileNav } from './mobile-nav'
 import { navLabelForPath, type Role } from './nav-config'
 import { OrgSwitcher, type OrgSwitcherOption } from './org-switcher'
@@ -26,6 +27,15 @@ export interface TopbarProps {
   orgName?: string | null
   /** Every org the person belongs to; the switcher hides when there is one. */
   orgs?: readonly OrgSwitcherOption[]
+  /** Session-derived nav gates (0049). */
+  studentAssignment?: boolean
+  supervision?: boolean
+  /** Live org seat flags for seat-only staff navigation. */
+  isOrgOffice?: boolean
+  isOrgChair?: boolean
+  isSuperAdmin?: boolean
+  /** Real unread notification count from the database. */
+  unreadNotifications?: number
   /** Server action for the org switcher. */
   onSetActiveOrg?: (code: string) => Promise<{ ok: boolean; message?: string }>
 }
@@ -35,6 +45,12 @@ export function Topbar({
   orgCode,
   orgName,
   orgs,
+  studentAssignment,
+  supervision,
+  isOrgOffice,
+  isOrgChair,
+  isSuperAdmin,
+  unreadNotifications,
   onSetActiveOrg,
 }: TopbarProps) {
   const pathname = usePathname()
@@ -51,6 +67,11 @@ export function Topbar({
           orgCode={orgCode}
           orgName={orgLabel}
           user={{ fullName: user.fullName, roleLabel: user.roleLabel }}
+          studentAssignment={studentAssignment}
+          supervision={supervision}
+          isOrgOffice={isOrgOffice}
+          isOrgChair={isOrgChair}
+          isSuperAdmin={isSuperAdmin}
         />
 
         <div className="min-w-0 flex-1">
@@ -77,6 +98,8 @@ export function Topbar({
         </Link>
 
         <span aria-hidden="true" className="mx-1 h-6 w-px bg-line" />
+
+        <NotificationBell initialCount={unreadNotifications} />
 
         <UserMenu
           user={{

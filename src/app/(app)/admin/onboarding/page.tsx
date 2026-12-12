@@ -19,6 +19,7 @@ import { StatusStamp } from '@/components/ui/stamp'
 import { roleLabel } from '@/lib/onboarding'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
+import { canTogglePublicOnboarding } from '@/server/services/onboarding-admin-policy'
 
 export const metadata: Metadata = {
   title: 'Onboarding · Administration',
@@ -37,13 +38,16 @@ export default async function AdminOnboardingPage({
 }: {
   searchParams: Promise<{ q?: string | string[]; status?: string | string[] }>
 }) {
-  await requirePageAccess('/admin/onboarding')
+  const session = await requirePageAccess('/admin/onboarding')
   const params = await searchParams
 
   const q = first(params.q)?.trim().slice(0, 80) ?? ''
   const statusParam = first(params.status)
   const status = isOnboardingStatusFilter(statusParam) ? statusParam : 'all'
   const copy = onboardingAdminCopy.list
+  const toggleCopy = onboardingAdminCopy.toggle
+  // Office and chair keep the queue; the flag itself is a platform setting.
+  const canToggle = canTogglePublicOnboarding(session.roles)
 
   const supabase = await createClient()
 
@@ -154,7 +158,19 @@ export default async function AdminOnboardingPage({
           </div>
         </form>
 
-        <OnboardingToggleForm initialEnabled={flag?.enabled ?? true} />
+        {canToggle ? (
+          <OnboardingToggleForm initialEnabled={flag?.enabled ?? true} />
+        ) : (
+          <div className="flex flex-col gap-1.5 rounded-sm border border-line bg-surface px-4 py-3">
+            <p className="text-[13px] font-medium text-ink">{toggleCopy.readOnlyTitle}</p>
+            <p className="text-[12px] text-ink-600">
+              {(flag?.enabled ?? true) ? toggleCopy.on : toggleCopy.off}
+            </p>
+            <p className="text-[11px] leading-relaxed text-ink-400">
+              {toggleCopy.readOnlyExplanation}
+            </p>
+          </div>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">

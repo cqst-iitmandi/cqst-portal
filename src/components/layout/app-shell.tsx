@@ -44,6 +44,15 @@ export interface AppShellProps {
    * one entry, so the CQST-only build is unchanged.
    */
   orgs?: readonly OrgSwitcherOption[]
+  /** Session-derived nav gates (0049). Never a hard-coded role assumption. */
+  studentAssignment?: boolean
+  supervision?: boolean
+  /** Live org seat flags, so a seat-only officer still sees staff navigation. */
+  isOrgOffice?: boolean
+  isOrgChair?: boolean
+  isSuperAdmin?: boolean
+  /** Real unread notification count, resolved by the layout. */
+  unreadNotifications?: number
   children: ReactNode
 }
 
@@ -53,7 +62,19 @@ export interface AppShellProps {
  * client nav components (icon components cannot cross the RSC boundary as
  * props), so the shell itself stays a Server Component.
  */
-export function AppShell({ user, orgCode, orgName, orgs, children }: AppShellProps) {
+export function AppShell({
+  user,
+  orgCode,
+  orgName,
+  orgs,
+  studentAssignment,
+  supervision,
+  isOrgOffice,
+  isOrgChair,
+  isSuperAdmin,
+  unreadNotifications,
+  children,
+}: AppShellProps) {
   const navRoles = user.roles && user.roles.length > 0 ? user.roles : [user.role]
   const academicYear = currentAcademicYearLabel()
   return (
@@ -71,7 +92,16 @@ export function AppShell({ user, orgCode, orgName, orgs, children }: AppShellPro
         </div>
 
         <div className="flex-1 overflow-y-auto px-2 py-6">
-          <Sidebar roles={navRoles} orgCode={orgCode} orgName={orgName} />
+          <Sidebar
+            roles={navRoles}
+            orgCode={orgCode}
+            orgName={orgName}
+            studentAssignment={studentAssignment}
+            supervision={supervision}
+            isOrgOffice={isOrgOffice}
+            isOrgChair={isOrgChair}
+            isSuperAdmin={isSuperAdmin}
+          />
         </div>
 
         <div className="shrink-0 border-t border-line px-2 py-3">
@@ -95,6 +125,12 @@ export function AppShell({ user, orgCode, orgName, orgs, children }: AppShellPro
           orgCode={orgCode}
           orgName={orgName}
           orgs={orgs}
+          studentAssignment={studentAssignment}
+          supervision={supervision}
+          isOrgOffice={isOrgOffice}
+          isOrgChair={isOrgChair}
+          isSuperAdmin={isSuperAdmin}
+          unreadNotifications={unreadNotifications}
           onSetActiveOrg={setActiveOrgAction}
         />
         <main

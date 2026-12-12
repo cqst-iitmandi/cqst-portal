@@ -56,6 +56,21 @@ export interface ReportOfficeUse {
   note?: string
 }
 
+/**
+ * A sanction that exists outside the platform.
+ *
+ * The ordinance routes some leave types to the Dean (Academics). The platform
+ * records the chair's endorsement and prints this block so the office can carry
+ * the record to the external authority; it creates no account, queue or action.
+ * The signature and date lines are deliberately blank.
+ */
+export interface ReportExternalSanction {
+  /** Authority that signs, e.g. "Dean (Academics)". */
+  title: string
+  /** One sentence on what the platform did and did not record. */
+  note: string
+}
+
 export interface ReportFooter {
   /** Full chain-head hash, wrapped by the renderer. */
   hash?: string
@@ -82,6 +97,11 @@ export interface ReportDocument {
   sections: ReportSection[]
   signatures: ReportSignature[]
   officeUse: ReportOfficeUse
+  /**
+   * External sanction block, printed only when the decision is reserved above
+   * the chair (e.g. Dean (Academics)). Absent for chair-sanctioned records.
+   */
+  externalSanction?: ReportExternalSanction
   certification: string[]
   footer: ReportFooter
 }

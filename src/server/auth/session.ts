@@ -2,8 +2,14 @@ import 'server-only'
 
 import { cache } from 'react'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
+import {
+  needsActiveStudentAssignment,
+  resolveStudentAccess,
+  type StudentAssignments,
+} from '@/lib/access'
 import { getActiveOrg, listMyOrgs } from '@/lib/org'
 import { isPrivileged, isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
+import { todayIST } from '@/server/services/leave-policy'
 import type { Json, OrgMemberType, ProfileStatus } from '@/types/database'
 
 /**
@@ -59,6 +65,13 @@ export interface SessionUser {
   isOrgChair: boolean
   /** Platform-global role, outside the org plane. */
   isSuperAdmin: boolean
+  /**
+   * Course-based student boundary (0049). False for a btech/msc/intern whose
+   * MTP or internship has ended, is cancelled, or never existed. Always true
+   * for every other role. Mirrors `app.has_active_student_access()`; RLS stays
+   * the authority, this only lets the shell and the guard explain the block.
+   */
+  hasActiveStudentAccess: boolean
 }
 
 function isLiveGrant(expiresAt: string | null): boolean {
@@ -150,6 +163,43 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
   const primaryRole: RoleKey = roles[0] ?? 'phd'
   const isSuperAdmin = roles.includes('super_admin')
 
+  // Course-based student boundary. The two tables are read with the caller's
+  // own client: the 0049 policies return the row only to the student, so an
+  // empty result is the same answer as "no live assignment". No admin client is
+  // needed and no row content leaves this function.
+  let assignments: StudentAssignments = { mtp: [], internships: [] }
+  if (needsActiveStudentAssignment(roles)) {
+    const [{ data: mtpRows }, { data: internshipRows }] = await Promise.all([
+      supabase
+        .from('mtp_students')
+        .select('status, starts_on, ends_on')
+        .eq('student_id', user.id),
+      supabase
+        .from('internships')
+        .select('status, starts_on, ends_on')
+        .eq('person_id', user.id),
+    ])
+
+    assignments = {
+      mtp: (mtpRows ?? []).map((row) => ({
+        status: row.status,
+        startsOn: row.starts_on,
+        endsOn: row.ends_on,
+      })),
+      internships: (internshipRows ?? []).map((row) => ({
+        status: row.status,
+        startsOn: row.starts_on,
+        endsOn: row.ends_on,
+      })),
+    }
+  }
+
+  const hasActiveStudentAccess = resolveStudentAccess(
+    { roles, hasAnyGrant: (roleRows ?? []).length > 0 },
+    assignments,
+    todayIST(),
+  )
+
   // Org context. `getActiveOrg()` re-resolves the cookie against membership
   // rows, so the cookie never grants anything.
   const [orgs, activeOrg] = await Promise.all([listMyOrgs(), getActiveOrg()])
@@ -239,5 +289,6 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
     isOrgOffice: activeRoles?.office ?? false,
     isOrgChair: activeRoles?.chair ?? false,
     isSuperAdmin,
+    hasActiveStudentAccess,
   }
 })

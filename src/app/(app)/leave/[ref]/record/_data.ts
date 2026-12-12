@@ -172,6 +172,7 @@ export async function loadLeaveRecordReport(
     orgCode: org?.code ?? null,
     orgName: org?.name ?? null,
     statusLabel: STATUS_LABELS[record.status],
+    sanctioningAuthorityKind: record.sanctioningAuthority,
     verifyUrl,
     chainHead: headApproval?.signatureHash ?? null,
     chainValid,

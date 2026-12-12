@@ -19,6 +19,11 @@ import { brandedEmail } from '@/server/email/brand'
 import { portalAccessText } from '@/server/email/access-hint'
 import { loadOnboardingApplication } from '@/server/queries/onboarding'
 import {
+  canTogglePublicOnboarding,
+  legacyRoleApprovalDenial,
+  PUBLIC_ONBOARDING_TOGGLE_DENIAL,
+} from '@/server/services/onboarding-admin-policy'
+import {
   buildProvisioningScript,
   validateLinuxUsername,
   validateSshPublicKey,
@@ -428,6 +433,13 @@ export async function approveOnboardingApplication(
   if (!isRoleKey(row.role_key)) {
     return { ok: false, message: 'This application holds an unknown role. Fix it before approving.' }
   }
+
+  // A btech/msc/intern account is only valid with a live MTP or internship
+  // (0049), and that record is created under Administration → Students. Queue
+  // approval would grant a role whose portal access is empty from day one.
+  const legacyRoleDenial = legacyRoleApprovalDenial(row.role_key)
+  if (legacyRoleDenial) return { ok: false, message: legacyRoleDenial }
+
   if (row.role_key === 'super_admin') {
     if (!gate.session.roles.includes('super_admin')) {
       return {
@@ -1150,6 +1162,12 @@ export async function toggleOnboardingAction(
 ): Promise<OnboardingActionResult> {
   const gate = await requireOnboardingStaff()
   if (!gate.ok) return { ok: false, message: gate.message }
+
+  // Office and chair review applications; opening or closing public
+  // registration is a platform setting and mirrors the `0051` policy.
+  if (!canTogglePublicOnboarding(gate.session.roles)) {
+    return { ok: false, message: PUBLIC_ONBOARDING_TOGGLE_DENIAL }
+  }
 
   const parsed = toggleSchema.safeParse(input)
   if (!parsed.success) return { ok: false, message: 'Choose open or closed.' }

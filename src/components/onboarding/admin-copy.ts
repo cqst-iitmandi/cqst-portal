@@ -204,5 +204,8 @@ export const onboardingAdminCopy = {
     hint: 'When closed, the public join form refuses new submissions.',
     save: 'Save',
     busy: 'Saving…',
+    readOnlyTitle: 'Public registration',
+    readOnlyExplanation:
+      'Public registration is controlled by the platform administrator. The office can review applications but cannot open or close the form.',
   },
 } as const

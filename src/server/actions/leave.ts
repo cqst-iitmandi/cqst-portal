@@ -8,6 +8,7 @@ import { canRaiseFor } from '@/lib/access'
 import { sha256Hex } from '@/lib/crypto'
 import { hasAnyRole, hasRole, type RoleKey } from '@/lib/rbac'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { canActAsOrgOffice, canManageOrg, isAuthorityDenial } from '@/server/auth/authority'
 import { getSession, type SessionUser } from '@/server/auth/session'
 import {
   leaveStageRecipients,
@@ -927,7 +928,7 @@ export async function decideLeave(
 
   const isOfficeRaiseBack =
     input.decision === 'return' &&
-    hasAnyRole(session.roles, ['office', 'super_admin']) &&
+    canActAsOrgOffice(session) &&
     (request.status === 'advisor_review' ||
       request.status === 'chair_review' ||
       request.status === 'approved')
@@ -1250,7 +1251,7 @@ export async function grantBridgeExemptionAction(
   if (!session || session.status !== 'active') {
     return { ok: false, message: 'Active session required.' }
   }
-  if (!hasAnyRole(session.roles, ['office', 'chair', 'super_admin'])) {
+  if (!canManageOrg(session)) {
     return { ok: false, message: 'Only the office or chair can grant weekend/holiday exemptions.' }
   }
   if (!UUID.test(requestId)) {
@@ -1324,7 +1325,14 @@ export async function grantBridgeExemptionAction(
     .in('status', ['submitted', 'advisor_review', 'chair_review', 'returned'])
     .select('id')
 
-  if (error) return { ok: false, message: error.message }
+  if (error) {
+    return {
+      ok: false,
+      message: isAuthorityDenial(error)
+        ? 'Only the office or chair can grant weekend/holiday exemptions.'
+        : error.message,
+    }
+  }
   if (!updated || updated.length === 0) {
     return {
       ok: false,
@@ -1383,6 +1391,10 @@ export async function grantBridgeExemptionAction(
 // the `leave_requests` restrictive policies in 0046 deny writes while a freeze
 // applies, and these actions are the audited way to lift it. A reason is
 // mandatory on every change so the correction is attributable.
+//
+// Authority is seat-aware: a live office or chair seat in the active org is
+// enough (0052), and the platform super_admin keeps its break-glass. RLS still
+// re-checks the same flags on the insert/update.
 
 const FREEZE_TIMESTAMP = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?$/
 
@@ -1417,10 +1429,6 @@ export type FreezeActionResult =
   | { ok: true; id: string }
   | { ok: false; message: string }
 
-function officeFreezeActor(session: SessionUser): boolean {
-  return hasAnyRole(session.roles, ['office', 'chair'])
-}
-
 async function auditFreeze(
   session: SessionUser,
   action: string,
@@ -1450,8 +1458,9 @@ export async function setLeaveFreezeAction(input: unknown): Promise<FreezeAction
   if (session.status !== 'active') {
     return { ok: false, message: inactiveStatusMessage(session.status) }
   }
-  if (!officeFreezeActor(session)) {
-    return { ok: false, message: 'Only the CQST office or the Chairperson may set a freeze.' }
+  const denial = 'Only the CQST office or the Chairperson may set a freeze.'
+  if (!canManageOrg(session)) {
+    return { ok: false, message: denial }
   }
 
   const parsed = freezeWindowSchema.safeParse(input)
@@ -1480,7 +1489,12 @@ export async function setLeaveFreezeAction(input: unknown): Promise<FreezeAction
     .single()
 
   if (error || !data) {
-    return { ok: false, message: error?.message ?? 'The freeze could not be saved.' }
+    // Postgres is the authority: a seat that lapsed after the session read is
+    // refused here, and the person reads the same denial the gate would give.
+    return {
+      ok: false,
+      message: isAuthorityDenial(error) ? denial : (error?.message ?? 'The freeze could not be saved.'),
+    }
   }
 
   await auditFreeze(session, 'leave.freeze.set', data.id, null, {
@@ -1505,7 +1519,7 @@ export async function clearLeaveFreezeAction(
   if (session.status !== 'active') {
     return { ok: false, message: inactiveStatusMessage(session.status) }
   }
-  if (!officeFreezeActor(session)) {
+  if (!canManageOrg(session)) {
     return { ok: false, message: 'Only the CQST office or the Chairperson may clear a freeze.' }
   }
   if (!UUID.test(windowId)) return { ok: false, message: 'Unknown freeze window.' }
@@ -1533,7 +1547,12 @@ export async function clearLeaveFreezeAction(
     .maybeSingle()
 
   if (error || !updated) {
-    return { ok: false, message: error?.message ?? 'The freeze could not be cleared.' }
+    return {
+      ok: false,
+      message: isAuthorityDenial(error)
+        ? 'Only the CQST office or the Chairperson may clear a freeze.'
+        : (error?.message ?? 'The freeze could not be cleared.'),
+    }
   }
 
   await auditFreeze(session, 'leave.freeze.clear', window.id, {

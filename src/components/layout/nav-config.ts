@@ -48,6 +48,26 @@ export interface NavItem {
   label: string
   icon: LucideIcon
   roles: readonly Role[]
+  /**
+   * A second gate for an item that is only useful while the person has an
+   * assignment (0049). `roles` alone would give every professor an empty
+   * supervision page; the shell resolves the flag from the session.
+   */
+  when?: NavCondition
+}
+
+/** Session facts the shell resolves once and passes to the nav. */
+export type NavCondition = 'student-assignment' | 'supervision'
+
+export interface NavFlags {
+  /** A live MTP or internship for the signed-in course-based student. */
+  studentAssignment?: boolean
+  /** At least one MTP/internship row names the signed-in person as guide/supervisor. */
+  supervision?: boolean
+  /** Live org seat flags, so a seat-only officer still sees the staff links. */
+  isOrgOffice?: boolean
+  isOrgChair?: boolean
+  isSuperAdmin?: boolean
 }
 
 export interface NavSection {
@@ -83,6 +103,13 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     label: 'Workspace',
     items: [
       { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: EVERYONE },
+      {
+        href: '/assignment',
+        label: 'My MTP & internship',
+        icon: GraduationCap,
+        roles: ['btech', 'msc', 'intern'],
+        when: 'student-assignment',
+      },
       { href: '/leave', label: 'Leave', icon: FileText, roles: EVERYONE },
       { href: '/approvals', label: 'Approvals', icon: ClipboardCheck, roles: ['super_admin', 'chair', 'prof', 'office'] },
       { href: '/claims', label: 'Bills', icon: ReceiptIndianRupee, roles: EVERYONE },
@@ -113,6 +140,13 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     label: 'Research',
     items: [
       { href: '/projects', label: 'Projects', icon: FolderKanban, roles: ACADEMIC_STAFF },
+      {
+        href: '/supervision',
+        label: 'Supervision',
+        icon: UsersRound,
+        roles: ['super_admin', 'chair', 'prof', 'office'],
+        when: 'supervision',
+      },
       { href: '/admin/groups', label: 'Research groups', icon: UsersRound, roles: ACADEMIC_STAFF },
       { href: '/admin/committees', label: 'Committees', icon: UsersRound, roles: ['super_admin', 'chair', 'office', 'prof'] },
       { href: '/admin/advisees', label: 'Guides', icon: GraduationCap, roles: STAFF },
@@ -123,6 +157,10 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     label: 'Accounts',
     items: [
       { href: '/admin/users', label: 'Accounts', icon: Users, roles: STAFF },
+      { href: '/admin/students', label: 'Student access', icon: GraduationCap, roles: STAFF },
+      { href: '/admin/operations', label: 'Operations', icon: ClipboardCheck, roles: STAFF },
+      { href: '/admin/audit', label: 'Audit log', icon: ShieldCheck, roles: STAFF },
+      { href: '/admin/org', label: 'Seats & organisation', icon: Building2, roles: STAFF },
       { href: '/admin/requests', label: 'Office requests', icon: ClipboardList, roles: STAFF },
       { href: '/admin/bugs', label: 'Bug reports', icon: Bug, roles: STAFF },
       { href: '/admin/onboarding', label: 'Onboarding', icon: UserPlus, roles: STAFF },
@@ -132,7 +170,15 @@ export const NAV_SECTIONS: readonly NavSection[] = [
   {
     id: 'system',
     label: 'System',
-    items: [{ href: '/admin', label: 'Administration', icon: ShieldCheck, roles: ['super_admin'] }],
+    items: [
+      { href: '/admin', label: 'Administration', icon: ShieldCheck, roles: ['super_admin'] },
+      {
+        href: '/admin/platform',
+        label: 'Platform console',
+        icon: Building2,
+        roles: ['super_admin'],
+      },
+    ],
   },
   {
     id: 'reference',
@@ -150,12 +196,31 @@ export const NAV_SECTIONS: readonly NavSection[] = [
   },
 ]
 
-export function navForRoles(roles: readonly string[]): NavSection[] {
+export function navForRoles(
+  roles: readonly string[],
+  flags: NavFlags = {},
+): NavSection[] {
   const held = new Set(roles)
+  const holds = (role: Role) =>
+    held.has(role) ||
+    (role === 'office' && flags.isOrgOffice === true) ||
+    (role === 'chair' && flags.isOrgChair === true) ||
+    (role === 'super_admin' && flags.isSuperAdmin === true)
   return NAV_SECTIONS.map((section) => ({
     ...section,
-    items: section.items.filter((item) => item.roles.some((role) => held.has(role))),
+    items: section.items.filter(
+      (item) => item.roles.some(holds) && navConditionMet(item.when, flags),
+    ),
   })).filter((section) => section.items.length > 0)
+}
+
+function navConditionMet(
+  condition: NavCondition | undefined,
+  flags: NavFlags,
+): boolean {
+  if (condition === undefined) return true
+  if (condition === 'student-assignment') return flags.studentAssignment === true
+  return flags.supervision === true
 }
 
 export function navLabelForPath(pathname: string): string | undefined {

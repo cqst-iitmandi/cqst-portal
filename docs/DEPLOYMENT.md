@@ -81,7 +81,7 @@ root-owned permissions, starts the service, health-checks and refreshes the inte
 Every migration is idempotent, so a failed rollout can be re-run.
 
 For a **fresh** database, apply the full history in order (`0024`-`0035`) with
-`scripts/apply-sql.mjs` before the first build; `deploy/rollout-0024-0035.sh` documents that
+`scripts/apply-sql.mjs` before the first build; `deploy/archive/rollout-0024-0035.sh` documents that
 sequence. Do not re-run the 0024-0032 files on a database that already has them: 0025 creates
 policies without a `drop`, so only the delta script is safe on the current production.
 

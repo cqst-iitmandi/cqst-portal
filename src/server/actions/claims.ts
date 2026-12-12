@@ -7,9 +7,10 @@ import { z } from 'zod'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { sha256Hex } from '@/lib/crypto'
 import { canRaiseFor, canSubmitClaims } from '@/lib/access'
-import { hasAnyRole, type RoleKey } from '@/lib/rbac'
+import type { RoleKey } from '@/lib/rbac'
 import { claimRouteFor, isFinalStage, awaitingLabel } from '@/components/claims/routing'
 import { canDecideClaim } from '@/components/claims/data'
+import { canManageOrg, isAuthorityDenial } from '@/server/auth/authority'
 import { getSession } from '@/server/auth/session'
 import {
   claimStageRecipients,
@@ -766,10 +767,6 @@ const claimCycleSchema = z
 
 export type ClaimCycleResult = { ok: true; id: string } | { ok: false; message: string }
 
-function claimOfficeActor(session: { roles: readonly string[] }): boolean {
-  return hasAnyRole(session.roles, ['office', 'chair'])
-}
-
 async function auditClaimCycle(
   session: Awaited<ReturnType<typeof getSession>>,
   action: string,
@@ -800,7 +797,7 @@ export async function setClaimCycleAction(input: unknown): Promise<ClaimCycleRes
   if (session.status !== 'active') {
     return { ok: false, message: 'Only an active account can set a claim cycle.' }
   }
-  if (!claimOfficeActor(session)) {
+  if (!canManageOrg(session)) {
     return { ok: false, message: 'Only the CQST office or the Chairperson may set the claim cycle.' }
   }
 
@@ -847,7 +844,12 @@ export async function setClaimCycleAction(input: unknown): Promise<ClaimCycleRes
         .single()
 
   if (error || !data) {
-    return { ok: false, message: error?.message ?? 'The claim cycle could not be saved.' }
+    return {
+      ok: false,
+      message: isAuthorityDenial(error)
+        ? 'Only the CQST office or the Chairperson may set the claim cycle.'
+        : (error?.message ?? 'The claim cycle could not be saved.'),
+    }
   }
 
   await auditClaimCycle(session, existing ? 'claims.cycle.update' : 'claims.cycle.create', data.id, null, {
@@ -873,7 +875,7 @@ export async function freezeClaimCycleAction(
   if (session.status !== 'active') {
     return { ok: false, message: 'Only an active account can change a claim cycle.' }
   }
-  if (!claimOfficeActor(session)) {
+  if (!canManageOrg(session)) {
     return { ok: false, message: 'Only the CQST office or the Chairperson may freeze a claim cycle.' }
   }
   if (!UUID.test(cycleId)) return { ok: false, message: 'Unknown claim cycle.' }
@@ -901,7 +903,12 @@ export async function freezeClaimCycleAction(
     .maybeSingle()
 
   if (error || !updated) {
-    return { ok: false, message: error?.message ?? 'The claim cycle could not be changed.' }
+    return {
+      ok: false,
+      message: isAuthorityDenial(error)
+        ? 'Only the CQST office or the Chairperson may freeze a claim cycle.'
+        : (error?.message ?? 'The claim cycle could not be changed.'),
+    }
   }
 
   await auditClaimCycle(session, frozen ? 'claims.cycle.freeze' : 'claims.cycle.reopen', cycle.id, {

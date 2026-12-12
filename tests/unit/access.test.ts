@@ -121,6 +121,65 @@ describe('route access', () => {
   })
 })
 
+describe('org seat route access', () => {
+  // A future office/chair holds only a live `org_role_seats` row: no legacy
+  // global `office`/`chair` grant. The guard resolves the seat into these flags.
+  const SEAT_OFFICE = { isOrgOffice: true } as const
+  const SEAT_CHAIR = { isOrgChair: true } as const
+
+  const STAFF_SURFACES = [
+    '/admin',
+    '/admin/users',
+    '/admin/operations',
+    '/admin/audit',
+    '/admin/org',
+    '/admin/students',
+    '/admin/groups',
+    '/admin/committees',
+    '/approvals',
+  ] as const
+
+  it('lets a seat-only office reach every staff surface', () => {
+    for (const path of STAFF_SURFACES) {
+      expect(canAccessPath([], path, SEAT_OFFICE), path).toBe(true)
+    }
+  })
+
+  it('lets a seat-only chair reach every staff surface', () => {
+    for (const path of STAFF_SURFACES) {
+      expect(canAccessPath([], path, SEAT_CHAIR), path).toBe(true)
+    }
+  })
+
+  it('keeps the platform console closed to org seats (0053)', () => {
+    expect(canAccessPath([], '/admin/platform', SEAT_OFFICE)).toBe(false)
+    expect(canAccessPath([], '/admin/platform', SEAT_CHAIR)).toBe(false)
+    expect(canAccessPath(['super_admin'], '/admin/platform')).toBe(true)
+  })
+
+  it('carries only the access the legacy role carried', () => {
+    // The office may raise leave and enter a claim on another person's behalf.
+    expect(canAccessPath([], '/leave/new', SEAT_OFFICE)).toBe(true)
+    expect(canAccessPath([], '/claims/new', SEAT_OFFICE)).toBe(true)
+    // The chair deliberately may not: a chair seat does not widen those forms.
+    expect(canAccessPath([], '/leave/new', SEAT_CHAIR)).toBe(false)
+    expect(canAccessPath([], '/claims/new', SEAT_CHAIR)).toBe(false)
+    expect(canAccessPath([], '/projects', SEAT_CHAIR)).toBe(true)
+  })
+
+  it('does not widen a professor or a scholar without a seat', () => {
+    for (const path of ['/admin', '/admin/operations', '/admin/audit'] as const) {
+      expect(canAccessPath(['prof'], path), `prof ${path}`).toBe(false)
+      expect(canAccessPath(['phd'], path), `phd ${path}`).toBe(false)
+      expect(canAccessPath(['phd'], '/approvals'), 'phd /approvals').toBe(false)
+    }
+    expect(canAccessPath(['prof'], '/admin', {})).toBe(false)
+    expect(canAccessPath([], '/admin', { isOrgOffice: false, isOrgChair: false })).toBe(
+      false,
+    )
+  })
+})
+
 describe('claims roles', () => {
   it('reserves self-submission for scholars, project staff and faculty only', () => {
     expect(canSubmitClaims(['phd'])).toBe(true)

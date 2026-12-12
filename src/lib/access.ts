@@ -10,11 +10,34 @@ import type { RoleKey } from '@/lib/rbac'
  *
  * Rules are matched by longest prefix, so `/claims/new` can be narrower than
  * `/claims` without special cases.
+ *
+ * Authority is no longer only a global role key (0045/0052): a live office or
+ * chair **seat** in the active org carries the same operational authority the
+ * legacy global role used to carry. `canAccessPath()` therefore accepts the
+ * seat flags the session already resolves, and grants a seat exactly the routes
+ * its legacy role is listed on — no more (`/leave/new` still excludes the
+ * chair, `/claims/new` still excludes the chair) and no less.
  */
 
 export interface RouteRule {
   prefix: string
   roles: readonly RoleKey[]
+}
+
+/**
+ * The org-seat facts a route check needs.
+ *
+ * `SessionUser` satisfies this shape, so the guard passes the session directly.
+ * All flags are optional: a caller that only knows the role list keeps the old
+ * behaviour, and the pure module stays free of `server-only`.
+ */
+export interface AccessActor {
+  /** Platform-global role, outside the org plane. */
+  isSuperAdmin?: boolean
+  /** Live office seat in the active org (or the legacy bridge). */
+  isOrgOffice?: boolean
+  /** Live chair seat in the active org (or the legacy bridge). */
+  isOrgChair?: boolean
 }
 
 const EVERYONE: readonly RoleKey[] = [
@@ -89,7 +112,11 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
   { prefix: '/bugs', roles: EVERYONE },
 
   // Administration console: office runs accounts (including the chair), and the
-  // chair may inspect. Super admin controls everything.
+  // chair may inspect. Super admin controls everything. The platform console is
+  // narrower than the console: super admin only (0053), and deliberately not
+  // reachable by an org seat — platform administration is outside the org plane
+  // and its policies accept only `super_admin`.
+  { prefix: '/admin/platform', roles: ['super_admin'] },
   { prefix: '/admin', roles: STAFF },
 ]
 
@@ -112,10 +139,25 @@ export function routeRuleFor(path: string): RouteRule | undefined {
   return best
 }
 
-export function canAccessPath(roles: readonly RoleKey[], path: string): boolean {
+export function canAccessPath(
+  roles: readonly RoleKey[],
+  path: string,
+  actor: AccessActor = {},
+): boolean {
   const rule = routeRuleFor(path)
   if (!rule) return true
-  return roles.some((role) => rule.roles.includes(role))
+
+  if (roles.some((role) => rule.roles.includes(role))) return true
+
+  // A live seat grants what its legacy global role granted on this route, and
+  // only that. The route table, not the seat flag, decides whether a chair may
+  // use a surface: routes that deliberately omit `chair` keep excluding a chair
+  // seat too. No seat key appears on the student surfaces, so they do not widen.
+  if (actor.isSuperAdmin && rule.roles.includes('super_admin')) return true
+  if (actor.isOrgOffice && rule.roles.includes('office')) return true
+  if (actor.isOrgChair && rule.roles.includes('chair')) return true
+
+  return false
 }
 
 /** Roles allowed to submit bills for themselves. Kept here so UI and server agree. */
@@ -143,4 +185,94 @@ export function canSubmitClaims(roles: readonly RoleKey[]): boolean {
 
 export function canDecideClaims(roles: readonly RoleKey[]): boolean {
   return roles.some((role) => ['super_admin', 'chair', 'office'].includes(role))
+}
+
+// ── Course-based student access boundary (0049) ─────────────────────────────
+
+/**
+ * Where a course-based student is sent when their MTP/internship has ended.
+ * Deliberately outside the `(app)` shell so the page does not depend on the
+ * access it is explaining.
+ */
+export const ACCESS_ENDED_PATH = '/access-ended'
+
+/** Roles that exist only while an assignment does. */
+export const COURSE_BASED_ROLES: readonly RoleKey[] = ['btech', 'msc', 'intern']
+
+/**
+ * Roles that keep portal access without an MTP/internship. Mirrors
+ * `app.has_active_student_access()`; keep the two lists in step.
+ */
+const UNCONDITIONAL_ROLES: readonly RoleKey[] = [
+  'super_admin',
+  'chair',
+  'prof',
+  'resources_manager',
+  'office',
+  'phd',
+  'iphd',
+  'joint_phd',
+  'mtech',
+  'mtech_coursework',
+  'postdoc',
+  'project_staff',
+]
+
+/**
+ * True when the role list means "this person's access depends on a live MTP or
+ * internship": at least one course role and no unconditional role.
+ */
+export function needsActiveStudentAssignment(roles: readonly RoleKey[]): boolean {
+  if (roles.some((role) => UNCONDITIONAL_ROLES.includes(role))) return false
+  return roles.some((role) => COURSE_BASED_ROLES.includes(role))
+}
+
+/** One dated assignment row, reduced to what the boundary reads. */
+export interface CourseAssignmentWindow {
+  status: string
+  startsOn: string
+  endsOn: string | null
+}
+
+export interface StudentAssignments {
+  mtp: readonly CourseAssignmentWindow[]
+  internships: readonly CourseAssignmentWindow[]
+}
+
+export interface StudentAccessFacts {
+  /** Live role keys only. */
+  roles: readonly RoleKey[]
+  /** True when any grant row exists, live or expired. */
+  hasAnyGrant: boolean
+}
+
+/**
+ * TypeScript mirror of `app.has_active_student_access()`.
+ *
+ * Postgres is the authority; this exists so the session can expose the same
+ * answer to the guard and the shell without a second RPC, and so the rule is
+ * testable. Dates are inclusive ISO days (`YYYY-MM-DD`).
+ */
+export function resolveStudentAccess(
+  facts: StudentAccessFacts,
+  assignments: StudentAssignments,
+  today: string,
+): boolean {
+  if (facts.roles.some((role) => UNCONDITIONAL_ROLES.includes(role))) return true
+
+  const isLive = (row: CourseAssignmentWindow): boolean =>
+    row.status === 'active' &&
+    row.startsOn <= today &&
+    (row.endsOn === null || row.endsOn >= today)
+
+  const hasCourseRole = facts.roles.some((role) => COURSE_BASED_ROLES.includes(role))
+  if (hasCourseRole) {
+    if (assignments.mtp.some(isLive)) return true
+    if (assignments.internships.some(isLive)) return true
+    return false
+  }
+
+  // No role at all: a freshly created account awaiting its first grant is left
+  // to the profile-status gate. A person whose grants all expired is not.
+  return !facts.hasAnyGrant
 }

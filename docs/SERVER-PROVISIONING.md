@@ -120,12 +120,15 @@ Run from a checkout of this repository **on the server**, as root:
 sudo bash deploy/setup-cqst-server.sh
 ```
 
-The script is idempotent. Re-running it after a partial failure repairs state;
-it never deletes accounts or directories.
+The script is idempotent **on a bare rebuild**. Re-running it after a partial failure
+repairs state; it never deletes accounts or directories.
 
-> `scripts/setup-cqst-server.sh` is the older, narrower version. This
-> `deploy/` script supersedes it: same packages, plus groups, a systemd unit,
-> NAS layout, optional hardening and optional JupyterHub.
+> **Historical path.** `deploy/setup-cqst-server.sh` provisions a bare Ubuntu host and
+> creates the old single shared Pueue daemon as `cqst_server`. The live host moved to
+> one daemon per login account on 2026-12-11, so do not re-run it on the current host.
+> Host changes now use `deploy/configure-pueue-isolation.sh`,
+> `deploy/enable-quotas.sh` and `deploy/install-jupyterhub.sh`; see
+> [DEPLOYMENT.md](./DEPLOYMENT.md) for the current one-time block.
 
 ### What each stage does
 

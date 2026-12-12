@@ -19,7 +19,7 @@ import {
   affiliationLabel,
   isDefaultOrgAffiliation,
   isFacultyRole,
-  isOnboardingRole,
+  isPublicOnboardingRole,
   normaliseAffiliation,
   roleLabel,
 } from '@/lib/onboarding'
@@ -196,7 +196,10 @@ const onboardingSchema = z
     phone: z.string().regex(MOBILE, 'Enter a 10-digit mobile number.'),
     roleKey: z
       .string()
-      .refine(isOnboardingRole, 'Choose one of the listed positions.'),
+      .refine(
+        isPublicOnboardingRole,
+        'Choose one of the listed positions. B.Tech, M.Sc. and intern accounts are created by the CQST office.',
+      ),
     affiliation: z
       .string()
       .trim()
@@ -947,8 +950,12 @@ export async function submitOnboardingAction(
     return { ok: false, message: firstIssue(parsed.error) }
   }
   const data = parsed.data
-  if (!isOnboardingRole(data.roleKey)) {
-    return { ok: false, message: 'Choose one of the listed positions.' }
+  if (!isPublicOnboardingRole(data.roleKey)) {
+    return {
+      ok: false,
+      message:
+        'B.Tech, M.Sc. and intern applications are handled by the CQST office. Contact cqstoffice@iitmandi.ac.in.',
+    }
   }
   const faculty = isFacultyRole(data.roleKey)
 

@@ -26,7 +26,7 @@ working.
 | Public events | `/events/[slug]` renders published public events without login; guest opt-in issues a QR ticket; check-in is staff-only |
 | Onboarding | Public `/join` form with conditional faculty/scholar branches, IIT Mandi email OTP, guide approval token, office/chair approval, account creation with a single-use recovery link, automatic committee shell, server-provisioning script and a full Excel export; the office can close the form (`onboarding.enabled`) |
 | Committees & progress | DC for M.Tech (Research), APC for PhD/iPhD/Joint PhD; internal and external members; external members get a tokenized read-only review page showing only guide-approved progress reports; TA-guide history controlled by office/prof/chair |
-| Server provisioning | `deploy/setup-cqst-server.sh` (groups, Pueue, NAS, optional JupyterHub, opt-in SSH hardening) and `deploy/provision-user.sh`; the portal generates a reviewed per-user script and never executes it |
+| Server provisioning | `deploy/configure-pueue-isolation.sh` (per-account Pueue daemons), `deploy/enable-quotas.sh`, `deploy/install-jupyterhub.sh` and `deploy/provision-user.sh`; the portal generates a reviewed per-user script and never executes it. `deploy/setup-cqst-server.sh` is the pre-2026-12-11 bare-host script and is not re-run on the live host |
 | HPC access | Shared Pueue queues (`cpu` 4, `gpu` 1), NAS at `/srv/cqst/nas`, group accounts `cqst_prof`/`cqst_student`, role-based `/guide/server` pages built from the printable server guide, live host inventory in `docs/HPC.md` |
 | Office requests | Any CQST member raises an arrangement/procurement/maintenance/IT request; all members can record support with a comment; the office/chair decides. `CQST/REQ/YYYY/NNNN` |
 | Bug reports | In-portal bug/feature report form; office queue, status, assignee and resolution note; reporter notified |
@@ -38,6 +38,7 @@ working.
 | Reports & exports | Official-style leave record and claim report (HTML + PDF), quarterly claims Excel export, public `/verify/[token]` |
 | Mail transport | Gmail SMTP verified from the shell and through the app (`/api/mail/probe`) |
 | Health | `/api/health` reports database, storage, mail, signing |
+| Backups & integrity | `cqst-backup.timer` runs nightly at 02:30 IST (14 daily, 8 weekly, 6 monthly snapshots); `cqst-restore --test` verified into a scratch database; `cqst-integrity.timer` verifies the file manifest hourly and reports to `/var/log/cqst-integrity.log` and the audit log |
 
 Roles now cover `super_admin`, `chair`, `prof`, `resources_manager`, `office`, `phd`, `iphd`, `joint_phd`, `mtech`, `mtech_coursework`, `postdoc`, `project_staff` and `intern`. Half-day leave is retired for new requests; historical half-day rows still render as "Half Day" in records and exports.
 
@@ -62,7 +63,6 @@ Roles now cover `super_admin`, `chair`, `prof`, `resources_manager`, `office`, `
 
 | Item | State |
 |---|---|
-| Nightly backup timer | Script exists (`deploy/backup.sh`); **systemd timer not installed** |
 | GitHub auto-deploy | CI runs typecheck/lint/unit/build/RLS; **auto-deploy is not configured** |
 | Postgres port exposure | 54322 binds `0.0.0.0`; restrict by firewall if needed |
 | Secrets rotation | SSH password and Gmail App Password have appeared in chat; rotate |

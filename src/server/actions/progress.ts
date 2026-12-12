@@ -14,6 +14,7 @@ import { env } from '@/lib/env'
 import { escapeHtml } from '@/lib/escape-html'
 import { hasAnyRole, isRoleKey, type RoleKey } from '@/lib/rbac'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { canManageOrg, isAuthorityDenial } from '@/server/auth/authority'
 import { getSession, type SessionUser } from '@/server/auth/session'
 import { brandedEmail } from '@/server/email/brand'
 import { queueAndSendEmail } from '@/server/email/queue'
@@ -36,7 +37,6 @@ import { queueAndSendEmail } from '@/server/email/queue'
 export type ProgressActionResult =
   { ok: true; message: string; id?: string } | { ok: false; message: string }
 
-const CENTRE_ROLES = ['super_admin', 'chair', 'office'] as const
 const MAX_PDF_BYTES = 10 * 1024 * 1024
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 
@@ -65,10 +65,6 @@ function todayISO(): string {
     month: '2-digit',
     day: '2-digit',
   }).format(new Date())
-}
-
-function isCentre(roles: readonly RoleKey[]): boolean {
-  return hasAnyRole(roles, CENTRE_ROLES)
 }
 
 function mfaPending(session: SessionUser): boolean {
@@ -167,7 +163,7 @@ function databaseMessage(
   if (error.code === '23503') return 'That person or report no longer exists.'
   if (error.code === '23514') return 'The database rejected these values.'
   if (error.code === '42501' || /row-level security/i.test(error.message)) {
-    return 'Your role cannot make this change.'
+    return 'Your role or office seat cannot make this change.'
   }
   return fallback
 }
@@ -409,7 +405,7 @@ export async function decideProgressReportAction(
   }
 
   const actorIsGuide = await isAdvisorOf(session.id, report.scholar_id)
-  if (!isCentre(session.roles) && !actorIsGuide) {
+  if (!canManageOrg(session) && !actorIsGuide) {
     return {
       ok: false,
       message:
@@ -609,10 +605,6 @@ const CYCLE_DATE = /^\d{4}-\d{2}-\d{2}$/
 
 type CycleAction = { ok: true; id: string } | { ok: false; message: string }
 
-function officeCanSetWindows(roles: readonly RoleKey[]): boolean {
-  return hasAnyRole(roles, ['office', 'chair'])
-}
-
 async function auditWindow(
   session: SessionUser,
   action: string,
@@ -660,7 +652,7 @@ export async function setReviewCycleAction(input: unknown): Promise<CycleAction>
   if (session.status !== 'active') {
     return { ok: false, message: 'Only an active account can set a review window.' }
   }
-  if (!officeCanSetWindows(session.roles)) {
+  if (!canManageOrg(session)) {
     return { ok: false, message: 'Only the CQST office or the Chairperson may set a review window.' }
   }
 
@@ -700,7 +692,12 @@ export async function setReviewCycleAction(input: unknown): Promise<CycleAction>
         .single()
 
   if (error || !data) {
-    return { ok: false, message: error?.message ?? 'The review window could not be saved.' }
+    return {
+      ok: false,
+      message: isAuthorityDenial(error)
+        ? 'Only the CQST office or the Chairperson may set a review window.'
+        : (error?.message ?? 'The review window could not be saved.'),
+    }
   }
 
   await auditWindow(session, existing ? 'reports.cycle.update' : 'reports.cycle.create', 'review_cycle', data.id, null, {
@@ -726,7 +723,7 @@ export async function freezeReviewCycleAction(
   if (session.status !== 'active') {
     return { ok: false, message: 'Only an active account can change a review window.' }
   }
-  if (!officeCanSetWindows(session.roles)) {
+  if (!canManageOrg(session)) {
     return { ok: false, message: 'Only the CQST office or the Chairperson may freeze a review window.' }
   }
   if (!CYCLE_UUID.test(cycleId)) return { ok: false, message: 'Unknown review window.' }
@@ -754,7 +751,12 @@ export async function freezeReviewCycleAction(
     .maybeSingle()
 
   if (error || !updated) {
-    return { ok: false, message: error?.message ?? 'The review window could not be changed.' }
+    return {
+      ok: false,
+      message: isAuthorityDenial(error)
+        ? 'Only the CQST office or the Chairperson may freeze a review window.'
+        : (error?.message ?? 'The review window could not be changed.'),
+    }
   }
 
   await auditWindow(session, frozen ? 'reports.cycle.freeze' : 'reports.cycle.reopen', 'review_cycle', cycle.id, {
@@ -792,7 +794,7 @@ export async function setReportFreezeAction(input: unknown): Promise<CycleAction
   if (session.status !== 'active') {
     return { ok: false, message: 'Only an active account can set a report freeze.' }
   }
-  if (!officeCanSetWindows(session.roles)) {
+  if (!canManageOrg(session)) {
     return { ok: false, message: 'Only the CQST office or the Chairperson may freeze reports.' }
   }
 
@@ -821,7 +823,12 @@ export async function setReportFreezeAction(input: unknown): Promise<CycleAction
     .single()
 
   if (error || !data) {
-    return { ok: false, message: error?.message ?? 'The report freeze could not be saved.' }
+    return {
+      ok: false,
+      message: isAuthorityDenial(error)
+        ? 'Only the CQST office or the Chairperson may freeze reports.'
+        : (error?.message ?? 'The report freeze could not be saved.'),
+    }
   }
 
   await auditWindow(session, 'reports.freeze.set', 'freeze_window', data.id, null, {

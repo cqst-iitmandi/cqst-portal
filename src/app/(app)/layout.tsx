@@ -4,7 +4,11 @@ import { AlertTriangle } from 'lucide-react'
 
 import { AppShell } from '@/components/layout/app-shell'
 import { InstallBanner } from '@/components/pwa/install-banner'
+import { ACCESS_ENDED_PATH, COURSE_BASED_ROLES } from '@/lib/access'
+import { canSuperviseAssignments } from '@/lib/assignments'
+import { getUnreadNotificationCount } from '@/server/actions/notifications'
 import { getSession } from '@/server/auth/session'
+import { hasSupervisedAssignments } from '@/server/queries/student-access'
 
 /**
  * Authenticated shell.
@@ -27,6 +31,12 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     redirect('/mfa')
   }
 
+  // Course-based student boundary (0049): no live MTP/internship means no app
+  // shell at all, with an explanation instead of a generic denial.
+  if (!session.hasActiveStudentAccess) {
+    redirect(ACCESS_ENDED_PATH)
+  }
+
   const user = {
     fullName: session.fullName,
     email: session.email,
@@ -42,12 +52,33 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   // and the switcher hides entirely for a single-org member (CQST today).
   const orgs = session.orgs.map((org) => ({ code: org.code, name: org.name }))
 
+  // Server-rendered unread count: the bell paints the real number on first
+  // paint instead of starting at zero and waiting for a client fetch.
+  // Nav gates (0049): the boundary above already guarantees a live assignment
+  // for a btech/msc/intern inside the shell; the supervision flag is a cheap
+  // count so a professor with no MTP or intern never sees an empty page link.
+  const studentAssignment =
+    session.hasActiveStudentAccess &&
+    session.roles.some((role) => COURSE_BASED_ROLES.includes(role))
+  const maySupervise = canSuperviseAssignments(session.roles)
+
+  const [unreadNotifications, supervision] = await Promise.all([
+    getUnreadNotificationCount(),
+    maySupervise ? hasSupervisedAssignments(session.id) : Promise.resolve(false),
+  ])
+
   return (
     <AppShell
       user={user}
       orgCode={session.orgCode}
       orgName={session.orgName}
       orgs={orgs}
+      studentAssignment={studentAssignment}
+      supervision={supervision}
+      isOrgOffice={session.isOrgOffice}
+      isOrgChair={session.isOrgChair}
+      isSuperAdmin={session.isSuperAdmin}
+      unreadNotifications={unreadNotifications}
     >
       <InstallBanner />
       {isReadOnlyLifecycle ? (

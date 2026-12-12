@@ -8,6 +8,14 @@ import { navForRoles } from './nav-config'
 
 export interface SidebarProps {
   roles: readonly string[]
+  /** Show "My MTP & internship" only for a live course-based assignment. */
+  studentAssignment?: boolean
+  /** Show "Supervision" only when at least one assignment names this person. */
+  supervision?: boolean
+  /** Live org seat flags for seat-only staff navigation. */
+  isOrgOffice?: boolean
+  isOrgChair?: boolean
+  isSuperAdmin?: boolean
   className?: string
   /** Active org code; CQST when omitted. Labels the nav for assistive tech. */
   orgCode?: string | null
@@ -17,9 +25,26 @@ export interface SidebarProps {
   onNavigate?: () => void
 }
 
-export function Sidebar({ roles, className, orgCode, orgName, onNavigate }: SidebarProps) {
+export function Sidebar({
+  roles,
+  studentAssignment,
+  supervision,
+  isOrgOffice,
+  isOrgChair,
+  isSuperAdmin,
+  className,
+  orgCode,
+  orgName,
+  onNavigate,
+}: SidebarProps) {
   const pathname = usePathname()
-  const sections = navForRoles(roles)
+  const sections = navForRoles(roles, {
+    studentAssignment,
+    supervision,
+    isOrgOffice,
+    isOrgChair,
+    isSuperAdmin,
+  })
   const org = orgBranding(orgCode)
   const orgLabel = orgName?.trim() || org.shortName
 

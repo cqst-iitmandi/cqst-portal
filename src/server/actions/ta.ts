@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 
 import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { canManageOrg } from '@/server/auth/authority'
 import { getSession, type SessionUser } from '@/server/auth/session'
 
 /**
@@ -20,6 +21,10 @@ import { getSession, type SessionUser } from '@/server/auth/session'
  * authority: every check below is repeated by the database, and every write is
  * audited. No page is built here.
  *
+ * Authority is seat-aware (0052): `app.can_manage_ta()` and the action gate both
+ * accept a live office/chair seat in the active org, not only the legacy global
+ * role, so a future org office/chair who holds just the seat is not blocked.
+ *
  * Scope note: the TA incharge signs the *duty record*. They are not an
  * additional stage in a leave or claim chain, and cannot override the guide or
  * the chair. A TA supervisor named on a leave request stays a recorded
@@ -34,9 +39,31 @@ export type TaDecision = 'approve' | 'cancel'
 
 type DbClient = Awaited<ReturnType<typeof createClient>>
 
+/**
+ * The database's own answer, not the session's. 0052 makes this helper accept a
+ * live office/chair seat in the active org, so a seat-only officer passes here
+ * exactly as RLS will let them write. A stale seat, or a database without 0052,
+ * still returns false and the action stops with a clear message instead of an
+ * RLS error.
+ */
 async function canManageTa(supabase: DbClient): Promise<boolean> {
   const { data, error } = await supabase.rpc('can_manage_ta')
   return !error && data === true
+}
+
+/**
+ * Two gates, one message: the session's office/chair flags first (fast, and it
+ * explains the denial), then the database helper (the authority). Returns the
+ * denial message, or `null` when the caller may proceed.
+ */
+async function taManagerDenial(
+  session: SessionUser,
+  supabase: DbClient,
+  denial: string,
+): Promise<string | null> {
+  if (!canManageOrg(session)) return denial
+  if (!(await canManageTa(supabase))) return denial
+  return null
 }
 
 async function isLiveTaIncharge(supabase: DbClient, userId: string): Promise<boolean> {
@@ -108,9 +135,12 @@ export async function assignTaInchargeAction(input: unknown): Promise<TaActionRe
   }
 
   const supabase = await createClient()
-  if (!(await canManageTa(supabase))) {
-    return { ok: false, message: 'Only the CQST office or the Chairperson may assign a TA incharge.' }
-  }
+  const denial = await taManagerDenial(
+    session,
+    supabase,
+    'Only the CQST office or the Chairperson may assign a TA incharge.',
+  )
+  if (denial) return { ok: false, message: denial }
 
   const startsOn = parsed.data.startsOn ?? todayIso()
   if (parsed.data.holderId === session.id) {
@@ -218,9 +248,12 @@ export async function allocateTaDutyAction(input: unknown): Promise<TaActionResu
   }
 
   const supabase = await createClient()
-  if (!(await canManageTa(supabase))) {
-    return { ok: false, message: 'Only the CQST office or the Chairperson may allocate TA duties.' }
-  }
+  const denial = await taManagerDenial(
+    session,
+    supabase,
+    'Only the CQST office or the Chairperson may allocate TA duties.',
+  )
+  if (denial) return { ok: false, message: denial }
 
   const admin = createAdminClient()
   const [{ data: scholar }, { data: incharge }] = await Promise.all([
@@ -365,9 +398,12 @@ export async function completeTaDutyAction(dutyId: string): Promise<TaActionResu
   if (!UUID.test(dutyId)) return { ok: false, message: 'Unknown TA duty.' }
 
   const supabase = await createClient()
-  if (!(await canManageTa(supabase))) {
-    return { ok: false, message: 'Only the CQST office or the Chairperson may complete a TA duty.' }
-  }
+  const denial = await taManagerDenial(
+    session,
+    supabase,
+    'Only the CQST office or the Chairperson may complete a TA duty.',
+  )
+  if (denial) return { ok: false, message: denial }
 
   const { data: duty } = await supabase
     .from('ta_duties')

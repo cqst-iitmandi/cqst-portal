@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# HISTORICAL (pre-2026-12-11): superseded by deploy/configure-pueue-isolation.sh,
-# deploy/enable-quotas.sh and deploy/install-jupyterhub.sh. Do not re-run this on
-# the current host; it creates the old single shared Pueue daemon.
+# HISTORICAL (pre-2026-12-11): bare-host provisioning script, not the current
+# one-time setup. It creates the old single shared Pueue daemon as `cqst_server`;
+# the live host uses one daemon per login account. Do not re-run it there.
+# Replacement: deploy/configure-pueue-isolation.sh, deploy/enable-quotas.sh and
+# deploy/install-jupyterhub.sh (see docs/DEPLOYMENT.md).
 # ==============================================================================
 # CQST GPU workstation / portal server — one-time, idempotent provisioning
 #
 # Target: the single on-premise server documented in docs/DEPLOYMENT.md
 #   (AMD EPYC 9534, 128 threads, 30 GiB RAM, NVIDIA RTX A1000 8 GB).
 #
-# This is the canonical replacement for scripts/setup-cqst-server.sh. It is
-# safe to re-run: every step checks before it changes anything.
+# Kept for a bare-host rebuild only. On the current host use the replacement
+# scripts listed above; every step here checks before it changes anything.
 #
 # Usage:
 #   sudo bash deploy/setup-cqst-server.sh                  # base setup

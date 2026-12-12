@@ -5,8 +5,9 @@ Scope: **CQST only** in this cycle. The multi-school/centre model is built into 
 data model and switches on only when another org is seeded. **No mail account or
 mailbox is created.** Existing personal addresses continue to receive mail.
 
-This file replaces the earlier provisional design. Anything below that conflicts with
-the old `docs/MULTI_ORG.md` draft wins.
+This file replaces the earlier provisional design. The schema contract it relies on is
+[`MULTI_ORG_SCHEMA.md`](./MULTI_ORG_SCHEMA.md); where this file conflicts with that
+document, this file wins and the schema document must be corrected.
 
 ---
 
@@ -101,10 +102,23 @@ PhD, iPhD, joint PhD, M.Tech, M.Tech (R), postdoc:
 B.Tech, M.Sc:
 
 - Course-based; **no monthly stipend**.
-- During the internship phase they may receive a stipend.
-- MTP projects run under a professor.
-- Their leave/claims path must be defined explicitly (open item A1): office/chair only, or
-  guide where an internship/MTP supervisor exists.
+- **No general portal access.** A B.Tech/M.Sc account exists only while the person
+  has an active **MTP** or **internship**. Without one, they are not onboarded.
+- During the internship/MTP phase they may receive a stipend; MTP runs under a
+  professor.
+- Access ends automatically on the MTP/internship end date; the account is not
+  deleted, but the portal is closed until the office extends the assignment.
+- External interns get a temporary `intern` role, an org membership end date and
+  an `internships` row; no mailbox and no permanent account.
+
+### Dean sanction (print-only, no actor)
+
+- The platform stops at the chair. For leave types the ordinance formally routes
+  to the Dean (Academics), the PDF includes a **Dean label and blank signature
+  space**, plus a note that the chair endorsement is recorded and the institute
+  sanction is pending/attached.
+- The chair forwards; the office prints and attaches the approval mail.
+- There is **no dean role, queue, account or approval action** in the platform.
 
 ### APC / DC
 

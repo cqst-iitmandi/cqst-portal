@@ -20,6 +20,12 @@ export interface OnboardingOption<T extends string = string> {
 
 // ── Roles ──────────────────────────────────────────────────────────────────
 
+/**
+ * Options the public `/join` form shows. Course-based students and interns are
+ * deliberately absent: they do not apply to the portal. The CQST office records
+ * an MTP or internship and creates the account (0049), because without a live
+ * assignment the person has no access at all.
+ */
 export const ONBOARDING_ROLE_OPTIONS = [
   { roleKey: 'prof', label: 'Faculty / Professor' },
   { roleKey: 'postdoc', label: 'Postdoctoral Fellow' },
@@ -28,15 +34,39 @@ export const ONBOARDING_ROLE_OPTIONS = [
   { roleKey: 'joint_phd', label: 'Joint PhD Scholar' },
   { roleKey: 'mtech', label: 'M.Tech (Research)' },
   { roleKey: 'mtech_coursework', label: 'M.Tech (Coursework) / M.Sc. Project' },
-  { roleKey: 'btech', label: 'B.Tech Student' },
-  { roleKey: 'msc', label: 'M.Sc. Student' },
   { roleKey: 'project_staff', label: 'JRF / SRF / Project Associate' },
+] as const satisfies readonly { roleKey: RoleKey; label: string }[]
+
+/**
+ * Roles only the office may create, and only together with the assignment that
+ * grants access. They exist in the taxonomy so labels and membership types stay
+ * in one place, but `isPublicOnboardingRole()` rejects them on the public form.
+ */
+export const OFFICE_ONLY_ROLE_OPTIONS = [
+  { roleKey: 'btech', label: 'B.Tech Student (MTP)' },
+  { roleKey: 'msc', label: 'M.Sc. Student (MTP)' },
   { roleKey: 'intern', label: 'Research Intern / Visiting Student' },
 ] as const satisfies readonly { roleKey: RoleKey; label: string }[]
 
-export type OnboardingRoleKey = (typeof ONBOARDING_ROLE_OPTIONS)[number]['roleKey']
+const ALL_ROLE_OPTIONS = [
+  ...ONBOARDING_ROLE_OPTIONS,
+  ...OFFICE_ONLY_ROLE_OPTIONS,
+] as const
 
-export const ONBOARDING_ROLE_KEYS = ONBOARDING_ROLE_OPTIONS.map(
+export type OnboardingRoleKey = (typeof ALL_ROLE_OPTIONS)[number]['roleKey']
+
+/** Roles an office account action may attach an assignment to. */
+export const OFFICE_ONLY_ROLE_KEYS = OFFICE_ONLY_ROLE_OPTIONS.map(
+  (option) => option.roleKey,
+) as readonly OnboardingRoleKey[]
+
+/** Every role this taxonomy knows, public and office-only. */
+export const ONBOARDING_ROLE_KEYS = ALL_ROLE_OPTIONS.map(
+  (option) => option.roleKey,
+) as readonly OnboardingRoleKey[]
+
+/** The roles the public form offers. */
+export const PUBLIC_ROLE_KEYS = ONBOARDING_ROLE_OPTIONS.map(
   (option) => option.roleKey,
 ) as readonly OnboardingRoleKey[]
 
@@ -47,6 +77,22 @@ export function isOnboardingRole(value: unknown): value is OnboardingRoleKey {
   return (
     typeof value === 'string' &&
     (ONBOARDING_ROLE_KEYS as readonly string[]).includes(value)
+  )
+}
+
+/** True only for the roles a member of the public may apply for. */
+export function isPublicOnboardingRole(value: unknown): value is OnboardingRoleKey {
+  return (
+    typeof value === 'string' &&
+    (PUBLIC_ROLE_KEYS as readonly string[]).includes(value)
+  )
+}
+
+/** True for the roles that exist only with an MTP/internship assignment. */
+export function isOfficeOnlyRole(value: unknown): value is OnboardingRoleKey {
+  return (
+    typeof value === 'string' &&
+    (OFFICE_ONLY_ROLE_KEYS as readonly string[]).includes(value)
   )
 }
 
@@ -79,7 +125,7 @@ export function hasResearcherProfile(role: string): boolean {
 
 export function roleLabel(role: string): string {
   return (
-    ONBOARDING_ROLE_OPTIONS.find((option) => option.roleKey === role)?.label ??
+    ALL_ROLE_OPTIONS.find((option) => option.roleKey === role)?.label ??
     role
   )
 }

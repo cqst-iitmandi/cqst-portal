@@ -88,9 +88,14 @@ export default async function LeavePage({
 
   const year = academicYearFor()
   const half = academicHalfFor()
-  const canSeeAll = hasAnyRole(session.roles, ['office', 'chair', 'super_admin'])
+  const canSeeAll =
+    hasAnyRole(session.roles, ['office', 'chair', 'super_admin']) ||
+    session.isOrgOffice ||
+    session.isOrgChair ||
+    session.isSuperAdmin
   const canRaise =
-    session.status === 'active' && canAccessPath(session.roles, '/leave/new')
+    session.status === 'active' &&
+    canAccessPath(session.roles, '/leave/new', session)
   const scope: 'mine' | 'all' = canSeeAll && params.scope === 'all' ? 'all' : 'mine'
   const filter = FILTERS.find((item) => item.key === params.status) ?? ALL_FILTER
 

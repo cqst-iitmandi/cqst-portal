@@ -18,6 +18,10 @@ export const ANNOUNCEMENT_KINDS: ReadonlyArray<{
 ]
 
 export function announcementKindLabel(kind: string): string {
+  // A platform changelog is published only from the platform console (0053);
+  // it is deliberately absent from ANNOUNCEMENT_KINDS so no author form
+  // offers it, but the reader should still label it.
+  if (kind === 'changelog') return 'Platform changelog'
   return ANNOUNCEMENT_KINDS.find((entry) => entry.value === kind)?.label ?? 'Announcement'
 }
 

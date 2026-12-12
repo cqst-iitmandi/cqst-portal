@@ -92,7 +92,7 @@ Details and limits: [docs/EMAIL.md](./docs/EMAIL.md).
 
 ## Project structure
 
-High-level layout from [PLAN.md](./PLAN.md) §9; directories land as their phase ships.
+High-level layout from [PLAN.md](./docs/PLAN.md) §9; directories land as their phase ships.
 
 ```
 cqst-portal/
@@ -135,16 +135,18 @@ Full model: [docs/SECURITY.md](./docs/SECURITY.md).
 
 ## Deployment
 
-- **App:** Vercel, production on `main`, preview deployment per pull request.
-- **Database:** Supabase in `ap-south-1`; daily backups with 7-day PITR.
-- **Migrations:** applied from CI/CLI only — `npx supabase link --project-ref <ref>` then `npx supabase db push`. Never edit a deployed migration; add a new one.
-- **Cron:** Vercel Cron for dispatch and inbound polling (both guarded by `CRON_SECRET`), `pg_cron` for reminders, views and retention.
-- **Rollback and recovery:** [docs/RUNBOOK.md](./docs/RUNBOOK.md).
+- **App:** on-premise on the CQST server at `http://172.18.72.31:3000`, run by systemd (`cqst-portal.service`, user `cqstapp`). No cloud host.
+- **Database:** the local Supabase stack on the same host; auth, REST and storage stay on loopback behind the app.
+- **Migrations:** idempotent SQL applied in order (Supabase CLI or `scripts/apply-sql.mjs`); never edit a migration after it has run.
+- **Mail:** Gmail SMTP for outbound; the outbox is drained by the `cqst-email-dispatch.timer` systemd timer.
+- **Backups:** `cqst-backup.timer` nightly at 02:30 IST with `cqst-restore` for recovery, plus the hourly `cqst-integrity.timer`.
+- **Rollback and recovery:** [docs/RUNBOOK.md](./docs/RUNBOOK.md). Host, release and first-administrator steps: [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md).
 
 ## Documentation
 
 | Document                               | Contents                                                                  |
 | -------------------------------------- | ------------------------------------------------------------------------- |
+| [docs/DOCS_INDEX.md](./docs/DOCS_INDEX.md) | Map of every current document, its purpose and area, plus the archived set |
 | [docs/PLAN.md](./docs/PLAN.md)         | Approved technical and design plan — the contract for scope and behaviour |
 | [docs/SECURITY.md](./docs/SECURITY.md) | Threat model, auth, RLS, email security, rate limits, incident response   |
 | [docs/RUNBOOK.md](./docs/RUNBOOK.md)   | Deploy, rollback, migrations, backups, secret rotation, recovery          |

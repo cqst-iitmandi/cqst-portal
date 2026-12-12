@@ -332,6 +332,36 @@ export async function renderReportPdf(
     }
   }
 
+  // ── External sanction (Dean Academics) ────────────────────────────────────
+  // Printed only when the decision is reserved above the chair. The platform
+  // records the chair's endorsement; these lines are blank for the office to
+  // complete from the institute's own approval.
+  if (doc.externalSanction) {
+    ensure(78)
+    drawSectionHeading(cursor, 'External Sanction', colours, fonts, draw)
+    const top = cursor.y
+    const noteWidth = CONTENT_WIDTH - 170
+    draw(doc.externalSanction.title, MARGIN + 8, top - 12, fonts.sansBold, 10, colours.navy)
+    let noteY = top - 24
+    for (const line of wrap(doc.externalSanction.note, fonts.sans, 8, noteWidth)) {
+      draw(line, MARGIN + 8, noteY, fonts.sans, 8, colours.inkMuted)
+      noteY -= 9
+    }
+
+    const sigX = MARGIN + CONTENT_WIDTH - 150
+    cursor.page.drawLine({
+      start: { x: sigX, y: top - 40 },
+      end: { x: MARGIN + CONTENT_WIDTH - 10, y: top - 40 },
+      thickness: 0.6,
+      color: colours.inkSoft,
+    })
+    draw('Signature', sigX, top - 50, fonts.sansBold, 8, colours.ink)
+    draw('Date', sigX + 84, top - 50, fonts.sansBold, 8, colours.ink)
+    draw('Institute sanction pending / attached', sigX, top - 60, fonts.sans, 6.5, colours.inkSoft)
+
+    cursor.y = Math.min(noteY, top - 62)
+  }
+
   // ── Certification and seal ────────────────────────────────────────────────
   ensure(96)
   cursor.y -= 8

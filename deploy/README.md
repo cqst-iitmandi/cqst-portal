@@ -112,12 +112,15 @@ runs anything. An `office`, `chair` or `super_admin` admin downloads the script
 from `/admin/onboarding/[id]`, reviews it, and runs it as root.
 
 ```bash
-sudo bash deploy/setup-cqst-server.sh          # once, idempotent
+sudo bash deploy/configure-pueue-isolation.sh   # per-account Pueue daemons (replaces the shared daemon)
+sudo bash deploy/enable-quotas.sh               # active soft/hard quotas
+sudo bash deploy/install-jupyterhub.sh          # browser notebooks
 sudo bash deploy/provision-user.sh --username alice --tier gpu \
   --groups cqst,cqst-gpu --ssh-key-file /root/alice.pub --nas
 ```
 
-`scripts/setup-cqst-server.sh` is superseded by `deploy/setup-cqst-server.sh`.
+`deploy/setup-cqst-server.sh` is the pre-2026-12-11 bare-host script; it creates the
+old single shared Pueue daemon, so it is not re-run on the live host.
 Groups (`cqst`, `cqst-gpu`, `cqst-lab`, `cqst-nas`), the Pueue `cpu`/`gpu`
 queues, the 96 CPU / 22 GB / 1 GPU fair-use caps, NAS quotas, optional
 JupyterHub and the SSH hardening order are documented in

@@ -5,6 +5,7 @@ import {
   INSTITUTE,
   reportOrgName,
   type ReportDocument,
+  type ReportExternalSanction,
   type ReportField,
   type ReportSection,
   type ReportSignature,
@@ -107,6 +108,10 @@ export function ReportSheet({ doc, qrDataUrl }: ReportSheetProps) {
           <p style={styles.officeNote}>{doc.officeUse.note}</p>
         ) : null}
       </section>
+
+      {doc.externalSanction ? (
+        <ExternalSanctionBlock sanction={doc.externalSanction} />
+      ) : null}
 
       <footer style={styles.footer}>
         <table
@@ -350,6 +355,32 @@ function SignatureBox({ signature }: { signature: ReportSignature }) {
         <p style={styles.signatureHash}>sig:{signature.signature}</p>
       ) : null}
     </div>
+  )
+}
+
+/**
+ * The external-sanction block. It is printed only when the record's
+ * `sanctioning_authority` is above the chair; the platform records the chair's
+ * endorsement, not the external signature. The lines stay blank on purpose so
+ * the office can attach the approval it receives.
+ */
+function ExternalSanctionBlock({ sanction }: { sanction: ReportExternalSanction }) {
+  return (
+    <section style={{ marginTop: '18px', breakInside: 'avoid' }}>
+      <SectionHeading title="External Sanction" />
+      <div style={styles.externalSanction}>
+        <div>
+          <p style={styles.externalSanctionTitle}>{sanction.title}</p>
+          <p style={styles.externalSanctionNote}>{sanction.note}</p>
+        </div>
+        <div style={styles.externalSanctionSignature}>
+          <div style={styles.signatureSpace} />
+          <div style={styles.signatureRule} />
+          <p style={styles.signatureName}>Signature</p>
+          <p style={styles.signatureDetail}>Date</p>
+        </div>
+      </div>
+    </section>
   )
 }
 
@@ -631,6 +662,28 @@ const styles: Record<string, CSSProperties> = {
     fontSize: '9px',
     color: reportPalette.inkMuted,
   },
+  externalSanction: {
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1.6fr) minmax(0, 1fr)',
+    gap: '24px',
+    padding: '10px 10px 8px',
+    border: hairline,
+    borderLeft: `3px solid ${reportPalette.navy}`,
+    backgroundColor: reportPalette.paper,
+  },
+  externalSanctionTitle: {
+    margin: 0,
+    fontSize: '11.5px',
+    fontWeight: 700,
+    color: reportPalette.navy,
+  },
+  externalSanctionNote: {
+    margin: '3px 0 0',
+    fontSize: '9.5px',
+    lineHeight: 1.5,
+    color: reportPalette.inkMuted,
+  },
+  externalSanctionSignature: { paddingTop: '2px' },
   footer: {
     marginTop: '22px',
     paddingTop: '12px',

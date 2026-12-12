@@ -91,6 +91,12 @@ export interface LeaveRecordInput {
   balance: LeaveReportBalance
   statusLabel: string
   verifyUrl: string
+  /**
+   * Raw `leave_requests.sanctioning_authority`. When the ordinance reserves the
+   * sanction above the chair (`dean_academics`), the record prints the external
+   * sanction block. The platform records the chair's endorsement only.
+   */
+  sanctioningAuthorityKind?: 'chair' | 'dean_academics'
   /** Active org code for the letterhead and signatory lines; CQST when omitted. */
   orgCode?: string | null
   /** Printed org line override; derived from `orgCode` when not supplied. */
@@ -135,6 +141,7 @@ export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocumen
   const { record, applicant, approvals, balance } = input
   const org = orgBranding(input.orgCode)
   const orgName = input.orgName?.trim() || orgDisplayName(org.code)
+  const deanSanctioned = input.sanctioningAuthorityKind === 'dean_academics'
 
   const currentAttempt = approvals.filter(
     (approval) => approval.stage > 0 && approval.stage <= 2,
@@ -363,6 +370,14 @@ export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocumen
         ? 'TA duty concurrence is recorded separately and does not replace the advisor recommendation.'
         : undefined,
     },
+    ...(deanSanctioned
+      ? {
+          externalSanction: {
+            title: 'Dean (Academics)',
+            note: 'Chair endorsement recorded; institute sanction pending/attached. The platform records the chair\u2019s endorsement and does not model the external authority.',
+          },
+        }
+      : {}),
     certification,
     footer: {
       ...(input.chainHead ? { hash: input.chainHead } : {}),

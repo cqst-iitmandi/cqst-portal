@@ -120,8 +120,10 @@ type MemberGate =
   | { ok: false; message: string }
 
 /**
- * Active account whose profile is affiliated to CQST — the portal account and
- * CQST membership are not the same thing (SPS/SCEE/SMSS members also sign in).
+ * Active account whose org membership (or default org) is CQST — the portal
+ * account and CQST membership are not the same thing (SPS/SCEE/SMSS members
+ * also sign in). Membership is the authority; the free-text `affiliation`
+ * column is display-only and is not consulted.
  */
 async function requireCqstMember(): Promise<MemberGate> {
   const session = await getSession()
@@ -132,14 +134,11 @@ async function requireCqstMember(): Promise<MemberGate> {
     return { ok: false, message: 'Only active CQST members can use the request ledger.' }
   }
 
-  const supabase = await createClient()
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('affiliation')
-    .eq('id', session.id)
-    .maybeSingle()
+  const belongsToCqst =
+    session.orgs.some((org) => org.code.trim().toUpperCase() === 'CQST') ||
+    (session.orgCode?.trim().toUpperCase() ?? '') === 'CQST'
 
-  if (profile?.affiliation !== 'cqst') {
+  if (!belongsToCqst) {
     return {
       ok: false,
       message: 'Only CQST members can raise or support requests to the office.',
