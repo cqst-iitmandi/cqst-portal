@@ -1,3 +1,5 @@
+import { orgBranding } from '@/lib/branding'
+
 import {
   ActionButton,
   BalanceStrip,
@@ -24,6 +26,8 @@ export interface LeaveRequestEmailProps {
   balance: EmailBalance
   actionUrl: string
   portalUrl: string
+  /** Active org code for the letterhead; CQST when omitted. */
+  orgCode?: string | null
 }
 
 /**
@@ -45,11 +49,13 @@ export function LeaveRequestEmail({
   balance,
   actionUrl,
   portalUrl,
+  orgCode,
 }: LeaveRequestEmailProps) {
+  const org = orgBranding(orgCode)
   const authorityLabel =
     sanctioningAuthority === 'dean_academics'
-      ? 'Dean (Academics) via Chairperson, CQST'
-      : 'Chairperson, CQST'
+      ? `Dean (Academics) via Chairperson, ${org.shortName}`
+      : `Chairperson, ${org.shortName}`
 
   return (
     <EmailShell
@@ -59,6 +65,7 @@ export function LeaveRequestEmail({
       eyebrow="Stage 1 · Action required"
       heading="Leave request awaiting your recommendation"
       reference={reference}
+      orgCode={orgCode}
       portalUrl={portalUrl}
     >
       <p style={emailStyles.paragraph}>Dear {advisorName},</p>

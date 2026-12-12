@@ -11,14 +11,17 @@ export interface MobileNavProps {
   roles: readonly string[]
   /** Active org code; CQST when omitted. */
   orgCode?: string | null
+  /** Active org name, when the session knows it. */
+  orgName?: string | null
   user: { fullName: string; roleLabel: string }
 }
 
-export function MobileNav({ roles, orgCode, user }: MobileNavProps) {
+export function MobileNav({ roles, orgCode, orgName, user }: MobileNavProps) {
   const [open, setOpen] = useState(false)
   const closeRef = useRef<HTMLButtonElement>(null)
   const openerRef = useRef<HTMLButtonElement>(null)
   const org = orgBranding(orgCode)
+  const orgLabel = orgName?.trim() || org.shortName
 
   useEffect(() => {
     if (!open) return
@@ -76,7 +79,7 @@ export function MobileNav({ roles, orgCode, user }: MobileNavProps) {
                 <BrandHeader compact orgCode={orgCode} />
               </div>
               <h2 id="mobile-navigation-title" className="sr-only">
-                {org.shortName} portal navigation
+                {orgLabel} portal navigation
               </h2>
               <button
                 ref={closeRef}

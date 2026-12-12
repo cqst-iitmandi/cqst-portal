@@ -49,7 +49,9 @@ describe('claimRouteFor — contingency', () => {
 
   it('routes project staff to a single-stage PI/guide decision', () => {
     expect(claimRouteFor('contingency', ['project_staff'])).toBe('guide')
-    expect(claimRouteFor('contingency', ['project_staff', 'phd'])).toBe('guide')
+    // A department-scholar role outranks project funding (0046): a JRF who is
+    // also a PhD keeps guide -> chair.
+    expect(claimRouteFor('contingency', ['project_staff', 'phd'])).toBe('guide_chair')
   })
 
   it('routes faculty claims to the office regardless of other roles held', () => {

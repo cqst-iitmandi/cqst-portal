@@ -9,11 +9,13 @@ import {
   canRevoke,
   canSetStatus,
   canTransferChair,
+  type AdminOrgAuthority,
 } from '@/components/admin/permissions'
 import type { AccountStatus, AdminActionResult } from '@/components/admin/types'
-import { hasAnyRole, isPrivileged, isRoleKey, type RoleKey } from '@/lib/rbac'
+import { isPrivileged, isRoleKey, type RoleKey } from '@/lib/rbac'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { getSession, type SessionUser } from '@/server/auth/session'
+import { loadOrgsForUsers } from '@/server/queries/org-context'
 import type { Json, ProfileStatus } from '@/types/database'
 
 /**
@@ -24,12 +26,12 @@ import type { Json, ProfileStatus } from '@/types/database'
  * `app.can_grant_role()`, `public.transfer_chair()` and the profile column
  * guard all run regardless of the client used.
  *
- * `office` retains status moderation (below `super_admin`) and `transferChair()`.
- * Role grants and revokes are restricted to `chair` (< chair) and `super_admin`
- * and run strictly through the RLS-scoped user client.
+ * `office` retains status moderation (below `super_admin`) and, with `chair`,
+ * `transferChair()` for its own org. Role grants and revokes are restricted to
+ * `chair` (< chair) and `super_admin` and run strictly through the RLS-scoped
+ * user client. Seat authority (§0045) decides who may act in an org; a stale
+ * global grant does not.
  */
-
-const ADMIN_ROLES = ['super_admin', 'chair', 'office'] as const
 
 const statusSchema = z.object({
   userId: z.string().uuid(),
@@ -45,6 +47,8 @@ const roleSchema = z.object({
 const transferSchema = z.object({
   userId: z.string().uuid(),
   reason: z.string().trim().min(5, 'Give a reason of at least 5 characters.').max(500),
+  /** The org whose chair seat moves. Omitted: the target's primary org. */
+  orgId: z.string().uuid().optional(),
 })
 
 interface TargetAccount {
@@ -53,6 +57,9 @@ interface TargetAccount {
   fullName: string
   status: ProfileStatus
   roles: RoleKey[]
+  /** Active org memberships; `undefined` when the org layer is unavailable. */
+  orgIds?: readonly string[]
+  primaryOrgId: string | null
 }
 
 function fail(message: string): AdminActionResult {
@@ -110,9 +117,22 @@ async function loadActor(): Promise<ActorLoadResult> {
   if (!session || session.status !== 'active') {
     return { ok: false, message: 'Your session is not allowed to change accounts.' }
   }
-  if (!hasAnyRole(session.roles, ADMIN_ROLES)) {
+
+  // Seat authority, not rank: a stale global `chair`/`office` grant no longer
+  // administers an org once that org has a live seat (`0045` §4). A platform
+  // super_admin stays outside the org plane. When the org layer is entirely
+  // absent (no rows and no resolvable org), the pre-org global grant still
+  // works so a transitional database is not locked out.
+  const orgAdmin = session.orgs.some((org) => org.office || org.chair)
+  const platformAdmin = session.roles.includes('super_admin')
+  const legacyAdmin =
+    session.orgs.length === 0 &&
+    session.orgId === null &&
+    session.roles.some((role) => role === 'office' || role === 'chair')
+  if (!orgAdmin && !platformAdmin && !legacyAdmin) {
     return { ok: false, message: 'Your session is not allowed to change accounts.' }
   }
+
   if (!(await hasRequiredAal(session))) {
     return {
       ok: false,
@@ -156,12 +176,47 @@ async function loadTarget(
     if (!roles.includes(row.role_key)) roles.push(row.role_key)
   }
 
+  // Org membership decides which console actions may touch this account. A
+  // `null` map means the org layer is unreachable, so the legacy single-org
+  // rules apply (`orgIds` stays undefined).
+  const orgMap = await loadOrgsForUsers([userId])
+  const targetOrgs = orgMap?.get(userId)
+
   return {
     id: profile.id,
     email: profile.email,
     fullName: profile.full_name,
     status: profile.status,
     roles,
+    orgIds: targetOrgs?.orgIds,
+    primaryOrgId: targetOrgs?.primaryOrgId ?? null,
+  }
+}
+
+/**
+ * The actor's org authority, from the session's membership/seat context.
+ * `undefined` when the person has no org rows at all (platform super admin or a
+ * database before 0045), which lets the pre-org rank rules apply.
+ */
+function orgAuthority(actor: SessionUser): AdminOrgAuthority | undefined {
+  if (actor.orgs.length === 0) return undefined
+  return {
+    orgIds: actor.orgs.map((org) => org.id),
+    officeOrgIds: actor.orgs.filter((org) => org.office).map((org) => org.id),
+    chairOrgIds: actor.orgs.filter((org) => org.chair).map((org) => org.id),
+  }
+}
+
+function actorShape(actor: SessionUser) {
+  return { id: actor.id, roles: actor.roles, orgs: orgAuthority(actor) }
+}
+
+function targetShape(target: TargetAccount) {
+  return {
+    id: target.id,
+    status: target.status,
+    roles: target.roles,
+    orgIds: target.orgIds,
   }
 }
 
@@ -273,7 +328,7 @@ export async function setAccountStatus(
   if (!target) return fail('That account no longer exists.')
 
   if (target.id === actor.id) return fail(adminCopy.actions.selfProtected)
-  if (!canSetStatus(actor, target, parsed.data.status)) {
+  if (!canSetStatus(actorShape(actor), targetShape(target), parsed.data.status)) {
     return fail('You cannot change this account to that status.')
   }
 
@@ -346,7 +401,7 @@ export async function grantRole(
   if (!target) return fail('That account no longer exists.')
 
   if (target.id === actor.id) return fail(adminCopy.actions.selfProtected)
-  if (!canGrant(actor, target, role)) {
+  if (!canGrant(actorShape(actor), targetShape(target), role)) {
     return fail('You cannot grant that role to this account.')
   }
 
@@ -439,7 +494,7 @@ export async function revokeRole(
   if (!target) return fail('That account no longer exists.')
 
   if (target.id === actor.id) return fail(adminCopy.actions.selfProtected)
-  if (!canRevoke(actor, target, role)) {
+  if (!canRevoke(actorShape(actor), targetShape(target), role)) {
     return fail('You cannot revoke that role from this account.')
   }
 
@@ -485,8 +540,9 @@ export async function revokeRole(
 export async function transferChair(
   newUserId: string,
   reason: string,
+  orgId?: string,
 ): Promise<AdminActionResult> {
-  const parsed = transferSchema.safeParse({ userId: newUserId, reason })
+  const parsed = transferSchema.safeParse({ userId: newUserId, reason, orgId })
   if (!parsed.success) {
     return fail(parsed.error.issues[0]?.message ?? 'Check the request.')
   }
@@ -499,26 +555,71 @@ export async function transferChair(
   if (!target) return fail('That account no longer exists.')
 
   if (target.id === actor.id) return fail(adminCopy.actions.selfProtected)
-  if (!canTransferChair(actor, target)) {
+
+  // The chair seat belongs to one org. Default to the target's primary org,
+  // then an org the actor can actually manage, then the target's first org, then
+  // the actor's active org. An explicit org must belong to the target.
+  const authority = orgAuthority(actor)
+  const managedOrgs = new Set([
+    ...(authority?.officeOrgIds ?? []),
+    ...(authority?.chairOrgIds ?? []),
+  ])
+  const sharedManaged = target.orgIds?.find((org) => managedOrgs.has(org)) ?? null
+  const resolvedOrg =
+    parsed.data.orgId ??
+    target.primaryOrgId ??
+    sharedManaged ??
+    target.orgIds?.[0] ??
+    actor.orgId ??
+    null
+
+  if (parsed.data.orgId && target.orgIds && !target.orgIds.includes(parsed.data.orgId)) {
+    return fail('That account is not a member of that organisation.')
+  }
+
+  // Check authority in the org being changed, not across the platform.
+  const checkTarget = {
+    ...targetShape(target),
+    orgIds: resolvedOrg ? [resolvedOrg] : target.orgIds,
+  }
+  if (!canTransferChair(actorShape(actor), checkTarget)) {
     return fail('You cannot transfer the chair role to this account.')
   }
 
   const admin = createAdminClient()
-  const { data: chairRows } = await admin
-    .from('user_roles')
-    .select('user_id, expires_at')
-    .eq('role_key', 'chair')
+  const previousHolders = new Set<string>()
 
-  const previousHolders = [
-    ...new Set(
-      (chairRows ?? []).filter((row) => isLive(row.expires_at)).map((row) => row.user_id),
-    ),
-  ]
+  if (resolvedOrg) {
+    const { data: seatRows } = await admin
+      .from('org_role_seats')
+      .select('holder_id, starts_on, ends_on')
+      .eq('org_id', resolvedOrg)
+      .eq('role_key', 'chair')
+
+    const today = new Date().toISOString().slice(0, 10)
+    for (const seat of seatRows ?? []) {
+      if (!seat.holder_id) continue
+      if (seat.starts_on > today) continue
+      if (seat.ends_on !== null && seat.ends_on <= today) continue
+      previousHolders.add(seat.holder_id)
+    }
+  } else {
+    // No org context (pre-0045): fall back to the legacy global grant read.
+    const { data: chairRows } = await admin
+      .from('user_roles')
+      .select('user_id, expires_at')
+      .eq('role_key', 'chair')
+
+    for (const row of chairRows ?? []) {
+      if (isLive(row.expires_at)) previousHolders.add(row.user_id)
+    }
+  }
 
   const supabase = await createClient()
   const { error: rpcError } = await supabase.rpc('transfer_chair', {
     p_target: target.id,
     p_reason: parsed.data.reason,
+    p_org: resolvedOrg,
   })
 
   if (rpcError) {

@@ -38,8 +38,17 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const isReadOnlyLifecycle =
     session.status === 'on_hold' || session.status === 'alumni'
 
+  // Only orgs the session actually holds an active membership in are offered,
+  // and the switcher hides entirely for a single-org member (CQST today).
+  const orgs = session.orgs.map((org) => ({ code: org.code, name: org.name }))
+
   return (
-    <AppShell user={user}>
+    <AppShell
+      user={user}
+      orgCode={session.orgCode}
+      orgName={session.orgName}
+      orgs={orgs}
+    >
       <InstallBanner />
       {isReadOnlyLifecycle ? (
         <div

@@ -1,3 +1,5 @@
+import { orgBranding } from '@/lib/branding'
+
 import {
   ActionButton,
   BalanceStrip,
@@ -25,6 +27,8 @@ export interface LeaveChairReviewEmailProps {
   balance: EmailBalance
   actionUrl: string
   portalUrl: string
+  /** Active org code for the letterhead; CQST when omitted. */
+  orgCode?: string | null
 }
 
 /**
@@ -47,11 +51,13 @@ export function LeaveChairReviewEmail({
   balance,
   actionUrl,
   portalUrl,
+  orgCode,
 }: LeaveChairReviewEmailProps) {
+  const org = orgBranding(orgCode)
   const isDeanForward = sanctioningAuthority === 'dean_academics'
   const authorityLabel = isDeanForward
-    ? 'Dean (Academics) — endorse & forward via Chairperson'
-    : 'Chairperson, CQST'
+    ? `Dean (Academics) — endorse & forward via Chairperson, ${org.shortName}`
+    : `Chairperson, ${org.shortName}`
 
   return (
     <EmailShell
@@ -63,6 +69,7 @@ export function LeaveChairReviewEmail({
           : 'Advisor recommendation recorded — chair decision required'
       }
       reference={reference}
+      orgCode={orgCode}
       portalUrl={portalUrl}
     >
       <p style={emailStyles.paragraph}>Dear Chairperson,</p>

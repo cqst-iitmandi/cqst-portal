@@ -51,6 +51,8 @@ export interface PortalEmailInput {
   reference?: string | null
   /** Call to action; `path` may be relative to the portal. */
   action?: { label: string; path: string } | null
+  /** Active org code for the message letterhead; CQST when omitted. */
+  orgCode?: string | null
   template?: string
   entityType?: string
   entityId?: string
@@ -103,6 +105,7 @@ export async function sendPortalEmail(input: PortalEmailInput): Promise<void> {
 
   const html = brandedEmail(bodyHtml, {
     ...(input.eyebrow ? { eyebrow: input.eyebrow } : {}),
+    ...(input.orgCode ? { orgCode: input.orgCode } : {}),
     ...(input.action
       ? { action: { label: input.action.label, url } }
       : { action: { label: 'Open the CQST Portal', url } }),

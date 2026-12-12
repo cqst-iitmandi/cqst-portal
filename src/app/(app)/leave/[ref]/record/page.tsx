@@ -63,7 +63,7 @@ export default async function LeaveRecordPrintPage({
       {/* Print-only letterhead: the screen toolbar already labels the page, so
           the printed copy is what actually needs the two marks and the name. */}
       <div className="hidden print:mb-5 print:block print:border-b print:border-line print:pb-4">
-        <BrandHeader compact />
+        <BrandHeader compact orgCode={bundle.orgCode} />
       </div>
 
       <div className="mx-auto max-w-[880px] border border-line bg-surface print:max-w-none print:border-0">

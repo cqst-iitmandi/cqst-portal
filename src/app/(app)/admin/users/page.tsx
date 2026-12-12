@@ -57,7 +57,19 @@ export default async function AdminUsersPage({
 
   // The office can list profiles under RLS but not another person's grants.
   const accounts = await listAccounts({ query: q, status, canReadRoles })
-  const actor = { id: session.id, roles: session.roles }
+  const actor = {
+    id: session.id,
+    roles: session.roles,
+    // Org scope: rank alone is not authority across organisations.
+    orgs:
+      session.orgs.length > 0
+        ? {
+            orgIds: session.orgs.map((org) => org.id),
+            officeOrgIds: session.orgs.filter((org) => org.office).map((org) => org.id),
+            chairOrgIds: session.orgs.filter((org) => org.chair).map((org) => org.id),
+          }
+        : undefined,
+  }
 
   return (
     <div className="space-y-6">
@@ -183,6 +195,7 @@ export default async function AdminUsersPage({
                   id: account.id,
                   status: account.status,
                   roles: account.roles,
+                  orgIds: account.orgIds ?? undefined,
                 })
 
                 return (

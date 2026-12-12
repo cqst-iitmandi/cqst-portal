@@ -23,6 +23,7 @@ import {
   readBalance,
 } from '@/components/leave/data'
 import { env } from '@/lib/env'
+import { getActiveOrg } from '@/lib/org'
 import { createClient } from '@/lib/supabase/server'
 import {
   availableDays,
@@ -47,6 +48,9 @@ export interface LeaveRecordReportBundle {
   tail: string
   reference: string
   title: string
+  /** Active org code, for the letterhead and printed signatory lines. */
+  orgCode: string | null
+  orgName: string | null
 }
 
 export async function loadLeaveRecordReport(
@@ -55,6 +59,10 @@ export async function loadLeaveRecordReport(
   const supabase = await createClient()
   const record = await getLeaveByRef(supabase, ref)
   if (!record) return null
+
+  // The record's org context for the letterhead. Today this is CQST for every
+  // row; the caller never invents a code.
+  const org = await getActiveOrg()
 
   const year =
     record.academicYear ?? academicYearFor(new Date(`${record.startsOn}T00:00:00Z`))
@@ -161,6 +169,8 @@ export async function loadLeaveRecordReport(
       carryForward: balance.carryForward,
       available,
     },
+    orgCode: org?.code ?? null,
+    orgName: org?.name ?? null,
     statusLabel: STATUS_LABELS[record.status],
     verifyUrl,
     chainHead: headApproval?.signatureHash ?? null,
@@ -185,5 +195,7 @@ export async function loadLeaveRecordReport(
     tail,
     reference: record.ref ?? record.id,
     title: `Leave record — ${daysLabel(record.totalDays)} ${leaveTypeLabel(record.leaveType)}`,
+    orgCode: org?.code ?? null,
+    orgName: org?.name ?? null,
   }
 }

@@ -2,8 +2,31 @@ import 'server-only'
 
 import { cache } from 'react'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { getActiveOrg, listMyOrgs } from '@/lib/org'
 import { isPrivileged, isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
-import type { Json, ProfileStatus } from '@/types/database'
+import type { Json, OrgMemberType, ProfileStatus } from '@/types/database'
+
+/**
+ * Office/chair authority for one org.
+ *
+ * Mirrors `app.has_org_role()`/`app.is_org_office()`/`app.is_org_chair()`: a live
+ * seat wins; the legacy global `office`/`chair` role is honoured only while the
+ * org has no live seat for that role. This is a UI hint — RLS is the authority.
+ */
+export interface OrgRoleFlags {
+  office: boolean
+  chair: boolean
+}
+
+export interface SessionOrg {
+  id: string
+  code: string
+  name: string
+  isPrimary: boolean
+  memberType: OrgMemberType
+  office: boolean
+  chair: boolean
+}
 
 /**
  * The signed-in person, resolved once per request.
@@ -23,6 +46,19 @@ export interface SessionUser {
   mfaEnrolled: boolean
   mfaRequired: boolean
   statusReason: string | null
+  /** Active org for the session; `null` for a platform super_admin. */
+  orgId: string | null
+  orgCode: string | null
+  orgName: string | null
+  /** Every org the person actively belongs to. */
+  orgs: SessionOrg[]
+  /** Per-org office/chair flags, keyed by org code. */
+  orgRoles: Record<string, OrgRoleFlags>
+  /** Office/chair flags for the active org (false when there is none). */
+  isOrgOffice: boolean
+  isOrgChair: boolean
+  /** Platform-global role, outside the org plane. */
+  isSuperAdmin: boolean
 }
 
 function isLiveGrant(expiresAt: string | null): boolean {
@@ -43,6 +79,7 @@ function extractStatusReason(after: Json | null): string | null {
 
 export const getSession = cache(async (): Promise<SessionUser | null> => {
   const supabase = await createClient()
+  const today = new Date().toISOString().slice(0, 10)
 
   const {
     data: { user },
@@ -50,27 +87,39 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
 
   if (!user) return null
 
-  const [{ data: profile }, { data: roleRows }, aalResult, { data: mfaFlag }] =
-    await Promise.all([
-      supabase
-        .from('profiles')
-        .select('full_name, email, status')
-        .eq('id', user.id)
-        .maybeSingle(),
-      supabase
-        .from('user_roles')
-        .select('role_key, expires_at')
-        .eq('user_id', user.id),
-      supabase.auth.mfa.getAuthenticatorAssuranceLevel().catch(() => ({
-        data: null,
-        error: null,
-      })),
-      supabase
-        .from('feature_flags')
-        .select('enabled')
-        .eq('key', 'policy.mfa_required')
-        .maybeSingle(),
-    ])
+  const [
+    { data: profile },
+    { data: roleRows },
+    { data: seatRows },
+    aalResult,
+    { data: mfaFlag },
+  ] = await Promise.all([
+    supabase
+      .from('profiles')
+      .select('full_name, email, status')
+      .eq('id', user.id)
+      .maybeSingle(),
+    supabase
+      .from('user_roles')
+      .select('role_key, expires_at')
+      .eq('user_id', user.id),
+    // Live seats the caller may see: their own, plus every seat in an org they
+    // belong to (the seat-wins bridge needs to know whether a seat exists).
+    supabase
+      .from('org_role_seats')
+      .select('org_id, role_key, holder_id, starts_on, ends_on')
+      .lte('starts_on', today)
+      .or(`ends_on.is.null,ends_on.gt.${today}`),
+    supabase.auth.mfa.getAuthenticatorAssuranceLevel().catch(() => ({
+      data: null,
+      error: null,
+    })),
+    supabase
+      .from('feature_flags')
+      .select('enabled')
+      .eq('key', 'policy.mfa_required')
+      .maybeSingle(),
+  ])
 
   let resolvedProfile = profile
   if (!resolvedProfile) {
@@ -99,6 +148,49 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
   ].sort((a, b) => ROLES[b].rank - ROLES[a].rank)
 
   const primaryRole: RoleKey = roles[0] ?? 'phd'
+  const isSuperAdmin = roles.includes('super_admin')
+
+  // Org context. `getActiveOrg()` re-resolves the cookie against membership
+  // rows, so the cookie never grants anything.
+  const [orgs, activeOrg] = await Promise.all([listMyOrgs(), getActiveOrg()])
+
+  const liveSeats = (seatRows ?? []).filter(
+    (seat) =>
+      seat.starts_on <= today && (seat.ends_on === null || seat.ends_on > today),
+  )
+
+  const orgRoles: Record<string, OrgRoleFlags> = {}
+  const sessionOrgs: SessionOrg[] = orgs.map((org) => {
+    const seats = liveSeats.filter((seat) => seat.org_id === org.id)
+    const holds = (role: 'office' | 'chair') =>
+      seats.some((seat) => seat.role_key === role && seat.holder_id === user.id)
+    const hasSeat = (role: 'office' | 'chair') =>
+      seats.some((seat) => seat.role_key === role)
+
+    // Transitional bridge (0045 §4): the legacy global role applies only while
+    // the org has no live seat for that role, and only in the primary org —
+    // which is what `app.is_org_office()`/`app.is_org_chair()` compare against.
+    const legacyApplies = org.isPrimary
+
+    const office =
+      holds('office') || (legacyApplies && !hasSeat('office') && roles.includes('office'))
+    const chair =
+      holds('chair') || (legacyApplies && !hasSeat('chair') && roles.includes('chair'))
+
+    orgRoles[org.code] = { office, chair }
+
+    return {
+      id: org.id,
+      code: org.code,
+      name: org.name,
+      isPrimary: org.isPrimary,
+      memberType: org.memberType,
+      office,
+      chair,
+    }
+  })
+
+  const activeRoles = activeOrg ? orgRoles[activeOrg.code] : undefined
 
   const aalData = aalResult.data
   const rawAal = aalData?.currentLevel
@@ -139,5 +231,13 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
     mfaEnrolled,
     mfaRequired,
     statusReason,
+    orgId: activeOrg?.id ?? null,
+    orgCode: activeOrg?.code ?? null,
+    orgName: activeOrg?.name ?? null,
+    orgs: sessionOrgs,
+    orgRoles,
+    isOrgOffice: activeRoles?.office ?? false,
+    isOrgChair: activeRoles?.chair ?? false,
+    isSuperAdmin,
   }
 })

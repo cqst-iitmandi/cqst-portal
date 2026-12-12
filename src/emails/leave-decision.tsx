@@ -1,3 +1,5 @@
+import { orgBranding } from '@/lib/branding'
+
 import {
   ActionButton,
   BalanceStrip,
@@ -32,6 +34,8 @@ export interface LeaveDecisionEmailProps {
   /** Optional direct link to `/leave/[ref]/record` on approval. */
   recordUrl?: string
   portalUrl: string
+  /** Active org code for the letterhead; CQST when omitted. */
+  orgCode?: string | null
 }
 
 const DECISION_COPY: Record<
@@ -82,12 +86,14 @@ export function LeaveDecisionEmail({
   actionUrl,
   recordUrl,
   portalUrl,
+  orgCode,
 }: LeaveDecisionEmailProps) {
   const copy = DECISION_COPY[decision]
+  const org = orgBranding(orgCode)
   const authorityLabel =
     sanctioningAuthority === 'dean_academics'
-      ? 'Endorsed by Chairperson, CQST (for Dean (Academics) sanction)'
-      : 'Sanctioned by Chairperson, CQST'
+      ? `Endorsed by Chairperson, ${org.shortName} (for Dean (Academics) sanction)`
+      : `Sanctioned by Chairperson, ${org.shortName}`
   const approvedRecordUrl = recordUrl ?? `${portalUrl.replace(/\/+$/, '')}/record`
 
   return (
@@ -98,6 +104,7 @@ export function LeaveDecisionEmail({
       eyebrow={copy.eyebrow}
       heading={copy.heading}
       reference={reference}
+      orgCode={orgCode}
       portalUrl={portalUrl}
     >
       <p style={emailStyles.paragraph}>Dear {applicantName},</p>
@@ -173,9 +180,9 @@ export function LeaveDecisionEmail({
 
       {decision === 'rejected' ? (
         <p style={emailStyles.paragraph}>
-          If you believe this decision is wrong, contact the CQST office. Replying to this
-          message records your reply in the file, but it does not change the decision by
-          itself.
+          If you believe this decision is wrong, contact the {org.shortName} office. Replying
+          to this message records your reply in the file, but it does not change the
+          decision by itself.
         </p>
       ) : null}
 

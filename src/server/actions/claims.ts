@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { sha256Hex } from '@/lib/crypto'
 import { canRaiseFor, canSubmitClaims } from '@/lib/access'
-import type { RoleKey } from '@/lib/rbac'
+import { hasAnyRole, type RoleKey } from '@/lib/rbac'
 import { claimRouteFor, isFinalStage, awaitingLabel } from '@/components/claims/routing'
 import { canDecideClaim } from '@/components/claims/data'
 import { getSession } from '@/server/auth/session'
@@ -84,6 +84,29 @@ function isLiveGrant(expiresAt: string | null): boolean {
   if (expiresAt === null) return true
   const ms = Date.parse(expiresAt)
   return Number.isFinite(ms) && ms > Date.now()
+}
+
+const CLAIM_WINDOW_CLOSED_MESSAGE =
+  'The claim window is closed or frozen for this person. The CQST office must reopen it before a claim can be submitted, corrected or decided.'
+
+/**
+ * Postgres is the authority for both the freeze and the yearly cycle. The
+ * action asks for the same answer so the user gets a sentence instead of an RLS
+ * failure; the restrictive policies in 0046 deny the write regardless.
+ *
+ * The yearly window only governs contingency claims. A bill is blocked only by
+ * an explicit `claims` freeze.
+ */
+async function claimWindowClosed(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+  kind: 'bill' | 'contingency',
+): Promise<boolean> {
+  const frozen = await supabase.rpc('is_frozen', { p_module: 'claims', p_user: userId })
+  if (frozen.data === true) return true
+  if (kind !== 'contingency') return false
+  const open = await supabase.rpc('claim_window_open', { p_user: userId })
+  return open.data === false
 }
 
 export type ClaimResult =
@@ -200,6 +223,10 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
 
   if (!header.success) {
     return { ok: false, message: header.error.issues[0]?.message ?? 'Check the form.' }
+  }
+
+  if (await claimWindowClosed(supabase, claimantId, header.data.kind)) {
+    return { ok: false, message: CLAIM_WINDOW_CLOSED_MESSAGE }
   }
 
   if (
@@ -352,6 +379,7 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
         ...(isProxy ? ['The CQST office raised this claim on your behalf.'] : []),
       ],
       action: { label: 'View claim', path: '/claims' },
+      orgCode: session.orgCode,
       template: 'claim-submitted',
       entityType: 'claim',
       entityId: claim.id,
@@ -372,6 +400,7 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
         'It is waiting for a decision in the approvals queue.',
       ],
       action: { label: 'Open approvals', path: '/approvals' },
+      orgCode: session.orgCode,
       template: 'claim-approval',
       entityType: 'claim',
       entityId: claim.id,
@@ -435,7 +464,7 @@ export async function decideClaim(
 
   const { data: claim } = await supabase
     .from('claims')
-    .select('id, ref, title, claimant_id, status, stage, route, returned_at, resubmitted_at')
+    .select('id, ref, title, claimant_id, status, stage, route, kind, returned_at, resubmitted_at')
     .eq('id', input.claimId)
     .maybeSingle()
 
@@ -445,6 +474,11 @@ export async function decideClaim(
   if (claim.claimant_id === session.id) {
     return { ok: false, message: 'You cannot decide your own claim.' }
   }
+
+  if (await claimWindowClosed(supabase, claim.claimant_id, claim.kind)) {
+    return { ok: false, message: CLAIM_WINDOW_CLOSED_MESSAGE }
+  }
+
   if (claim.status !== 'submitted' && claim.status !== 'under_review') {
     return { ok: false, message: 'This claim is no longer awaiting a decision.' }
   }
@@ -582,6 +616,7 @@ export async function decideClaim(
         ...(input.comments ? [`Approver comments: ${input.comments}`] : []),
       ],
       action: { label: 'View claim', path: `/claims/${claim.id}` },
+      orgCode: session.orgCode,
       template: 'claim-decision',
       entityType: 'claim',
       entityId: claim.id,
@@ -608,6 +643,7 @@ export async function decideClaim(
           'It is waiting for the next decision in the approvals queue.',
         ],
         action: { label: 'Open approvals', path: '/approvals' },
+        orgCode: session.orgCode,
         template: 'claim-approval',
         entityType: 'claim',
         entityId: claim.id,
@@ -641,13 +677,18 @@ export async function resubmitClaimAction(
   const supabase = await createClient()
   const { data: claim } = await supabase
     .from('claims')
-    .select('id, claimant_id, status, returned_at, resubmitted_at, ref, title')
+    .select('id, claimant_id, status, kind, returned_at, resubmitted_at, ref, title')
     .eq('id', claimId)
     .maybeSingle()
 
   if (!claim || claim.claimant_id !== session.id) {
     return { ok: false, message: 'That claim could not be found.' }
   }
+
+  if (await claimWindowClosed(supabase, claim.claimant_id, claim.kind)) {
+    return { ok: false, message: CLAIM_WINDOW_CLOSED_MESSAGE }
+  }
+
   if (claim.status !== 'submitted' || !claim.returned_at) {
     return { ok: false, message: 'Only a returned claim can be resubmitted.' }
   }
@@ -687,4 +728,190 @@ export async function resubmitClaimAction(
   revalidatePath(`/claims/${claim.id}`)
   revalidatePath('/approvals')
   return { ok: true }
+}
+
+// =============================================================================
+//  OFFICE / CHAIR: YEARLY CLAIM CYCLE
+// =============================================================================
+// The window lives in `claim_cycles`; 0044 already grants the policies and 0046
+// makes `app.claim_window_open` honour `frozen_at` and deny writes once the
+// window/grace has closed. These actions are the audited way to set and freeze
+// it. No UI is built here.
+
+const CYCLE_DATE = /^\d{4}-\d{2}-\d{2}$/
+
+const claimCycleSchema = z
+  .object({
+    year: z.coerce.number().int().min(2000).max(2100),
+    opensOn: z.string().trim().regex(CYCLE_DATE, 'Use YYYY-MM-DD.'),
+    closesOn: z.string().trim().regex(CYCLE_DATE, 'Use YYYY-MM-DD.'),
+    graceUntil: z.string().trim().regex(CYCLE_DATE).optional(),
+    scopeType: z.enum(['org', 'individual', 'group']).default('org'),
+    scopeId: z.string().regex(UUID).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.closesOn < value.opensOn) {
+      ctx.addIssue({ code: 'custom', path: ['closesOn'], message: 'The window must close on or after it opens.' })
+    }
+    if (value.graceUntil && value.graceUntil < value.closesOn) {
+      ctx.addIssue({ code: 'custom', path: ['graceUntil'], message: 'Grace cannot end before the window closes.' })
+    }
+    if (value.scopeType === 'org' && value.scopeId) {
+      ctx.addIssue({ code: 'custom', path: ['scopeId'], message: 'An org-wide cycle carries no scope id.' })
+    }
+    if (value.scopeType !== 'org' && !value.scopeId) {
+      ctx.addIssue({ code: 'custom', path: ['scopeId'], message: 'Choose the person or group this cycle applies to.' })
+    }
+  })
+
+export type ClaimCycleResult = { ok: true; id: string } | { ok: false; message: string }
+
+function claimOfficeActor(session: { roles: readonly string[] }): boolean {
+  return hasAnyRole(session.roles, ['office', 'chair'])
+}
+
+async function auditClaimCycle(
+  session: Awaited<ReturnType<typeof getSession>>,
+  action: string,
+  entityId: string,
+  before: Record<string, string | number | boolean | null> | null,
+  after: Record<string, string | number | boolean | null>,
+) {
+  if (!session) return
+  try {
+    const admin = createAdminClient()
+    await admin.from('audit_log').insert({
+      actor_id: session.id,
+      actor_role: session.primaryRole,
+      action,
+      entity_type: 'claim_cycle',
+      entity_id: entityId,
+      before,
+      after,
+    })
+  } catch (error) {
+    console.error(`${action} audit write failed:`, error)
+  }
+}
+
+export async function setClaimCycleAction(input: unknown): Promise<ClaimCycleResult> {
+  const session = await getSession()
+  if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only an active account can set a claim cycle.' }
+  }
+  if (!claimOfficeActor(session)) {
+    return { ok: false, message: 'Only the CQST office or the Chairperson may set the claim cycle.' }
+  }
+
+  const parsed = claimCycleSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the cycle.' }
+  }
+
+  const supabase = await createClient()
+  const scopeId = parsed.data.scopeType === 'org' ? null : (parsed.data.scopeId ?? null)
+
+  let existingQuery = supabase
+    .from('claim_cycles')
+    .select('id')
+    .eq('year', parsed.data.year)
+    .eq('scope_type', parsed.data.scopeType)
+
+  existingQuery = scopeId
+    ? existingQuery.eq('scope_id', scopeId)
+    : existingQuery.is('scope_id', null)
+
+  const { data: existing } = await existingQuery.maybeSingle()
+
+  const payload = {
+    year: parsed.data.year,
+    opens_on: parsed.data.opensOn,
+    closes_on: parsed.data.closesOn,
+    grace_until: parsed.data.graceUntil ?? null,
+    scope_type: parsed.data.scopeType,
+    scope_id: scopeId,
+  }
+
+  const { data, error } = existing
+    ? await supabase
+        .from('claim_cycles')
+        .update(payload)
+        .eq('id', existing.id)
+        .select('id')
+        .single()
+    : await supabase
+        .from('claim_cycles')
+        .insert({ ...payload, created_by: session.id })
+        .select('id')
+        .single()
+
+  if (error || !data) {
+    return { ok: false, message: error?.message ?? 'The claim cycle could not be saved.' }
+  }
+
+  await auditClaimCycle(session, existing ? 'claims.cycle.update' : 'claims.cycle.create', data.id, null, {
+    year: parsed.data.year,
+    scope_type: parsed.data.scopeType,
+    opens_on: parsed.data.opensOn,
+    closes_on: parsed.data.closesOn,
+    grace_until: parsed.data.graceUntil ?? null,
+  })
+
+  revalidatePath('/claims')
+  revalidatePath('/approvals')
+  return { ok: true, id: data.id }
+}
+
+export async function freezeClaimCycleAction(
+  cycleId: string,
+  frozen: boolean,
+  reason: string,
+): Promise<ClaimCycleResult> {
+  const session = await getSession()
+  if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only an active account can change a claim cycle.' }
+  }
+  if (!claimOfficeActor(session)) {
+    return { ok: false, message: 'Only the CQST office or the Chairperson may freeze a claim cycle.' }
+  }
+  if (!UUID.test(cycleId)) return { ok: false, message: 'Unknown claim cycle.' }
+
+  const cleanReason = reason.trim()
+  if (cleanReason.length < 5) {
+    return { ok: false, message: 'Say why the cycle is changing (at least 5 characters).' }
+  }
+
+  const supabase = await createClient()
+  const { data: cycle } = await supabase
+    .from('claim_cycles')
+    .select('id, year, frozen_at')
+    .eq('id', cycleId)
+    .maybeSingle()
+
+  if (!cycle) return { ok: false, message: 'That claim cycle no longer exists.' }
+
+  const now = new Date().toISOString()
+  const { data: updated, error } = await supabase
+    .from('claim_cycles')
+    .update({ frozen_at: frozen ? now : null })
+    .eq('id', cycle.id)
+    .select('id')
+    .maybeSingle()
+
+  if (error || !updated) {
+    return { ok: false, message: error?.message ?? 'The claim cycle could not be changed.' }
+  }
+
+  await auditClaimCycle(session, frozen ? 'claims.cycle.freeze' : 'claims.cycle.reopen', cycle.id, {
+    frozen_at: cycle.frozen_at,
+  }, {
+    frozen_at: frozen ? now : null,
+    reason: cleanReason,
+  })
+
+  revalidatePath('/claims')
+  revalidatePath('/approvals')
+  return { ok: true, id: cycle.id }
 }

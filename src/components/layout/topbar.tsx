@@ -7,6 +7,7 @@ import { orgBranding } from '@/lib/branding'
 import { BrandMarks } from './brand-header'
 import { MobileNav } from './mobile-nav'
 import { navLabelForPath, type Role } from './nav-config'
+import { OrgSwitcher, type OrgSwitcherOption } from './org-switcher'
 import { UserMenu } from './user-menu'
 
 export interface TopbarUser {
@@ -21,13 +22,26 @@ export interface TopbarProps {
   user: TopbarUser
   /** Active org code; CQST when omitted. */
   orgCode?: string | null
+  /** Active org name, when the session knows it. */
+  orgName?: string | null
+  /** Every org the person belongs to; the switcher hides when there is one. */
+  orgs?: readonly OrgSwitcherOption[]
+  /** Server action for the org switcher. */
+  onSetActiveOrg?: (code: string) => Promise<{ ok: boolean; message?: string }>
 }
 
-export function Topbar({ user, orgCode }: TopbarProps) {
+export function Topbar({
+  user,
+  orgCode,
+  orgName,
+  orgs,
+  onSetActiveOrg,
+}: TopbarProps) {
   const pathname = usePathname()
   const title = navLabelForPath(pathname) ?? 'Dashboard'
   const navRoles = user.roles && user.roles.length > 0 ? user.roles : [user.role]
   const org = orgBranding(orgCode)
+  const orgLabel = orgName?.trim() || org.shortName
 
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-paper">
@@ -35,6 +49,7 @@ export function Topbar({ user, orgCode }: TopbarProps) {
         <MobileNav
           roles={navRoles}
           orgCode={orgCode}
+          orgName={orgLabel}
           user={{ fullName: user.fullName, roleLabel: user.roleLabel }}
         />
 
@@ -47,9 +62,13 @@ export function Topbar({ user, orgCode }: TopbarProps) {
           </h1>
         </div>
 
+        {orgs && onSetActiveOrg ? (
+          <OrgSwitcher orgs={orgs} activeCode={orgCode ?? org.code} action={onSetActiveOrg} />
+        ) : null}
+
         <Link
           href="/directory"
-          aria-label={`Search the ${org.shortName} directory`}
+          aria-label={`Search the ${orgLabel} directory`}
           title="Search the directory"
           className="hidden items-center gap-2 rounded-xs px-2.5 py-1.5 text-[12px] text-ink-400 transition-colors duration-150 hover:bg-ink-50 hover:text-ink sm:inline-flex"
         >

@@ -80,8 +80,24 @@ export default async function AdminAccountPage({
   if (!account) notFound()
 
   const capabilities = accountCapabilities(
-    { id: session.id, roles: session.roles },
-    { id: account.id, status: account.status, roles: account.roles },
+    {
+      id: session.id,
+      roles: session.roles,
+      orgs:
+        session.orgs.length > 0
+          ? {
+              orgIds: session.orgs.map((org) => org.id),
+              officeOrgIds: session.orgs.filter((org) => org.office).map((org) => org.id),
+              chairOrgIds: session.orgs.filter((org) => org.chair).map((org) => org.id),
+            }
+          : undefined,
+    },
+    {
+      id: account.id,
+      status: account.status,
+      roles: account.roles,
+      orgIds: account.orgIds ?? undefined,
+    },
   )
 
   const statusHistory = account.audit.filter(

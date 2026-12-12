@@ -3,6 +3,7 @@ import QRCode from 'qrcode'
 import { claimPeople } from '@/components/claims/data'
 import { day } from '@/components/claims/format'
 import { env } from '@/lib/env'
+import { getActiveOrg } from '@/lib/org'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
 import { buildClaimRecordDocument } from '@/server/reports/claim'
@@ -37,6 +38,8 @@ export async function GET(
   if (!claim) {
     return new Response('Claim not found or not accessible to your role.', { status: 404 })
   }
+
+  const org = await getActiveOrg()
 
   const [{ data: items }, people] = await Promise.all([
     supabase
@@ -90,6 +93,8 @@ export async function GET(
       amount: Number(item.amount),
     })),
     verifyUrl,
+    orgCode: org?.code ?? null,
+    orgName: org?.name ?? null,
     proxy:
       claim.raised_by !== claim.claimant_id
         ? { raiserName: raiser?.fullName ?? 'CQST Office' }

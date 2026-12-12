@@ -216,6 +216,66 @@ export type ConsentRecordRow = {
 }
 
 // =============================================================================
+//  ORGANISATION (0045_multi_org.sql)
+// =============================================================================
+
+export type OrgKind = 'school' | 'centre' | 'institute'
+
+export type OrgMemberType = 'faculty' | 'staff' | 'scholar' | 'project_staff' | 'intern'
+
+export type OrgMembershipStatus = 'active' | 'inactive' | 'alumni' | 'suspended'
+
+export type OrgSeatRole = 'office' | 'chair'
+
+/** `public.org_units` — schools, centres and the institute. */
+export type OrgUnitRow = {
+  id: string
+  code: string
+  name: string
+  kind: OrgKind
+  parent_id: string | null
+  logo_path: string | null
+  office_email: string | null
+  chair_email: string | null
+  active: boolean
+  timezone: string
+  created_at: string
+  updated_at: string
+}
+
+/** `public.org_memberships` — person ↔ org, one live primary per person. */
+export type OrgMembershipRow = {
+  id: string
+  org_id: string
+  user_id: string
+  member_type: OrgMemberType
+  is_primary: boolean
+  status: OrgMembershipStatus
+  effective_from: string
+  effective_to: string | null
+  created_at: string
+  updated_at: string
+}
+
+/**
+ * `public.org_role_seats` — dated office/chair seats.
+ *
+ * `ends_on` is EXCLUSIVE: it is the first day the holder no longer holds the
+ * seat (see `docs/MULTI_ORG_SCHEMA.md` §2.3).
+ */
+export type OrgRoleSeatRow = {
+  id: string
+  org_id: string
+  role_key: OrgSeatRole
+  holder_id: string | null
+  starts_on: string
+  ends_on: string | null
+  created_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+// =============================================================================
 //  LEAVE
 // =============================================================================
 
@@ -1127,7 +1187,12 @@ export type OnboardingApplicationRow = {
   personal_email: string
   phone: string
   role_key: RoleKey
-  affiliation: 'cqst' | 'sps' | 'scee' | 'smss' | 'other'
+  /**
+   * Lower-cased `org_units.code`; only `cqst` is seeded. Kept as `string` so a
+   * new unit is a data row, not a type change. `0047` retires the five-value
+   * enum, and legacy rows (`sps`, `scee`, `smss`, `other`) still read back.
+   */
+  affiliation: string
   affiliation_other: string | null
   emergency_name: string | null
   emergency_relation: string | null
@@ -1477,6 +1542,24 @@ export type Database = {
         Row: ProfileRow
         Insert: InsertShape<ProfileRow, 'id' | 'email' | 'full_name'>
         Update: Partial<ProfileRow>
+        Relationships: []
+      }
+      org_units: {
+        Row: OrgUnitRow
+        Insert: InsertShape<OrgUnitRow, 'code' | 'name' | 'kind'>
+        Update: Partial<OrgUnitRow>
+        Relationships: []
+      }
+      org_memberships: {
+        Row: OrgMembershipRow
+        Insert: InsertShape<OrgMembershipRow, 'org_id' | 'user_id' | 'member_type'>
+        Update: Partial<OrgMembershipRow>
+        Relationships: []
+      }
+      org_role_seats: {
+        Row: OrgRoleSeatRow
+        Insert: InsertShape<OrgRoleSeatRow, 'org_id' | 'role_key'>
+        Update: Partial<OrgRoleSeatRow>
         Relationships: []
       }
       prof_groups: {
@@ -2070,9 +2153,17 @@ export type Database = {
         Args: { p_module: string; p_user?: string | null }
         Returns: boolean
       }
+      is_project_lead_of: {
+        Args: { p_lead: string; p_member: string }
+        Returns: boolean
+      }
       is_ta_incharge: {
         Args: { p_user?: string | null }
         Returns: boolean
+      }
+      leave_authority_route: {
+        Args: { p_user: string }
+        Returns: string
       }
       leave_balance_for: {
         Args: { p_user?: string | null; p_year?: string | null }
@@ -2086,12 +2177,20 @@ export type Database = {
         Args: { p_users: string[] }
         Returns: string[]
       }
+      project_lead_for: {
+        Args: { p_member: string }
+        Returns: string | null
+      }
+      report_cycle_open: {
+        Args: { p_scholar: string }
+        Returns: boolean
+      }
       review_window_open: {
         Args: { p_kind: string }
         Returns: boolean
       }
       transfer_chair: {
-        Args: { p_target: string; p_reason: string }
+        Args: { p_target: string; p_reason: string; p_org?: string | null }
         Returns: undefined
       }
       verify_approval_chain: {

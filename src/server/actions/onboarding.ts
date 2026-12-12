@@ -7,7 +7,7 @@ import { constantTimeEqual, sha256Hex } from '@/lib/crypto'
 import { env } from '@/lib/env'
 import { escapeHtml } from '@/lib/escape-html'
 import {
-  AFFILIATION_VALUES,
+  AFFILIATION_CODE_PATTERN,
   BLOOD_GROUPS,
   FUNDING_SOURCES,
   GENDER_VALUES,
@@ -17,8 +17,10 @@ import {
   RESEARCH_DOMAINS,
   TOOLS,
   affiliationLabel,
+  isDefaultOrgAffiliation,
   isFacultyRole,
   isOnboardingRole,
+  normaliseAffiliation,
   roleLabel,
 } from '@/lib/onboarding'
 import { createAdminClient } from '@/lib/supabase/server'
@@ -195,7 +197,16 @@ const onboardingSchema = z
     roleKey: z
       .string()
       .refine(isOnboardingRole, 'Choose one of the listed positions.'),
-    affiliation: z.enum(AFFILIATION_VALUES),
+    affiliation: z
+      .string()
+      .trim()
+      .max(24)
+      .transform(normaliseAffiliation)
+      .pipe(
+        z
+          .string()
+          .regex(AFFILIATION_CODE_PATTERN, 'Choose your organisation from the list.'),
+      ),
     affiliationOther: z.string().trim().max(160).optional(),
 
     // Faculty branch
@@ -602,7 +613,41 @@ async function isEligibleCqstGuide(
       grant.expires_at === null || Date.parse(grant.expires_at) > now,
   )
 
-  return liveGrant && profile?.status === 'active' && profile.affiliation === 'cqst'
+  // The affiliation is display data. CQST is the only unit this portal
+  // serves, so "not this unit" is the most precise check the app can make
+  // without a second org; membership in SQL remains the authority.
+  return (
+    liveGrant &&
+    profile?.status === 'active' &&
+    isDefaultOrgAffiliation(profile.affiliation)
+  )
+}
+
+/**
+ * Resolve the selected affiliation against `org_units`.
+ *
+ * `available: false` means the org layer is not deployed (a database that has
+ * not applied 0045); the form keeps working with the column default rather than
+ * failing every submission. When the table is present, an unknown code is a
+ * rejection, not a silent CQST placement.
+ */
+async function resolveOrgUnit(
+  admin: AdminClient,
+  code: string,
+): Promise<{ available: boolean; id: string | null }> {
+  try {
+    const { data, error } = await admin
+      .from('org_units')
+      .select('id')
+      .ilike('code', code)
+      .eq('active', true)
+      .maybeSingle()
+
+    if (error) return { available: false, id: null }
+    return { available: true, id: data?.id ?? null }
+  } catch {
+    return { available: false, id: null }
+  }
 }
 
 async function removeUploads(admin: AdminClient, paths: readonly string[]): Promise<void> {
@@ -957,6 +1002,13 @@ export async function submitOnboardingAction(
   const uploaded: string[] = []
   let persisted = false
 
+  // The selected affiliation must name a seeded org unit. When the org layer is
+  // not deployed the submission keeps the column default.
+  const orgUnit = await resolveOrgUnit(admin, data.affiliation)
+  if (orgUnit.available && !orgUnit.id) {
+    return { ok: false, message: 'Choose your organisation from the list.' }
+  }
+
   try {
     // Guides must be current CQST faculty, not just any profile id.
     if (!faculty) {
@@ -1040,21 +1092,24 @@ export async function submitOnboardingAction(
     const otp = String(randomInt(0, 1_000_000)).padStart(6, '0')
     const otpExpiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString()
 
-    // `ta_guide_id` ships with migration 0034; the generated `Database` type has
-    // not been refreshed yet, so the extra key is declared here rather than
-    // widening the shared type file.
+    // `ta_guide_id` ships with migration 0034 and `org_id` with 0045; the
+    // generated `Database` type has not been refreshed for either, so the extra
+    // keys are declared here rather than widening the shared type file.
     const row: TablesInsert<'onboarding_applications'> & {
       ta_guide_id: string | null
+      org_id?: string | null
     } = {
       id: applicationId,
       status: 'email_verification',
+      ...(orgUnit.id ? { org_id: orgUnit.id } : {}),
       full_name: data.fullName,
       institute_email: data.instituteEmail,
       personal_email: data.personalEmail,
       phone: data.phone,
       role_key: data.roleKey,
       affiliation: data.affiliation,
-      affiliation_other: data.affiliation === 'other' ? (data.affiliationOther ?? null) : null,
+      affiliation_other:
+        data.affiliation === 'other' ? (data.affiliationOther ?? null) : null,
       emergency_name: faculty ? null : (data.emergencyName ?? null),
       emergency_relation: faculty ? null : (data.emergencyRelation ?? null),
       emergency_phone: faculty ? null : (data.emergencyPhone ?? null),

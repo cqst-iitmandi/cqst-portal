@@ -30,6 +30,8 @@ import type { TablesInsert, TablesUpdate } from '@/types/database'
 
 import {
   canDecideNow,
+  isDepartmentScholar,
+  leaveAuthorityRoute,
   readAllTypeUsage,
   readApplicantMeta,
   readBalance,
@@ -63,15 +65,45 @@ const MIME_EXTENSION: Record<string, string> = {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
-const SCHOLAR_ROLES: readonly RoleKey[] = ['phd', 'mtech', 'postdoc', 'project_staff']
+const SCHOLAR_ROLES: readonly RoleKey[] = [
+  'phd',
+  'iphd',
+  'joint_phd',
+  'mtech',
+  'mtech_coursework',
+  'postdoc',
+  'project_staff',
+]
 const SELF_LEAVE_ROLES: readonly RoleKey[] = [
   'phd',
+  'iphd',
+  'joint_phd',
   'mtech',
+  'mtech_coursework',
   'postdoc',
   'project_staff',
   'prof',
   'office',
 ]
+
+const LEAVE_FROZEN_MESSAGE =
+  'Leave is frozen for this person. The CQST office must reopen the window before a request can be submitted, corrected or decided.'
+
+/**
+ * Read the freeze state from Postgres, which is the authority. A missing RPC
+ * (older deployment) reads as "not frozen" so the action does not block on an
+ * unapplied migration; the database also denies the write at that point.
+ */
+async function isLeaveFrozen(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+): Promise<boolean> {
+  const { data, error } = await supabase.rpc('is_frozen', {
+    p_module: 'leave',
+    p_user: userId,
+  })
+  return !error && data === true
+}
 
 /**
  * Mirror of `app.leave_balance_bucket`: only these statuses still hold days in
@@ -320,14 +352,27 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     }
   }
 
-  if (
-    hasAnyRole(applicantMeta.roles, SCHOLAR_ROLES) &&
-    !applicantMeta.hasActivePrimaryAdvisor
-  ) {
+  const supabase = await createClient()
+
+  if (await isLeaveFrozen(supabase, applicantId)) {
+    return { ok: false, message: LEAVE_FROZEN_MESSAGE }
+  }
+
+  // A project member answers to the project PI in one stage (0046); a
+  // department scholar answers to the primary guide.
+  const projectMember =
+    applicantMeta.roles.includes('project_staff') &&
+    !isDepartmentScholar(applicantMeta.roles)
+  const supervised =
+    applicantMeta.hasActivePrimaryAdvisor ||
+    (projectMember && applicantMeta.hasActiveProjectLead)
+
+  if (hasAnyRole(applicantMeta.roles, SCHOLAR_ROLES) && !supervised) {
     return {
       ok: false,
-      message:
-        'No active primary Faculty Advisor is assigned to this scholar. Contact the CQST office to assign an advisor before submitting leave.',
+      message: projectMember
+        ? 'No active project PI or primary Faculty Advisor is recorded for this project member. Contact the CQST office before submitting leave.'
+        : 'No active primary Faculty Advisor is assigned to this scholar. Contact the CQST office to assign an advisor before submitting leave.',
     }
   }
 
@@ -366,9 +411,7 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     return { ok: false, message: 'The document is over 10 MB.' }
   }
 
-  const supabase = await createClient()
   const academicYear = academicYearOf(parsed.data.startsOn)
-
   let balanceEx: Awaited<ReturnType<typeof contextFor>>
   let typeUsage: Awaited<ReturnType<typeof readTypeUsage>>
   try {
@@ -542,6 +585,7 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
           ...(isProxy ? ['The CQST office raised this request on your behalf.'] : []),
         ],
         action: { label: 'View request', path: `/leave/${tail}` },
+        orgCode: session.orgCode,
         template: 'leave-submitted',
         entityType: 'leave_request',
         entityId: draft.id,
@@ -564,6 +608,7 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
         'It is waiting for a decision in the approvals queue.',
       ],
       action: { label: 'Open approvals', path: '/approvals' },
+      orgCode: session.orgCode,
       template: 'leave-approval',
       entityType: 'leave_request',
       entityId: draft.id,
@@ -653,6 +698,10 @@ export async function resubmitLeave(
       ok: false,
       message: 'Your account is not active and cannot resubmit leave.',
     }
+  }
+
+  if (await isLeaveFrozen(supabase, session.id)) {
+    return { ok: false, message: LEAVE_FROZEN_MESSAGE }
   }
 
   const academicYear = academicYearOf(parsed.data.startsOn)
@@ -769,6 +818,7 @@ export async function resubmitLeave(
           `Your corrected leave request for ${parsed.data.startsOn} to ${parsed.data.endsOn} has been resubmitted for review.`,
         ],
         action: { label: 'View request', path: `/leave/${tail}` },
+        orgCode: session.orgCode,
         template: 'leave-resubmitted',
         entityType: 'leave_request',
         entityId: request.id,
@@ -791,6 +841,7 @@ export async function resubmitLeave(
         'It is waiting for a decision in the approvals queue.',
       ],
       action: { label: 'Open approvals', path: '/approvals' },
+      orgCode: session.orgCode,
       template: 'leave-approval',
       entityType: 'leave_request',
       entityId: request.id,
@@ -861,6 +912,19 @@ export async function decideLeave(
     }
   }
 
+  // Frozen: read-only, including for the office and the chair.
+  if (await isLeaveFrozen(supabase, request.applicant_id)) {
+    return { ok: false, message: LEAVE_FROZEN_MESSAGE }
+  }
+
+  // The chain the applicant is on. A project member closes at stage 1 (the PI);
+  // a department scholar is recommended by the primary guide and closed by the
+  // chair; faculty/office go office -> chair.
+  const authorityRoute = leaveAuthorityRoute(
+    (await readApplicantMeta(request.applicant_id)).roles,
+  )
+  const singleStage = authorityRoute === 'project_lead'
+
   const isOfficeRaiseBack =
     input.decision === 'return' &&
     hasAnyRole(session.roles, ['office', 'super_admin']) &&
@@ -899,8 +963,9 @@ export async function decideLeave(
   if (!allowed) {
     return {
       ok: false,
-      message:
-        stage === 1
+      message: singleStage
+        ? 'This request is waiting on the project PI.'
+        : stage === 1
           ? 'This request is not waiting on you at the first stage.'
           : 'Only the Chairperson can record the final decision.',
     }
@@ -944,9 +1009,9 @@ export async function decideLeave(
 
   if (input.decision === 'approve') {
     advance =
-      stage === 1
+      stage === 1 && !singleStage
         ? { status: 'chair_review', current_stage: 2 }
-        : { status: 'approved', current_stage: 2, decided_at: decidedAt }
+        : { status: 'approved', current_stage: stage, decided_at: decidedAt }
   } else if (input.decision === 'return') {
     // A raise-back restarts at stage 1 on the bumped attempt, so the next
     // approver records a decision without colliding with the old one.
@@ -1012,6 +1077,7 @@ export async function decideLeave(
           ...(input.comments ? [`Approver comments: ${input.comments}`] : []),
         ],
         action: { label: 'View request', path: `/leave/${tail}` },
+        orgCode: session.orgCode,
         template: 'leave-decision',
         entityType: 'leave_request',
         entityId: request.id,
@@ -1037,6 +1103,7 @@ export async function decideLeave(
           'It is waiting for the final decision in the approvals queue.',
         ],
         action: { label: 'Open approvals', path: '/approvals' },
+        orgCode: session.orgCode,
         template: 'leave-approval',
         entityType: 'leave_request',
         entityId: request.id,
@@ -1092,6 +1159,10 @@ export async function cancelLeave(
 
   if (request.applicant_id !== session.id) {
     return { ok: false, message: 'Only the applicant can withdraw a request.' }
+  }
+
+  if (await isLeaveFrozen(supabase, request.applicant_id)) {
+    return { ok: false, message: LEAVE_FROZEN_MESSAGE }
   }
 
   if (
@@ -1154,6 +1225,7 @@ export async function cancelLeave(
           'No decision is needed from you.',
         ],
         action: { label: 'Open approvals', path: '/approvals' },
+        orgCode: session.orgCode,
         template: 'leave-withdrawn',
         entityType: 'leave_request',
         entityId: request.id,
@@ -1292,6 +1364,7 @@ export async function grantBridgeExemptionAction(
         `${bridge.exemptDays} day(s) were exempted, so the request now counts as ${adjustedTotal} day(s).`,
       ],
       action: { label: 'View request', path: `/leave/${tail}` },
+      orgCode: session.orgCode,
       template: 'leave-exemption',
       entityType: 'leave_request',
       entityId: req.id,
@@ -1301,4 +1374,178 @@ export async function grantBridgeExemptionAction(
   }
 
   return { ok: true, exemptDays: bridge.exemptDays }
+}
+
+// =============================================================================
+//  OFFICE / CHAIR: FREEZE WINDOWS
+// =============================================================================
+// The office sets and clears a leave freeze. There is no standing grant in RLS:
+// the `leave_requests` restrictive policies in 0046 deny writes while a freeze
+// applies, and these actions are the audited way to lift it. A reason is
+// mandatory on every change so the correction is attributable.
+
+const FREEZE_TIMESTAMP = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?$/
+
+const freezeWindowSchema = z
+  .object({
+    scopeType: z.enum(['individual', 'group', 'org']).default('individual'),
+    scopeId: z.string().regex(UUID).optional(),
+    startsAt: z.string().trim().optional(),
+    endsAt: z.string().trim().regex(FREEZE_TIMESTAMP, 'Use a date or datetime.'),
+    graceUntil: z.string().trim().regex(FREEZE_TIMESTAMP).optional(),
+    freezeNow: z.boolean().default(false),
+    notes: z.string().trim().max(500).default(''),
+  })
+  .superRefine((value, ctx) => {
+    if (value.scopeType === 'org' && value.scopeId) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['scopeId'],
+        message: 'An org-wide freeze carries no scope id.',
+      })
+    }
+    if (value.scopeType !== 'org' && !value.scopeId) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['scopeId'],
+        message: 'Choose the person or group this freeze applies to.',
+      })
+    }
+  })
+
+export type FreezeActionResult =
+  | { ok: true; id: string }
+  | { ok: false; message: string }
+
+function officeFreezeActor(session: SessionUser): boolean {
+  return hasAnyRole(session.roles, ['office', 'chair'])
+}
+
+async function auditFreeze(
+  session: SessionUser,
+  action: string,
+  entityId: string,
+  before: Record<string, string | number | boolean | null> | null,
+  after: Record<string, string | number | boolean | null>,
+) {
+  try {
+    const admin = createAdminClient()
+    await admin.from('audit_log').insert({
+      actor_id: session.id,
+      actor_role: session.primaryRole,
+      action,
+      entity_type: 'freeze_window',
+      entity_id: entityId,
+      before,
+      after,
+    })
+  } catch (error) {
+    console.error(`${action} audit write failed:`, error)
+  }
+}
+
+export async function setLeaveFreezeAction(input: unknown): Promise<FreezeActionResult> {
+  const session = await getSession()
+  if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: inactiveStatusMessage(session.status) }
+  }
+  if (!officeFreezeActor(session)) {
+    return { ok: false, message: 'Only the CQST office or the Chairperson may set a freeze.' }
+  }
+
+  const parsed = freezeWindowSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the freeze.' }
+  }
+
+  const supabase = await createClient()
+  const now = new Date().toISOString()
+
+  const { data, error } = await supabase
+    .from('freeze_windows')
+    .insert({
+      scope_type: parsed.data.scopeType,
+      scope_id: parsed.data.scopeType === 'org' ? null : (parsed.data.scopeId ?? null),
+      module: 'leave',
+      starts_at: parsed.data.startsAt ?? now,
+      ends_at: parsed.data.endsAt,
+      grace_until: parsed.data.graceUntil ?? null,
+      frozen_at: parsed.data.freezeNow ? now : null,
+      active: true,
+      created_by: session.id,
+      notes: parsed.data.notes.length > 0 ? parsed.data.notes : null,
+    })
+    .select('id')
+    .single()
+
+  if (error || !data) {
+    return { ok: false, message: error?.message ?? 'The freeze could not be saved.' }
+  }
+
+  await auditFreeze(session, 'leave.freeze.set', data.id, null, {
+    module: 'leave',
+    scope_type: parsed.data.scopeType,
+    scope_id: parsed.data.scopeType === 'org' ? null : (parsed.data.scopeId ?? null),
+    ends_at: parsed.data.endsAt,
+    frozen_now: parsed.data.freezeNow,
+  })
+
+  revalidatePath('/leave')
+  revalidatePath('/approvals')
+  return { ok: true, id: data.id }
+}
+
+export async function clearLeaveFreezeAction(
+  windowId: string,
+  reason: string,
+): Promise<FreezeActionResult> {
+  const session = await getSession()
+  if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: inactiveStatusMessage(session.status) }
+  }
+  if (!officeFreezeActor(session)) {
+    return { ok: false, message: 'Only the CQST office or the Chairperson may clear a freeze.' }
+  }
+  if (!UUID.test(windowId)) return { ok: false, message: 'Unknown freeze window.' }
+
+  const cleanReason = reason.trim()
+  if (cleanReason.length < 5) {
+    return { ok: false, message: 'Say why the freeze is being lifted (at least 5 characters).' }
+  }
+
+  const supabase = await createClient()
+  const { data: window } = await supabase
+    .from('freeze_windows')
+    .select('id, scope_type, scope_id, module, ends_at, frozen_at, active')
+    .eq('id', windowId)
+    .eq('module', 'leave')
+    .maybeSingle()
+
+  if (!window) return { ok: false, message: 'That freeze window no longer exists.' }
+
+  const { data: updated, error } = await supabase
+    .from('freeze_windows')
+    .update({ active: false, frozen_at: null, notes: cleanReason })
+    .eq('id', window.id)
+    .select('id')
+    .maybeSingle()
+
+  if (error || !updated) {
+    return { ok: false, message: error?.message ?? 'The freeze could not be cleared.' }
+  }
+
+  await auditFreeze(session, 'leave.freeze.clear', window.id, {
+    active: window.active,
+    ends_at: window.ends_at,
+    frozen_at: window.frozen_at,
+  }, {
+    active: false,
+    reason: cleanReason,
+  })
+
+  revalidatePath('/leave')
+  revalidatePath('/approvals')
+  return { ok: true, id: window.id }
 }

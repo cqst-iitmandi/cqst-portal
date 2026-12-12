@@ -99,6 +99,20 @@ async function expectDeny(fn, expectedCodes = ['42501', '23P01', '22023', '42883
   assert.ok(threw, 'Expected query/RPC to be denied with a Postgres error, but it succeeded')
 }
 
+/**
+ * UPDATE/DELETE policies deny by filtering rows, not by raising. Assert the
+ * statement affected nothing instead of expecting an error.
+ */
+async function expectNoRows(fn) {
+  const result = await fn()
+  assert.equal(
+    result?.rowCount,
+    0,
+    `Expected the statement to affect no rows, but it affected ${result?.rowCount}`,
+  )
+  return result
+}
+
 async function seedUser(email, fullName, status, roles) {
   const id = randomUUID()
   await client.query(
@@ -1696,6 +1710,261 @@ try {
       [u.mtech],
     )
     assert.equal(Number(balanceRows[0].used_days), 2)
+  })
+
+  // ── 10b. Authority (0046): PI single stage, primary guide, freeze/window, TA ─
+  await test('project PI decides a project member leave in one stage; chair and another PI are denied', async () => {
+    // A project_staff member of `projectId` (PI = profAdvisor, Co-PI = profOther).
+    await client.query(
+      `insert into public.project_members (project_id, user_id, member_role, status, approved_by, approved_at)
+       values ($1, $2, 'jrf', 'active', $3, now())
+       on conflict (project_id, user_id) do update set status = 'active', member_role = 'jrf'`,
+      [projectId, u.projStaff, u.profAdvisor],
+    )
+
+    const futureStart = '2030-01-10'
+    const futureEnd = '2030-01-11'
+    const { rows: leaveRows } = await client.query(
+      `insert into public.leave_requests
+         (applicant_id, leave_type, starts_on, ends_on, reason, status, current_stage,
+          raised_by, on_behalf_of, total_days, academic_year)
+       values ($1, 'personal', $2, $3, 'RLS PI authority check', 'advisor_review', 1,
+               $1, $1, 2, '2029-2030')
+       returning id`,
+      [u.projStaff, futureStart, futureEnd],
+    )
+    const leaveId = leaveRows[0].id
+
+    // The chair is not in the project chain.
+    await expectNoRows(() =>
+      asUser(u.chair, () =>
+        client.query(
+          `update public.leave_requests
+              set status = 'approved', current_stage = 1, decided_at = now()
+            where id = $1`,
+          [leaveId],
+        ),
+      ),
+    )
+
+    // A professor who is not the lead of that project is denied too.
+    await expectNoRows(() =>
+      asUser(u.profDelegate, () =>
+        client.query(
+          `update public.leave_requests
+              set status = 'approved', current_stage = 1, decided_at = now()
+            where id = $1`,
+          [leaveId],
+        ),
+      ),
+    )
+
+    // The PI closes it at stage 1 (no chair_review step).
+    await asUser(u.profAdvisor, () =>
+      client.query(
+        `update public.leave_requests
+            set status = 'approved', current_stage = 1, decided_at = now()
+          where id = $1`,
+        [leaveId],
+      ),
+    )
+
+    const { rows: decided } = await client.query(
+      `select status, current_stage from public.leave_requests where id = $1`,
+      [leaveId],
+    )
+    assert.equal(decided[0].status, 'approved')
+    assert.equal(decided[0].current_stage, 1)
+  })
+
+  await test('co-guide reads the record but cannot decide; primary guide can', async () => {
+    // A second, non-primary advisor for the PhD scholar.
+    await client.query(
+      `insert into public.advisor_assignments (student_id, advisor_id, is_primary, created_by)
+       values ($1, $2, false, $3)`,
+      [u.phd, u.profOther, u.office],
+    )
+
+    const { rows: claimRows } = await client.query(
+      `insert into public.claims
+         (claimant_id, raised_by, on_behalf_of, title, incurred_on, kind, scheme,
+          route, stage, status, submitted_at)
+       values ($1, $1, $1, 'RLS co-guide claim', '2026-11-01', 'contingency', 'RLS',
+               'guide_chair', 1, 'submitted', now())
+       returning id`,
+      [u.phd],
+    )
+    const claimId = claimRows[0].id
+
+    // Co-guide keeps read access (0046 viewer helper).
+    const { rows: visible } = await asUser(u.profOther, () =>
+      client.query(`select id from public.claims where id = $1`, [claimId]),
+    )
+    assert.equal(visible.length, 1)
+
+    // Co-guide cannot record the stage-1 decision.
+    await expectDeny(() =>
+      asUser(u.profOther, () =>
+        client.query(
+          `insert into public.claim_approvals (claim_id, stage, approver_id, decision, comments)
+           values ($1, 1, $2, 'approve', 'Co-guide attempt')`,
+          [claimId, u.profOther],
+        ),
+      ),
+    )
+
+    // The primary guide can.
+    await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.claim_approvals (claim_id, stage, approver_id, decision, comments)
+         values ($1, 1, $2, 'approve', 'Primary guide recommendation')`,
+        [claimId, u.profAdvisor],
+      ),
+    )
+  })
+
+  await test('a frozen leave module denies submission and decision', async () => {
+    await client.query(
+      `insert into public.freeze_windows
+         (scope_type, scope_id, module, starts_at, ends_at, frozen_at, active, created_by)
+       values ('individual', $1, 'leave', now() - interval '1 hour', now() + interval '1 day',
+               now(), true, $2)`,
+      [u.projStaff, u.office],
+    )
+
+    await expectDeny(() =>
+      asUser(u.projStaff, () =>
+        client.query(
+          `insert into public.leave_requests
+             (applicant_id, leave_type, starts_on, ends_on, reason, status, current_stage,
+              raised_by, on_behalf_of, total_days, academic_year)
+           values ($1, 'personal', '2030-02-10', '2030-02-11', 'Frozen submission attempt',
+                   'draft', 0, $1, $1, 2, '2029-2030')`,
+          [u.projStaff],
+        ),
+      ),
+    )
+
+    const { rows: pending } = await client.query(
+      `insert into public.leave_requests
+         (applicant_id, leave_type, starts_on, ends_on, reason, status, current_stage,
+          raised_by, on_behalf_of, total_days, academic_year)
+       values ($1, 'personal', '2030-02-12', '2030-02-13', 'Frozen decision attempt',
+               'advisor_review', 1, $1, $1, 2, '2029-2030')
+       returning id`,
+      [u.projStaff],
+    )
+
+    await expectNoRows(() =>
+      asUser(u.profAdvisor, () =>
+        client.query(
+          `update public.leave_requests
+              set status = 'approved', current_stage = 1, decided_at = now()
+            where id = $1`,
+          [pending[0].id],
+        ),
+      ),
+    )
+  })
+
+  await test('a closed claim cycle and a closed DC review window deny submission', async () => {
+    const year = new Date().getFullYear()
+
+    await client.query(
+      `insert into public.claim_cycles (year, opens_on, closes_on, scope_type, scope_id, created_by)
+       values ($1, current_date - 30, current_date - 1, 'individual', $2, $3)
+       on conflict do nothing`,
+      [year, u.mtech, u.office],
+    )
+
+    await expectDeny(() =>
+      asUser(u.mtech, () =>
+        client.query(
+          `insert into public.claims
+             (claimant_id, raised_by, on_behalf_of, title, incurred_on, kind, scheme,
+              route, stage, status, submitted_at)
+           values ($1, $1, $1, 'Late claim attempt', current_date, 'contingency', 'RLS',
+                   'guide_chair', 1, 'submitted', now())`,
+          [u.mtech],
+        ),
+      ),
+    )
+
+    await client.query(
+      `insert into public.review_cycles (year, kind, opens_on, closes_on, created_by)
+       values ($1, 'dc', current_date - 30, current_date - 1, $2)
+       on conflict do nothing`,
+      [year, u.office],
+    )
+
+    await expectDeny(() =>
+      asUser(u.phd, () =>
+        client.query(
+          `insert into public.scholar_progress_reports
+             (scholar_id, period_label, summary, status)
+           values ($1, 'Jul - Dec 2026', 'Late progress report attempt', 'submitted')`,
+          [u.phd],
+        ),
+      ),
+    )
+  })
+
+  await test('TA incharge signs off only their own proposed duty; office allocates', async () => {
+    const { rows: inchargeRows } = await client.query(
+      `insert into public.ta_incharge_assignments (holder_id, starts_on, created_by)
+       values ($1, current_date, $2) returning id`,
+      [u.profOther, u.office],
+    )
+    const inchargeId = inchargeRows[0].id
+
+    // Office allocates a duty as `proposed`.
+    const { rows: dutyRows } = await asUser(u.office, () =>
+      client.query(
+        `insert into public.ta_duties
+           (scholar_id, incharge_id, duty_type, title, starts_on, ends_on, hours, status, created_by)
+         values ($1, $2, 'semester', 'RLS lab duty', current_date, current_date + 30, 8,
+                 'proposed', $3)
+         returning id`,
+        [u.mtech, inchargeId, u.office],
+      ),
+    )
+    const dutyId = dutyRows[0].id
+
+    const { rows: secondRows } = await client.query(
+      `insert into public.ta_duties
+         (scholar_id, incharge_id, duty_type, title, starts_on, ends_on, hours, status, created_by)
+       values ($1, $2, 'semester', 'RLS second duty', current_date, current_date + 30, 8,
+               'proposed', $3)
+       returning id`,
+      [u.mtech, inchargeId, u.office],
+    )
+
+    // A professor who is not the incharge cannot sign it off.
+    await expectNoRows(() =>
+      asUser(u.profAdvisor, () =>
+        client.query(
+          `update public.ta_duties set status = 'approved', approved_by = $1, approved_at = now()
+            where id = $2`,
+          [u.profAdvisor, secondRows[0].id],
+        ),
+      ),
+    )
+
+    // The live incharge approves their own proposed duty.
+    await asUser(u.profOther, () =>
+      client.query(
+        `update public.ta_duties set status = 'approved', approved_by = $1, approved_at = now()
+          where id = $2`,
+        [u.profOther, dutyId],
+      ),
+    )
+
+    const { rows: approved } = await client.query(
+      `select status, approved_by from public.ta_duties where id = $1`,
+      [dutyId],
+    )
+    assert.equal(approved[0].status, 'approved')
+    assert.equal(approved[0].approved_by, u.profOther)
   })
 
   // ── 11. RPCs: leave_balance_for & transfer_chair ────────────────────────────

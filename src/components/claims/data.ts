@@ -6,15 +6,16 @@ import { hasAnyRole } from '@/lib/rbac'
 import type { SessionUser } from '@/server/auth/session'
 import type { ClaimStatus, Database } from '@/types/database'
 
-import { type ClaimKind, type ClaimRoute, routeSummary } from './routing'
+import { type ClaimKind, type ClaimRoute, isRelationshipStage, routeSummary } from './routing'
 
 /**
  * Claim reads used by the detail page and the approvals queue.
  *
  * Each query names its columns and returns a narrow shape. The guide check
- * mirrors `app.is_advisor_of()` and the `claims_update_guide` policy from
- * migration 0022, but Postgres remains the authority: this only decides what to
- * render and lets the action fail with a clear sentence before the insert.
+ * mirrors `app.is_primary_guide_of()` and the project check mirrors
+ * `app.is_project_lead_of()` from migration 0046, but Postgres remains the
+ * authority: this only decides what to render and lets the action fail with a
+ * clear sentence before the insert.
  */
 
 export type ClaimClient = SupabaseClient<Database>
@@ -94,7 +95,7 @@ export async function listClaimApprovals(
   })
 }
 
-/** True when `advisorId` is the claimant's live, accepted guide. */
+/** True when `advisorId` is the claimant's live, accepted *primary* guide. */
 export async function isAcceptedGuideOf(
   client: ClaimClient,
   advisorId: string,
@@ -106,10 +107,57 @@ export async function isAcceptedGuideOf(
     .eq('student_id', claimantId)
     .eq('advisor_id', advisorId)
     .eq('status', 'accepted')
+    .eq('is_primary', true)
     .is('effective_to', null)
     .limit(1)
 
   return (data ?? []).length > 0
+}
+
+/**
+ * Mirror of `app.is_project_lead_of()`: the caller is the resolved lead (PI,
+ * or the sole Co-PI of a PI-less project) of an active project the claimant
+ * belongs to. A Co-PI never outranks a PI.
+ */
+export async function isProjectLeadOf(
+  client: ClaimClient,
+  leadId: string,
+  memberId: string,
+): Promise<boolean> {
+  if (!leadId || !memberId || leadId === memberId) return false
+
+  const { data: memberships } = await client
+    .from('project_members')
+    .select('project_id')
+    .eq('user_id', memberId)
+    .eq('status', 'active')
+
+  const projectIds = [...new Set((memberships ?? []).map((row) => row.project_id))]
+  if (projectIds.length === 0) return false
+
+  const { data: projects } = await client
+    .from('projects')
+    .select('id, pi_id')
+    .in('id', projectIds)
+    .eq('status', 'active')
+
+  const rows = projects ?? []
+  if (rows.some((project) => project.pi_id === leadId)) return true
+
+  const withoutPi = rows
+    .filter((project) => project.pi_id === null)
+    .map((project) => project.id)
+  if (withoutPi.length === 0) return false
+
+  const { data: coPis } = await client
+    .from('project_members')
+    .select('project_id')
+    .in('project_id', withoutPi)
+    .eq('user_id', leadId)
+    .eq('status', 'active')
+    .in('member_role', ['pi', 'co_pi'])
+
+  return (coPis ?? []).length > 0
 }
 
 export interface ClaimAuthorityTarget {
@@ -122,7 +170,8 @@ export interface ClaimAuthorityTarget {
  * Whether the signed-in member is the approver at the claim's current stage.
  *
  * Office and chair stages are role checks; the guide stage is the accepted
- * advisor assignment. Nobody decides their own claim.
+ * *primary* advisor assignment, or the project PI for a project member. Nobody
+ * decides their own claim.
  */
 export async function canDecideClaim(
   client: ClaimClient,
@@ -141,7 +190,15 @@ export async function canDecideClaim(
   }
 
   if (hasAnyRole(session.roles, ['super_admin'])) return true
-  return isAcceptedGuideOf(client, session.id, target.claimantId)
+
+  if (isRelationshipStage(target.route, target.stage)) {
+    if (await isAcceptedGuideOf(client, session.id, target.claimantId)) return true
+    // A project member's single stage is the PI's decision. `isProjectLeadOf`
+    // is false when the caller merely shares a project as a peer.
+    return isProjectLeadOf(client, session.id, target.claimantId)
+  }
+
+  return false
 }
 
 export interface ClaimQueueItem {
@@ -189,9 +246,56 @@ export async function loadClaimQueue(
     .select('student_id')
     .eq('advisor_id', session.id)
     .eq('status', 'accepted')
+    .eq('is_primary', true)
     .is('effective_to', null)
 
   const adviseeIds = new Set((advice ?? []).map((row) => row.student_id))
+  const claimantIds = [...new Set(rows.map((row) => row.claimant_id))]
+
+  // Project members the caller leads (PI, or sole Co-PI of a PI-less project).
+  const { data: memberRows } = await client
+    .from('project_members')
+    .select('user_id, project_id')
+    .in('user_id', claimantIds)
+    .eq('status', 'active')
+
+  const projectIds = [...new Set((memberRows ?? []).map((row) => row.project_id))]
+  const leadOfProject = new Map<string, string | null>()
+
+  if (projectIds.length > 0) {
+    const { data: projects } = await client
+      .from('projects')
+      .select('id, pi_id')
+      .in('id', projectIds)
+      .eq('status', 'active')
+
+    for (const project of projects ?? []) leadOfProject.set(project.id, project.pi_id)
+
+    const withoutPi = (projects ?? [])
+      .filter((project) => project.pi_id === null)
+      .map((project) => project.id)
+
+    if (withoutPi.length > 0) {
+      const { data: coPis } = await client
+        .from('project_members')
+        .select('project_id, user_id')
+        .in('project_id', withoutPi)
+        .eq('status', 'active')
+        .in('member_role', ['pi', 'co_pi'])
+
+      for (const row of coPis ?? []) {
+        if (!leadOfProject.get(row.project_id)) {
+          leadOfProject.set(row.project_id, row.user_id)
+        }
+      }
+    }
+  }
+
+  const membersLed = new Set(
+    (memberRows ?? [])
+      .filter((row) => leadOfProject.get(row.project_id) === session.id)
+      .map((row) => row.user_id),
+  )
 
   const mine = rows.filter((row) => {
     if (row.claimant_id === session.id) return false
@@ -201,7 +305,10 @@ export async function loadClaimQueue(
     if (row.route === 'guide_chair' && row.stage >= 2) {
       return hasAnyRole(session.roles, ['chair', 'super_admin'])
     }
-    return adviseeIds.has(row.claimant_id)
+    if (isRelationshipStage(row.route, row.stage)) {
+      return adviseeIds.has(row.claimant_id) || membersLed.has(row.claimant_id)
+    }
+    return false
   })
 
   if (mine.length === 0) return []

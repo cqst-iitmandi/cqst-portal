@@ -586,22 +586,40 @@ export type AdvanceNoticeResult =
   | { ok: true }
   | {
       ok: false
-      code: 'advance_notice' | 'emergency_reason_required'
+      code: 'advance_notice' | 'emergency_reason_required' | 'past_start'
       message: string
     }
 
-/** Clause 1: planned leave requires advance notice (10 days), unless emergency exception applies. */
+/**
+ * Clause 1: planned leave requires advance notice (10 days), unless an
+ * emergency exception applies. A start date before today is never valid — the
+ * earliest a request may begin is today, and a notice-bearing type must begin
+ * at least `advanceNoticeDays` from today.
+ */
 export function checkAdvanceNotice(
   input: { leaveType: LeaveTypeKey; startsOn: string },
   today: string,
   options: { emergencyException?: boolean; emergencyReason?: string } = {},
 ): AdvanceNoticeResult {
   const config = LEAVE_TYPE_CONFIG[input.leaveType]
-  if (!config || config.advanceNoticeDays <= 0 || !isIsoDate(today) || !isIsoDate(input.startsOn)) {
+  if (!config || !isIsoDate(today) || !isIsoDate(input.startsOn)) {
     return { ok: true }
   }
 
   const noticeDays = calendarDiffDays(today, input.startsOn)
+
+  if (noticeDays < 0) {
+    return {
+      ok: false,
+      code: 'past_start',
+      message: `${config.label} cannot start before today (${formatDay(today)}).`,
+    }
+  }
+
+  if (config.advanceNoticeDays <= 0) {
+    return { ok: true }
+  }
+
   if (noticeDays >= config.advanceNoticeDays) {
     return { ok: true }
   }

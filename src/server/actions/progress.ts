@@ -40,6 +40,24 @@ const CENTRE_ROLES = ['super_admin', 'chair', 'office'] as const
 const MAX_PDF_BYTES = 10 * 1024 * 1024
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 
+const REPORT_WINDOW_CLOSED_MESSAGE =
+  'The DC/APC report window is closed or frozen for this scholar. The CQST office must reopen it before a report can be submitted or decided.'
+
+/**
+ * The scholar's DC/APC cycle, read from Postgres (0046). An unapplied helper
+ * reads as open so the action never becomes the only gate; the restrictive
+ * policies deny the write when the migration is present.
+ */
+async function reportWindowOpen(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  scholarId: string,
+): Promise<boolean> {
+  const { data, error } = await supabase.rpc('report_cycle_open', {
+    p_scholar: scholarId,
+  })
+  return error ? true : data !== false
+}
+
 function todayISO(): string {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Kolkata',
@@ -77,7 +95,7 @@ async function liveRolesOf(userId: string): Promise<RoleKey[]> {
   return [...roles]
 }
 
-/** Mirror of `app.is_advisor_of()`: an accepted assignment in force today. */
+/** Mirror of `app.is_primary_guide_of()`: an accepted *primary* guide in force today. */
 async function isAdvisorOf(actorId: string, scholarId: string): Promise<boolean> {
   const admin = createAdminClient()
   const today = todayISO()
@@ -87,6 +105,7 @@ async function isAdvisorOf(actorId: string, scholarId: string): Promise<boolean>
     .eq('student_id', scholarId)
     .eq('advisor_id', actorId)
     .eq('status', 'accepted')
+    .eq('is_primary', true)
     .lte('effective_from', today)
     .order('effective_from', { ascending: false })
     .limit(5)
@@ -251,6 +270,10 @@ export async function submitProgressReportAction(
   const guide = await currentGuide(session.id)
   const supabase = await createClient()
 
+  if (!(await reportWindowOpen(supabase, session.id))) {
+    return { ok: false, message: REPORT_WINDOW_CLOSED_MESSAGE }
+  }
+
   const { data: created, error } = await supabase
     .from('scholar_progress_reports')
     .insert({
@@ -380,6 +403,10 @@ export async function decideProgressReportAction(
     .maybeSingle()
 
   if (!report) return { ok: false, message: 'That report is not available to you.' }
+
+  if (!(await reportWindowOpen(supabase, report.scholar_id))) {
+    return { ok: false, message: REPORT_WINDOW_CLOSED_MESSAGE }
+  }
 
   const actorIsGuide = await isAdvisorOf(session.id, report.scholar_id)
   if (!isCentre(session.roles) && !actorIsGuide) {
@@ -568,4 +595,243 @@ ${guideLine ? `<p>${escapeHtml(guideLine)}</p>` : ''}
       }
     }),
   )
+}
+
+// =============================================================================
+//  OFFICE / CHAIR: DC/APC WINDOW AND REPORT FREEZE
+// =============================================================================
+// `review_cycles` is the office calendar; a `freeze_windows` row with module
+// `reports` freezes a person/group/org. Both are audited here; the restrictive
+// policies in 0046 enforce them in Postgres. No UI is built here.
+
+const CYCLE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const CYCLE_DATE = /^\d{4}-\d{2}-\d{2}$/
+
+type CycleAction = { ok: true; id: string } | { ok: false; message: string }
+
+function officeCanSetWindows(roles: readonly RoleKey[]): boolean {
+  return hasAnyRole(roles, ['office', 'chair'])
+}
+
+async function auditWindow(
+  session: SessionUser,
+  action: string,
+  entityType: 'review_cycle' | 'freeze_window',
+  entityId: string,
+  before: Record<string, string | number | boolean | null> | null,
+  after: Record<string, string | number | boolean | null>,
+) {
+  try {
+    const admin = createAdminClient()
+    await admin.from('audit_log').insert({
+      actor_id: session.id,
+      actor_role: session.primaryRole,
+      action,
+      entity_type: entityType,
+      entity_id: entityId,
+      before,
+      after,
+    })
+  } catch (error) {
+    console.error(`${action} audit write failed:`, error)
+  }
+}
+
+const reviewCycleSchema = z
+  .object({
+    year: z.coerce.number().int().min(2000).max(2100),
+    kind: z.enum(['dc', 'apc']),
+    opensOn: z.string().trim().regex(CYCLE_DATE, 'Use YYYY-MM-DD.'),
+    closesOn: z.string().trim().regex(CYCLE_DATE, 'Use YYYY-MM-DD.'),
+    graceUntil: z.string().trim().regex(CYCLE_DATE).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.closesOn < value.opensOn) {
+      ctx.addIssue({ code: 'custom', path: ['closesOn'], message: 'The window must close on or after it opens.' })
+    }
+    if (value.graceUntil && value.graceUntil < value.closesOn) {
+      ctx.addIssue({ code: 'custom', path: ['graceUntil'], message: 'Grace cannot end before the window closes.' })
+    }
+  })
+
+export async function setReviewCycleAction(input: unknown): Promise<CycleAction> {
+  const session = await getSession()
+  if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only an active account can set a review window.' }
+  }
+  if (!officeCanSetWindows(session.roles)) {
+    return { ok: false, message: 'Only the CQST office or the Chairperson may set a review window.' }
+  }
+
+  const parsed = reviewCycleSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the window.' }
+  }
+
+  const supabase = await createClient()
+  const { data: existing } = await supabase
+    .from('review_cycles')
+    .select('id')
+    .eq('year', parsed.data.year)
+    .eq('kind', parsed.data.kind)
+    .eq('opens_on', parsed.data.opensOn)
+    .maybeSingle()
+
+  const payload = {
+    year: parsed.data.year,
+    kind: parsed.data.kind,
+    opens_on: parsed.data.opensOn,
+    closes_on: parsed.data.closesOn,
+    grace_until: parsed.data.graceUntil ?? null,
+  }
+
+  const { data, error } = existing
+    ? await supabase
+        .from('review_cycles')
+        .update(payload)
+        .eq('id', existing.id)
+        .select('id')
+        .single()
+    : await supabase
+        .from('review_cycles')
+        .insert({ ...payload, created_by: session.id })
+        .select('id')
+        .single()
+
+  if (error || !data) {
+    return { ok: false, message: error?.message ?? 'The review window could not be saved.' }
+  }
+
+  await auditWindow(session, existing ? 'reports.cycle.update' : 'reports.cycle.create', 'review_cycle', data.id, null, {
+    year: parsed.data.year,
+    kind: parsed.data.kind,
+    opens_on: parsed.data.opensOn,
+    closes_on: parsed.data.closesOn,
+    grace_until: parsed.data.graceUntil ?? null,
+  })
+
+  revalidatePath('/progress')
+  revalidatePath('/admin/committees')
+  return { ok: true, id: data.id }
+}
+
+export async function freezeReviewCycleAction(
+  cycleId: string,
+  frozen: boolean,
+  reason: string,
+): Promise<CycleAction> {
+  const session = await getSession()
+  if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only an active account can change a review window.' }
+  }
+  if (!officeCanSetWindows(session.roles)) {
+    return { ok: false, message: 'Only the CQST office or the Chairperson may freeze a review window.' }
+  }
+  if (!CYCLE_UUID.test(cycleId)) return { ok: false, message: 'Unknown review window.' }
+
+  const cleanReason = reason.trim()
+  if (cleanReason.length < 5) {
+    return { ok: false, message: 'Say why the window is changing (at least 5 characters).' }
+  }
+
+  const supabase = await createClient()
+  const { data: cycle } = await supabase
+    .from('review_cycles')
+    .select('id, year, kind, frozen_at')
+    .eq('id', cycleId)
+    .maybeSingle()
+
+  if (!cycle) return { ok: false, message: 'That review window no longer exists.' }
+
+  const now = new Date().toISOString()
+  const { data: updated, error } = await supabase
+    .from('review_cycles')
+    .update({ frozen_at: frozen ? now : null })
+    .eq('id', cycle.id)
+    .select('id')
+    .maybeSingle()
+
+  if (error || !updated) {
+    return { ok: false, message: error?.message ?? 'The review window could not be changed.' }
+  }
+
+  await auditWindow(session, frozen ? 'reports.cycle.freeze' : 'reports.cycle.reopen', 'review_cycle', cycle.id, {
+    frozen_at: cycle.frozen_at,
+  }, {
+    frozen_at: frozen ? now : null,
+    reason: cleanReason,
+  })
+
+  revalidatePath('/progress')
+  revalidatePath('/admin/committees')
+  return { ok: true, id: cycle.id }
+}
+
+const reportFreezeSchema = z
+  .object({
+    scopeType: z.enum(['individual', 'group', 'org']).default('individual'),
+    scopeId: z.string().regex(CYCLE_UUID).optional(),
+    endsAt: z.string().trim().min(1),
+    freezeNow: z.boolean().default(false),
+    notes: z.string().trim().max(500).default(''),
+  })
+  .superRefine((value, ctx) => {
+    if (value.scopeType === 'org' && value.scopeId) {
+      ctx.addIssue({ code: 'custom', path: ['scopeId'], message: 'An org-wide freeze carries no scope id.' })
+    }
+    if (value.scopeType !== 'org' && !value.scopeId) {
+      ctx.addIssue({ code: 'custom', path: ['scopeId'], message: 'Choose the person or group this freeze applies to.' })
+    }
+  })
+
+export async function setReportFreezeAction(input: unknown): Promise<CycleAction> {
+  const session = await getSession()
+  if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only an active account can set a report freeze.' }
+  }
+  if (!officeCanSetWindows(session.roles)) {
+    return { ok: false, message: 'Only the CQST office or the Chairperson may freeze reports.' }
+  }
+
+  const parsed = reportFreezeSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the freeze.' }
+  }
+
+  const supabase = await createClient()
+  const now = new Date().toISOString()
+
+  const { data, error } = await supabase
+    .from('freeze_windows')
+    .insert({
+      scope_type: parsed.data.scopeType,
+      scope_id: parsed.data.scopeType === 'org' ? null : (parsed.data.scopeId ?? null),
+      module: 'reports',
+      starts_at: now,
+      ends_at: parsed.data.endsAt,
+      frozen_at: parsed.data.freezeNow ? now : null,
+      active: true,
+      created_by: session.id,
+      notes: parsed.data.notes.length > 0 ? parsed.data.notes : null,
+    })
+    .select('id')
+    .single()
+
+  if (error || !data) {
+    return { ok: false, message: error?.message ?? 'The report freeze could not be saved.' }
+  }
+
+  await auditWindow(session, 'reports.freeze.set', 'freeze_window', data.id, null, {
+    module: 'reports',
+    scope_type: parsed.data.scopeType,
+    scope_id: parsed.data.scopeType === 'org' ? null : (parsed.data.scopeId ?? null),
+    ends_at: parsed.data.endsAt,
+    frozen_now: parsed.data.freezeNow,
+  })
+
+  revalidatePath('/progress')
+  return { ok: true, id: data.id }
 }

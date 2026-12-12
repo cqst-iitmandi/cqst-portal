@@ -57,6 +57,8 @@ export interface LeaveEmailContext {
   decidedBy?: string
   /** Display timestamp for the decision line, e.g. `09 Dec 2026, 10:42 IST`. */
   decidedAt?: string
+  /** Active org code for the message letterhead; CQST when omitted. */
+  orgCode?: string | null
 }
 
 const DISPLAY_DATE = 'EEE d MMM yyyy'
@@ -141,6 +143,7 @@ export function buildLeaveSubmittedEmail(ctx: LeaveEmailContext): OutboundMessag
       balance: ctx.balance,
       actionUrl: ctx.actionUrl,
       portalUrl: ctx.portalUrl,
+      orgCode: ctx.orgCode,
     }),
   })
 }
@@ -172,6 +175,7 @@ export function buildAdvisorApprovedEmail(ctx: LeaveEmailContext): OutboundMessa
       balance: ctx.balance,
       actionUrl: ctx.actionUrl,
       portalUrl: ctx.portalUrl,
+      orgCode: ctx.orgCode,
     }),
   })
 }
@@ -204,6 +208,7 @@ export function buildChairApprovedEmail(ctx: LeaveEmailContext): OutboundMessage
       balance: ctx.balance,
       recordUrl: ctx.recordUrl ?? `${ctx.portalUrl.replace(/\/+$/, '')}/record`,
       portalUrl: ctx.portalUrl,
+      orgCode: ctx.orgCode,
     }),
   })
 }
@@ -235,6 +240,7 @@ export function buildRejectedEmail(ctx: LeaveEmailContext): OutboundMessage {
       taDutyHeld: ctx.taDutyHeld,
       balance: ctx.balance,
       portalUrl: ctx.portalUrl,
+      orgCode: ctx.orgCode,
     }),
   })
 }
@@ -263,6 +269,7 @@ export function buildReturnedEmail(ctx: LeaveEmailContext): OutboundMessage {
       balance: ctx.balance,
       actionUrl: ctx.actionUrl,
       portalUrl: ctx.portalUrl,
+      orgCode: ctx.orgCode,
     }),
   })
 }

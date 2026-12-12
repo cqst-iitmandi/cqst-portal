@@ -7,6 +7,9 @@ import {
   canSetStatus,
   canTransferChair,
   hasAccountActions,
+  type AdminActorWithOrgs,
+  type AdminTargetWithOrgs,
+  type AdminOrgAuthority,
 } from '@/components/admin/permissions'
 import type { AdminActorShape, AdminTargetShape } from '@/components/admin/types'
 import { ROLE_KEYS } from '@/lib/rbac'
@@ -24,6 +27,26 @@ const target = (
   id,
   status,
   roles,
+})
+
+const orgTarget = (
+  shape: AdminTargetShape,
+  orgIds: readonly string[],
+): AdminTargetWithOrgs => ({ ...shape, orgIds })
+
+const withOrgs = (shape: AdminActorShape, orgs: AdminOrgAuthority): AdminActorWithOrgs => ({
+  ...shape,
+  orgs,
+})
+
+const orgAuthority = (
+  orgIds: readonly string[],
+  office: readonly string[],
+  chair: readonly string[],
+): AdminOrgAuthority => ({
+  orgIds,
+  officeOrgIds: office,
+  chairOrgIds: chair,
 })
 
 describe('admin permissions — role grants & revokes', () => {
@@ -134,5 +157,67 @@ describe('admin permissions — status moderation & chair transfer', () => {
 
     const profCaps = accountCapabilities(actor('u-p0', 'prof'), target('u-p1', 'active', 'mtech'))
     expect(hasAccountActions(profCaps)).toBe(false)
+  })
+})
+
+describe('admin permissions — org scope', () => {
+  const orgA = 'org-a'
+  const orgB = 'org-b'
+
+  it('does not let office act across organisations', () => {
+    const off = withOrgs(actor('u-off', 'office'), orgAuthority([orgA], [orgA], []))
+    const scholarHere = orgTarget(target('u-1', 'active', 'mtech'), [orgA])
+    const scholarThere = orgTarget(target('u-2', 'active', 'mtech'), [orgB])
+    const unplaced = orgTarget(target('u-3', 'active', 'mtech'), [])
+
+    expect(canSetStatus(off, scholarHere, 'blocked')).toBe(true)
+    expect(canSetStatus(off, scholarThere, 'blocked')).toBe(false)
+    expect(canSetStatus(off, unplaced, 'blocked')).toBe(false)
+  })
+
+  it('does not let a chair grant roles outside its org', () => {
+    const ch = withOrgs(actor('u-chair', 'chair'), orgAuthority([orgA], [], [orgA]))
+    const here = orgTarget(target('u-1', 'active', 'phd'), [orgA])
+    const there = orgTarget(target('u-1', 'active', 'phd'), [orgB])
+
+    expect(canGrant(ch, here, 'prof')).toBe(true)
+    expect(canGrant(ch, there, 'prof')).toBe(false)
+    expect(canRevoke(ch, there, 'phd')).toBe(false)
+  })
+
+  it('requires an office/chair seat in the target org to transfer the chair', () => {
+    const officeHere = withOrgs(actor('u-off', 'office'), orgAuthority([orgA], [orgA], []))
+    const memberOnly = withOrgs(actor('u-prof', 'prof'), orgAuthority([orgA], [], []))
+    const chairHere = withOrgs(actor('u-chair', 'chair'), orgAuthority([orgA], [], [orgA]))
+    const prof = orgTarget(target('u-p1', 'active', 'prof'), [orgA])
+    const profElsewhere = orgTarget(target('u-p2', 'active', 'prof'), [orgB])
+
+    expect(canTransferChair(officeHere, prof)).toBe(true)
+    expect(canTransferChair(officeHere, profElsewhere)).toBe(false)
+    expect(canTransferChair(memberOnly, prof)).toBe(false)
+    // The chair of the org may hand the seat over; a global chair role with no
+    // seat in that org may not.
+    expect(canTransferChair(chairHere, prof)).toBe(true)
+    expect(
+      canTransferChair(actor('u-chair', 'chair'), orgTarget(target('u-p3', 'active', 'prof'), [orgA])),
+    ).toBe(false)
+  })
+
+  it('keeps the platform super_admin outside the org plane', () => {
+    const sa = withOrgs(actor('u-sa', 'super_admin'), orgAuthority([], [], []))
+    const elsewhere = orgTarget(target('u-1', 'active', 'mtech'), [orgB])
+
+    expect(canSetStatus(sa, elsewhere, 'blocked')).toBe(true)
+    expect(canGrant(sa, elsewhere, 'prof')).toBe(true)
+    expect(canTransferChair(sa, orgTarget(target('u-p', 'active', 'prof'), [orgB]))).toBe(true)
+  })
+
+  it('falls back to the single-org rules when org context is unavailable', () => {
+    const off = actor('u-off', 'office')
+    const prof = target('u-p1', 'active', 'prof')
+
+    expect(canSetStatus(off, prof, 'on_hold')).toBe(true)
+    expect(canTransferChair(off, prof)).toBe(true)
+    expect(accountCapabilities(off, prof).canTransferChair).toBe(true)
   })
 })

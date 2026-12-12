@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react'
 import Link from 'next/link'
 import { ProfileCard } from '@/components/profile/profile-card'
+import { setActiveOrgAction } from '@/server/actions/org'
 import { BrandHeader } from './brand-header'
+import type { OrgSwitcherOption } from './org-switcher'
 import { Sidebar } from './sidebar'
 import { Topbar } from './topbar'
 import type { Role } from './nav-config'
@@ -35,6 +37,13 @@ export interface AppShellProps {
    * session carries an org.
    */
   orgCode?: string | null
+  /** Active org name, when the session knows it. */
+  orgName?: string | null
+  /**
+   * Every org the person belongs to. The topbar switcher hides when this has
+   * one entry, so the CQST-only build is unchanged.
+   */
+  orgs?: readonly OrgSwitcherOption[]
   children: ReactNode
 }
 
@@ -44,7 +53,7 @@ export interface AppShellProps {
  * client nav components (icon components cannot cross the RSC boundary as
  * props), so the shell itself stays a Server Component.
  */
-export function AppShell({ user, orgCode, children }: AppShellProps) {
+export function AppShell({ user, orgCode, orgName, orgs, children }: AppShellProps) {
   const navRoles = user.roles && user.roles.length > 0 ? user.roles : [user.role]
   const academicYear = currentAcademicYearLabel()
   return (
@@ -62,7 +71,7 @@ export function AppShell({ user, orgCode, children }: AppShellProps) {
         </div>
 
         <div className="flex-1 overflow-y-auto px-2 py-6">
-          <Sidebar roles={navRoles} orgCode={orgCode} />
+          <Sidebar roles={navRoles} orgCode={orgCode} orgName={orgName} />
         </div>
 
         <div className="shrink-0 border-t border-line px-2 py-3">
@@ -81,7 +90,13 @@ export function AppShell({ user, orgCode, children }: AppShellProps) {
       </aside>
 
       <div className="lg:pl-64">
-        <Topbar user={user} orgCode={orgCode} />
+        <Topbar
+          user={user}
+          orgCode={orgCode}
+          orgName={orgName}
+          orgs={orgs}
+          onSetActiveOrg={setActiveOrgAction}
+        />
         <main
           id="main"
           className="mx-auto w-full max-w-[1240px] px-5 py-8 lg:px-8 lg:py-10"

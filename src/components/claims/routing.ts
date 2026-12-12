@@ -1,20 +1,27 @@
 import type { RoleKey } from '@/lib/rbac'
 
 /**
- * Claim routing (migration 0022).
+ * Claim routing (migration 0022, authority updated by 0046).
  *
  * Bills go to the office. A contingency claim follows the claimant's primary
- * role: faculty are decided by the office, project staff by their guide, and
- * scholars (PhD, M.Tech, postdoc) by the guide and then the chair. A proxy
- * claim uses the claimant's role, never the raiser's.
+ * role: faculty are decided by the office, project staff are decided by their
+ * project PI in a single stage, and department scholars (PhD, iPhD, joint PhD,
+ * M.Tech, M.Tech coursework, postdoc) by the primary guide and then the chair.
+ * A proxy claim uses the claimant's role, never the raiser's.
  *
- * This module is pure so the create action, the list page, the detail page and
- * the approvals queue all describe the same chain. Postgres stays the authority:
- * these labels never grant a decision on their own.
+ * `guide` is the single supervised stage. For a `project_staff` claimant the
+ * supervisor is the project PI (PI outranks Co-PI); for a legacy row it is the
+ * primary guide. Postgres (`app.is_project_lead_of` / `app.is_primary_guide_of`)
+ * is the authority — these labels never grant a decision on their own.
  */
 
 export type ClaimRoute = 'office' | 'guide' | 'guide_chair'
 export type ClaimKind = 'bill' | 'contingency'
+
+/** True when a decision at this stage needs a live guide/PI relationship. */
+export function isRelationshipStage(route: ClaimRoute, stage: number): boolean {
+  return stage === 1 && (route === 'guide' || route === 'guide_chair')
+}
 
 const STAGES: Record<ClaimRoute, number> = {
   office: 1,
@@ -37,6 +44,9 @@ export function isFinalStage(route: ClaimRoute, stage: number): boolean {
  * and a contingency claimant always holds one of the routing roles (the create
  * action enforces that), so the fallback below is only reachable for a legacy
  * row whose claimant has since lost every role.
+ *
+ * `project_staff` deliberately maps to `guide` (one stage): migration 0046
+ * makes that stage the project PI's decision, with no chair stage.
  */
 export function claimRouteFor(
   kind: ClaimKind,
@@ -45,9 +55,13 @@ export function claimRouteFor(
   if (kind === 'bill') return 'office'
 
   // Highest-ranked role wins, mirroring `SessionUser.roles` order: prof (60)
-  // outranks office (40), which outranks the scholar roles (20).
-  if (claimantRoles.includes('prof')) return 'office'
-  if (claimantRoles.includes('project_staff')) return 'guide'
+  // and office (40) outrank the scholar/project roles (20). This matches
+  // `app.leave_authority_route`.
+  if (claimantRoles.includes('prof') || claimantRoles.includes('office')) return 'office'
+
+  // A department-scholar role always wins over project funding, matching
+  // `app.is_project_staff_member` / `app.leave_authority_route`: a JRF who is
+  // also a PhD follows guide -> chair, never the PI-only stage.
   if (
     claimantRoles.some(
       (role) =>
@@ -61,6 +75,8 @@ export function claimRouteFor(
   ) {
     return 'guide_chair'
   }
+
+  if (claimantRoles.includes('project_staff')) return 'guide'
 
   return 'office'
 }

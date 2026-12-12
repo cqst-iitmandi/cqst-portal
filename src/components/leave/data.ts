@@ -475,6 +475,10 @@ export interface ApplicantProfileMeta {
   roles: RoleKey[]
   hasActivePrimaryAdvisor: boolean
   primaryAdvisorName: string | null
+  /** The project PI a `project_staff` applicant answers to (0046). */
+  hasActiveProjectLead: boolean
+  projectLeadId: string | null
+  projectLeadName: string | null
 }
 
 /**
@@ -515,17 +519,10 @@ export async function readApplicantMeta(
     (a) => a.is_primary && (a.effective_to === null || a.effective_to >= today),
   )
 
-  let primaryAdvisorName: string | null = null
-  if (activePrimary) {
-    const { data: adv } = await admin
-      .from('profiles')
-      .select('full_name, display_name')
-      .eq('id', activePrimary.advisor_id)
-      .maybeSingle()
-    if (adv) {
-      primaryAdvisorName = adv.display_name ?? adv.full_name
-    }
-  }
+  const [primaryAdvisorName, projectLead] = await Promise.all([
+    activePrimary ? personName(activePrimary.advisor_id) : Promise.resolve(null),
+    projectLeadFor(applicantId),
+  ])
 
   return {
     status: profile?.status ?? 'blocked',
@@ -535,7 +532,77 @@ export async function readApplicantMeta(
     roles,
     hasActivePrimaryAdvisor: Boolean(activePrimary),
     primaryAdvisorName,
+    hasActiveProjectLead: projectLead !== null,
+    projectLeadId: projectLead?.id ?? null,
+    projectLeadName: projectLead?.name ?? null,
   }
+}
+
+async function personName(userId: string): Promise<string | null> {
+  const admin = createAdminClient()
+  const { data } = await admin
+    .from('profiles')
+    .select('full_name, display_name')
+    .eq('id', userId)
+    .maybeSingle()
+  return data ? (data.display_name ?? data.full_name) : null
+}
+
+/**
+ * Resolve the project lead a member answers to, mirroring
+ * `app.project_lead_for()` (0046): the PI of an active project first, else the
+ * sole Co-PI of a project that records no PI. A Co-PI never outranks a PI.
+ */
+async function projectLeadFor(
+  memberId: string,
+): Promise<{ id: string; name: string | null } | null> {
+  const admin = createAdminClient()
+
+  const { data: memberships } = await admin
+    .from('project_members')
+    .select('project_id')
+    .eq('user_id', memberId)
+    .eq('status', 'active')
+
+  const projectIds = [...new Set((memberships ?? []).map((row) => row.project_id))]
+  if (projectIds.length === 0) return null
+
+  const { data: projects } = await admin
+    .from('projects')
+    .select('id, pi_id, starts_on')
+    .in('id', projectIds)
+    .eq('status', 'active')
+    .order('starts_on', { ascending: true, nullsFirst: false })
+
+  const rows = projects ?? []
+  if (rows.length === 0) return null
+
+  const withoutPi = rows.filter((project) => project.pi_id === null).map((p) => p.id)
+  const coPiByProject = new Map<string, string>()
+
+  if (withoutPi.length > 0) {
+    const { data: coPis } = await admin
+      .from('project_members')
+      .select('project_id, user_id')
+      .in('project_id', withoutPi)
+      .eq('status', 'active')
+      .in('member_role', ['pi', 'co_pi'])
+      .order('created_at', { ascending: true })
+
+    for (const row of coPis ?? []) {
+      if (!coPiByProject.has(row.project_id)) coPiByProject.set(row.project_id, row.user_id)
+    }
+  }
+
+  // Same order as `app.project_lead_for`: the earliest live project whose lead
+  // resolves wins; a PI always outranks a Co-PI within one project.
+  for (const project of rows) {
+    const leadId =
+      project.pi_id ?? coPiByProject.get(project.id) ?? null
+    if (leadId) return { id: leadId, name: await personName(leadId) }
+  }
+
+  return null
 }
 
 // ── Approvals ───────────────────────────────────────────────────────────────
@@ -625,6 +692,8 @@ export interface AuthorityFacts {
   isAdvisee: boolean
   isDelegate: boolean
   isChairDelegate: boolean
+  /** True when the caller is the applicant's project PI (0046). */
+  isProjectLead?: boolean
   /** True when the request is a time-based / emergency request that office can support. */
   isTimeBased?: boolean
   /** Optional self-approval check (mirrors `v_applicant <> auth.uid()` in `0015`). */
@@ -632,9 +701,12 @@ export interface AuthorityFacts {
 }
 
 /**
- * TypeScript mirror of `app.can_approve_leave()` (migration 0015 + 0024). Postgres is
- * the authority — this only decides what to show and lets an action fail with a
- * clear sentence before the insert is attempted.
+ * TypeScript mirror of `app.can_approve_leave()` (migration 0015 + 0043 + 0046).
+ * Postgres is the authority — this only decides what to show and lets an action
+ * fail with a clear sentence before the insert.
+ *
+ * `isAdvisee` means the caller is the scholar's *primary* guide. A co-guide is a
+ * reader, never a decider. A project member's single stage is the PI's.
  */
 export function mayDecide(facts: AuthorityFacts): boolean {
   if (facts.isSelf) return false
@@ -649,6 +721,9 @@ export function mayDecide(facts: AuthorityFacts): boolean {
     return isChair || facts.isChairDelegate
   }
   if (facts.stage !== 1) return false
+
+  // Project member: the PI closes the request in one stage.
+  if (facts.isProjectLead) return true
 
   if (isChair) return true
   if (facts.isDelegate) return true
@@ -695,6 +770,7 @@ export interface ApplicantFacts {
   isAdvisee: boolean
   isDelegate: boolean
   isChairDelegate: boolean
+  isProjectLead: boolean
 }
 
 export async function applicantFacts(
@@ -706,19 +782,21 @@ export async function applicantFacts(
   const today = todayIST()
   const nowIso = new Date().toISOString()
 
-  const [faculty, delegations] = await Promise.all([
+  const [faculty, delegations, projectLead] = await Promise.all([
     isFacultyApplicant(client, applicantId),
     listActiveDelegationsForUser(client, session.id, today),
+    isProjectLeadOfApplicant(client, session.id, applicantId),
   ])
 
   const admin = createAdminClient()
 
-  // Direct advisor check via active advisor_assignments
+  // Direct advisor check: only the *primary* guide may decide (0046).
   const { data: advisorRows } = await admin
     .from('advisor_assignments')
     .select('advisor_id, effective_to')
     .eq('student_id', applicantId)
     .eq('status', 'accepted')
+    .eq('is_primary', true)
     .lte('effective_from', today)
 
   const activeAdvisorIds = new Set(
@@ -756,7 +834,54 @@ export async function applicantFacts(
     isAdvisee,
     isDelegate,
     isChairDelegate,
+    isProjectLead: projectLead,
   }
+}
+
+/**
+ * Mirror of `app.is_project_lead_of()` using the caller's RLS visibility. The
+ * project PI reads the roster of their own active project; an unrelated
+ * professor sees nothing and is denied.
+ */
+export async function isProjectLeadOfApplicant(
+  client: LeaveClient,
+  leadId: string,
+  applicantId: string,
+): Promise<boolean> {
+  if (!leadId || !applicantId || leadId === applicantId) return false
+
+  const { data: memberships } = await client
+    .from('project_members')
+    .select('project_id')
+    .eq('user_id', applicantId)
+    .eq('status', 'active')
+
+  const projectIds = [...new Set((memberships ?? []).map((row) => row.project_id))]
+  if (projectIds.length === 0) return false
+
+  const { data: projects } = await client
+    .from('projects')
+    .select('id, pi_id')
+    .in('id', projectIds)
+    .eq('status', 'active')
+
+  const rows = projects ?? []
+  if (rows.some((project) => project.pi_id === leadId)) return true
+
+  const withoutPi = rows
+    .filter((project) => project.pi_id === null)
+    .map((project) => project.id)
+  if (withoutPi.length === 0) return false
+
+  const { data: coPis } = await client
+    .from('project_members')
+    .select('project_id')
+    .in('project_id', withoutPi)
+    .eq('user_id', leadId)
+    .eq('status', 'active')
+    .in('member_role', ['pi', 'co_pi'])
+
+  return (coPis ?? []).length > 0
 }
 
 export async function canDecideNow(
@@ -817,6 +942,7 @@ export async function loadLeaveQueue(
       .from('advisor_assignments')
       .select('student_id, effective_to')
       .eq('advisor_id', session.id)
+      .eq('is_primary', true)
       .lte('effective_from', today)
       .in('student_id', applicantIds),
     listActiveDelegationsForUser(client, session.id, today),
@@ -828,6 +954,9 @@ export async function loadLeaveQueue(
       .filter((row) => row.effective_to === null || row.effective_to >= today)
       .map((row) => row.student_id),
   )
+
+  // Project members this caller leads (PI, or sole Co-PI of a PI-less project).
+  const projectLeadIds = await membersLedBy(client, session.id, applicantIds)
 
   // Resolve any active advisor/chair delegations held by `session.id`.
   const delegatedStudentIds = new Set<string>()
@@ -879,6 +1008,7 @@ export async function loadLeaveQueue(
       isAdvisee: adviseeIds.has(record.applicantId),
       isDelegate: delegatedStudentIds.has(record.applicantId),
       isChairDelegate: callerIsChairDelegate,
+      isProjectLead: projectLeadIds.has(record.applicantId),
       isTimeBased: record.emergencyException,
       isSelf,
     })
@@ -900,6 +1030,93 @@ export async function loadLeaveQueue(
 }
 
 /** Stage labels for the chain, given who is applying. */
-export function chainFor(applicantIsFaculty: boolean) {
+export function chainFor(applicantIsFaculty: boolean, projectLead = false) {
+  if (projectLead) {
+    return [{ stage: 1 as const, role: 'advisor' as const, label: 'Project PI' }]
+  }
   return approvalChainFor(applicantIsFaculty ? 'faculty' : 'scholar')
+}
+
+// ── Authority route (mirror of `app.leave_authority_route`, 0046) ───────────
+
+const DEPARTMENT_SCHOLAR_ROLES: readonly RoleKey[] = [
+  'phd',
+  'iphd',
+  'joint_phd',
+  'mtech',
+  'mtech_coursework',
+  'postdoc',
+]
+
+/** A department scholar keeps guide recommends -> chair final. */
+export function isDepartmentScholar(roles: readonly RoleKey[]): boolean {
+  return roles.some((role) => DEPARTMENT_SCHOLAR_ROLES.includes(role))
+}
+
+export type LeaveAuthorityRoute = 'faculty' | 'guide_chair' | 'project_lead'
+
+/**
+ * Mirror of `app.leave_authority_route()`. Faculty/office -> office then chair;
+ * a department scholar -> primary guide then chair; a project member -> the PI
+ * in one stage. A department-scholar role always wins over `project_staff`.
+ */
+export function leaveAuthorityRoute(roles: readonly RoleKey[]): LeaveAuthorityRoute {
+  if (roles.includes('prof') || roles.includes('office')) return 'faculty'
+  if (isDepartmentScholar(roles)) return 'guide_chair'
+  if (roles.includes('project_staff')) return 'project_lead'
+  return 'faculty'
+}
+
+/**
+ * Ids among `applicantIds` whose active project is led by `leadId`. Used by the
+ * approvals queue so a PI sees the project member's request without holding an
+ * advisor assignment.
+ */
+async function membersLedBy(
+  client: LeaveClient,
+  leadId: string,
+  applicantIds: readonly string[],
+): Promise<Set<string>> {
+  if (applicantIds.length === 0) return new Set()
+
+  const { data: memberships } = await client
+    .from('project_members')
+    .select('user_id, project_id')
+    .in('user_id', [...applicantIds])
+    .eq('status', 'active')
+
+  const projectIds = [...new Set((memberships ?? []).map((row) => row.project_id))]
+  if (projectIds.length === 0) return new Set()
+
+  const { data: projects } = await client
+    .from('projects')
+    .select('id, pi_id')
+    .in('id', projectIds)
+    .eq('status', 'active')
+
+  const leadOfProject = new Map<string, string | null>()
+  for (const project of projects ?? []) leadOfProject.set(project.id, project.pi_id)
+
+  const withoutPi = (projects ?? [])
+    .filter((project) => project.pi_id === null)
+    .map((project) => project.id)
+
+  if (withoutPi.length > 0) {
+    const { data: coPis } = await client
+      .from('project_members')
+      .select('project_id, user_id')
+      .in('project_id', withoutPi)
+      .eq('status', 'active')
+      .in('member_role', ['pi', 'co_pi'])
+
+    for (const row of coPis ?? []) {
+      if (!leadOfProject.get(row.project_id)) leadOfProject.set(row.project_id, row.user_id)
+    }
+  }
+
+  return new Set(
+    (memberships ?? [])
+      .filter((row) => leadOfProject.get(row.project_id) === leadId)
+      .map((row) => row.user_id),
+  )
 }

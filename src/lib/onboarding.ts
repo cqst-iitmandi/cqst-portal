@@ -11,7 +11,7 @@
  * form shows, which is faculty first, then the time-boxed positions.
  */
 
-import type { RoleKey } from '@/types/database'
+import type { OrgMemberType, RoleKey } from '@/types/database'
 
 export interface OnboardingOption<T extends string = string> {
   value: T
@@ -86,21 +86,101 @@ export function roleLabel(role: string): string {
 
 // ── Affiliation ────────────────────────────────────────────────────────────
 
-/** Literal tuple, so `z.enum(AFFILIATION_VALUES)` needs no cast. */
-export const AFFILIATION_VALUES = ['cqst', 'sps', 'scee', 'smss', 'other'] as const
+/**
+ * The organisation list is data, not an enum: `public.org_units` is the
+ * authority (`0045_multi_org.sql`) and only CQST is seeded. The public form
+ * cannot read the database while it renders, so this constant mirrors that one
+ * seed. It creates no org row and no mailbox; adding a school/centre later is
+ * an `org_units` row, not a code change here.
+ */
+export const ONBOARDING_ORG_UNITS = [
+  {
+    code: 'CQST',
+    name: 'Centre for Quantum Science and Technologies',
+    kind: 'centre',
+  },
+] as const
 
-export type OnboardingAffiliation = (typeof AFFILIATION_VALUES)[number]
+/** The unit every existing record belongs to until a second one is seeded. */
+export const DEFAULT_ORG_CODE = 'CQST'
 
-export const AFFILIATIONS = [
-  { value: 'cqst', label: 'CQST — Centre for Quantum Science and Technologies' },
-  { value: 'sps', label: 'SPS — School of Physical Sciences' },
-  { value: 'scee', label: 'SCEE — School of Chemical Engineering' },
-  { value: 'smss', label: 'SMSS — School of Mathematical and Statistical Sciences' },
-  { value: 'other', label: 'Other (specify)' },
-] as const satisfies readonly OnboardingOption<OnboardingAffiliation>[]
+/** Mirrors `org_units_code_shape`; the stored affiliation is lower-cased. */
+export const AFFILIATION_CODE_PATTERN = /^[a-z0-9][a-z0-9_-]{1,23}$/
 
+/** Free-text answer used by older records; not an org unit and not offered now. */
+export const OTHER_AFFILIATION = 'other'
+
+export interface AffiliationOption extends OnboardingOption {
+  /** Canonical `org_units.code`, preserved for storage and lookups. */
+  orgCode: string
+}
+
+/**
+ * Options the public form offers. CQST only: no other school or centre is
+ * seeded, and this portal does not invent one.
+ */
+export const AFFILIATIONS: readonly AffiliationOption[] = ONBOARDING_ORG_UNITS.map(
+  (unit) => ({
+    value: unit.code.toLowerCase(),
+    label: `${unit.code} — ${unit.name}`,
+    orgCode: unit.code,
+  }),
+)
+
+/** Stored values the form offers today. */
+export const AFFILIATION_VALUES: readonly string[] = AFFILIATIONS.map(
+  (option) => option.value,
+)
+
+/** Kept as an alias so existing state types do not pin a five-value union. */
+export type OnboardingAffiliation = string
+
+/** The stored form: lower-case, trimmed unit code. */
+export function normaliseAffiliation(value: string): string {
+  return value.trim().toLowerCase()
+}
+
+/** Shape check only; the server still resolves the code against `org_units`. */
+export function isAffiliationCode(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    AFFILIATION_CODE_PATTERN.test(normaliseAffiliation(value))
+  )
+}
+
+/** True when a stored affiliation names the default (CQST) unit. */
+export function isDefaultOrgAffiliation(
+  value: string | null | undefined,
+): boolean {
+  return (
+    typeof value === 'string' &&
+    normaliseAffiliation(value) === DEFAULT_ORG_CODE.toLowerCase()
+  )
+}
+
+/**
+ * Display label for a stored code. A code this portal no longer offers is shown
+ * as the code itself — an honest answer rather than a school name it does not
+ * stand for.
+ */
 export function affiliationLabel(value: string): string {
-  return AFFILIATIONS.find((item) => item.value === value)?.label ?? value
+  const normalised = normaliseAffiliation(value)
+  const match = AFFILIATIONS.find((item) => item.value === normalised)
+  if (match) return match.label
+  if (normalised === OTHER_AFFILIATION) return 'Other'
+  return value.trim().toUpperCase()
+}
+
+/**
+ * Membership type an approved application creates. The org tables use a tighter
+ * vocabulary than the portal roles, so one mapping lives here.
+ */
+export function orgMemberTypeForRole(role: string): OrgMemberType {
+  if (role === 'prof' || role === 'chair') return 'faculty'
+  if (role === 'office' || role === 'resources_manager') return 'staff'
+  if (role === 'project_staff') return 'project_staff'
+  if (role === 'intern') return 'intern'
+  return 'scholar'
 }
 
 // ── Faculty branch ─────────────────────────────────────────────────────────

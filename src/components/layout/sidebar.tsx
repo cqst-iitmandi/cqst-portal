@@ -11,18 +11,21 @@ export interface SidebarProps {
   className?: string
   /** Active org code; CQST when omitted. Labels the nav for assistive tech. */
   orgCode?: string | null
+  /** Active org name, when the session knows it. */
+  orgName?: string | null
   /** Called after a link activates, so the mobile drawer can close. */
   onNavigate?: () => void
 }
 
-export function Sidebar({ roles, className, orgCode, onNavigate }: SidebarProps) {
+export function Sidebar({ roles, className, orgCode, orgName, onNavigate }: SidebarProps) {
   const pathname = usePathname()
   const sections = navForRoles(roles)
   const org = orgBranding(orgCode)
+  const orgLabel = orgName?.trim() || org.shortName
 
   return (
     <nav
-      aria-label={`${org.shortName} portal navigation`}
+      aria-label={`${orgLabel} portal navigation`}
       className={cn('flex flex-col gap-7', className)}
     >
       {sections.map((section) => (

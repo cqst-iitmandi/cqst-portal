@@ -11,7 +11,8 @@ import type { AdminActorShape, AdminTargetShape } from './types'
 /**
  * The admin console authority model.
  *
- * Mirrors `PLAN §3.2`, `ROLES.md` and `0015_rbac_and_ordinance_alignment.sql`:
+ * Mirrors `PLAN §3.2`, `ROLES.md`, `0015_rbac_and_ordinance_alignment.sql` and
+ * the org predicates in `0045_multi_org.sql` / `0047_org_admin_fixes.sql`:
  * - Account creation follows the same strict hierarchy as grants: an actor may
  *   create only roles whose rank is strictly below their own highest role.
  *   Office (40) creates scholars (20); chair (80) adds professor (60) and
@@ -26,6 +27,14 @@ import type { AdminActorShape, AdminTargetShape } from './types'
  *   `super_admin`) and atomic chair transfer (`transferChair`).
  *   `profiles_update_admin` still excludes `office`, so status writes by
  *   `office` use the service-role client after explicit checks.
+ *
+ * Org scope: rank alone is not authority across organisations. When the caller
+ * supplies org context (`orgs` / `orgIds`, read from `org_memberships` and
+ * `org_role_seats`), every decision also requires the target to be in an org
+ * the actor belongs to. Chair transfer additionally requires a live office or
+ * chair seat in the target's org. A platform `super_admin` stays outside the
+ * org plane. Callers that cannot supply org context (a database without 0045)
+ * keep the pre-org rank rules, which are the single-org approximation.
  */
 
 const CHAIR_GRANTABLE: readonly RoleKey[] = [
@@ -42,6 +51,26 @@ const CHAIR_GRANTABLE: readonly RoleKey[] = [
 const ROLE_ORDER: readonly RoleKey[] = (Object.keys(ROLES) as RoleKey[]).sort(
   (a, b) => ROLES[b].rank - ROLES[a].rank,
 )
+
+/** An actor's authority inside the org plane. */
+export interface AdminOrgAuthority {
+  /** Orgs the actor actively belongs to. */
+  orgIds: readonly string[]
+  /** Orgs where the actor holds a live office seat (or the legacy bridge). */
+  officeOrgIds: readonly string[]
+  /** Orgs where the actor holds a live chair seat (or the legacy bridge). */
+  chairOrgIds: readonly string[]
+}
+
+/** `undefined` means the org layer was not readable; fall back to single-org rules. */
+export type AdminActorWithOrgs = AdminActorShape & {
+  orgs?: AdminOrgAuthority
+}
+
+/** `undefined` means the target's orgs are unknown; an empty list is "no org". */
+export type AdminTargetWithOrgs = AdminTargetShape & {
+  orgIds?: readonly string[]
+}
 
 /**
  * Roles this actor may create. Strictly lower rank than the actor's highest
@@ -80,21 +109,61 @@ function isChairAccount(target: AdminTargetShape): boolean {
 }
 
 /**
+ * A non-platform actor may only act on a person who shares an org. When org
+ * context is absent (pre-0045), the legacy rank rules apply unchanged.
+ */
+function sharesOrg(
+  actor: AdminActorWithOrgs,
+  target: AdminTargetWithOrgs,
+): boolean {
+  if (isSuperAdmin(actor)) return true
+
+  const authority = actor.orgs
+  if (!authority) return true
+
+  const targetOrgs = target.orgIds
+  if (!targetOrgs) return true
+
+  return targetOrgs.some((org) => authority.orgIds.includes(org))
+}
+
+/**
+ * Like `sharesOrg`, but the actor must hold office/chair authority in one of
+ * the target's orgs — membership alone is not enough to move a seat.
+ */
+function managesTargetOrg(
+  actor: AdminActorWithOrgs,
+  target: AdminTargetWithOrgs,
+): boolean {
+  if (isSuperAdmin(actor)) return true
+
+  const authority = actor.orgs
+  if (!authority) return isOffice(actor)
+
+  const managed = new Set([...authority.officeOrgIds, ...authority.chairOrgIds])
+  const targetOrgs = target.orgIds
+  if (!targetOrgs) return isOffice(actor)
+
+  return targetOrgs.some((org) => managed.has(org))
+}
+
+/**
  * Status changes.
  *
  * - Nobody may change their own status.
  * - Super admin: any status, any account.
- * - Office: any status below super_admin (including the chair).
+ * - Office: any status below super_admin (including the chair), in its org(s).
  * - Chair: hold/release a non-admin account only; never block, never touch an
  *   administrator or another chair. Releasing is limited to an existing hold so
  *   a chair cannot undo the office's block.
  */
 export function canSetStatus(
-  actor: AdminActorShape,
-  target: AdminTargetShape,
+  actor: AdminActorWithOrgs,
+  target: AdminTargetWithOrgs,
   status: AccountStatus,
 ): boolean {
   if (actor.id === target.id) return false
+  if (!sharesOrg(actor, target)) return false
 
   if (isSuperAdmin(actor)) return true
 
@@ -111,17 +180,18 @@ export function canSetStatus(
 }
 
 /**
- * Grants. The chair role is never granted here: it has exactly one holder and
- * moves only through `transferChair()`. Super admin is grantable by a super
- * admin only. Office staff cannot grant or revoke roles.
+ * Grants. The chair role is never granted here: it has exactly one holder per
+ * org and moves only through `transferChair()`. Super admin is grantable by a
+ * super admin only. Office staff cannot grant or revoke roles.
  */
 export function canGrant(
-  actor: AdminActorShape,
-  target: AdminTargetShape,
+  actor: AdminActorWithOrgs,
+  target: AdminTargetWithOrgs,
   role: RoleKey,
 ): boolean {
   if (actor.id === target.id) return false
   if (role === 'chair') return false
+  if (!sharesOrg(actor, target)) return false
 
   if (isSuperAdmin(actor)) return true
 
@@ -134,36 +204,34 @@ export function canGrant(
 }
 
 export function canRevoke(
-  actor: AdminActorShape,
-  target: AdminTargetShape,
+  actor: AdminActorWithOrgs,
+  target: AdminTargetWithOrgs,
   role: RoleKey,
 ): boolean {
   return canGrant(actor, target, role)
 }
 
 /**
- * Chair transfer. Office and super admin only; the chair cannot move its own
- * role, and the outgoing holder never sees the control on themselves. The
- * target must be active, hold the professor role (the chair is drawn from the
- * faculty) and must not already hold chair.
+ * Chair transfer. Office or chair of the target's org, or a platform super
+ * admin; the chair cannot move its own role, and the outgoing holder never sees
+ * the control on themselves. The target must be active, hold the professor role
+ * (the chair is drawn from the faculty) and must not already hold chair.
  */
 export function canTransferChair(
-  actor: AdminActorShape,
-  target: AdminTargetShape,
+  actor: AdminActorWithOrgs,
+  target: AdminTargetWithOrgs,
 ): boolean {
   if (actor.id === target.id) return false
   if (target.status !== 'active' || isChairAccount(target) || isAdminAccount(target)) return false
   if (!target.roles.includes('prof')) return false
+  if (!managesTargetOrg(actor, target)) return false
 
-  if (isSuperAdmin(actor)) return true
-  if (isOffice(actor)) return true
-
-  return false
+  return true
 }
 
 export function accountCapabilities(
-  actor: AdminActorShape,
-  target: AdminTargetShape,
+  actor: AdminActorWithOrgs,
+  target: AdminTargetWithOrgs,
 ): AccountCapabilities {
   const grantableRoles = ROLE_KEYS.filter((role) => canGrant(actor, target, role))
 

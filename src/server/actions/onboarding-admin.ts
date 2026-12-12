@@ -7,8 +7,8 @@ import { canCreateRole } from '@/components/admin/permissions'
 import { affiliationText } from '@/components/onboarding/admin-copy'
 import { env } from '@/lib/env'
 import { escapeHtml } from '@/lib/escape-html'
-import { isFacultyRole, needsLinuxAccount, roleLabel } from '@/lib/onboarding'
-import { isPrivileged, isRoleKey, type RoleKey } from '@/lib/rbac'
+import { isFacultyRole, needsLinuxAccount, orgMemberTypeForRole, roleLabel } from '@/lib/onboarding'
+import { isPrivileged, isRoleKey } from '@/lib/rbac'
 import { encryptField } from '@/lib/secure-fields'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
@@ -23,7 +23,7 @@ import {
   validateLinuxUsername,
   validateSshPublicKey,
 } from '@/server/services/provisioning'
-import type { OnboardingApplicationRow } from '@/types/database'
+import type { OnboardingApplicationRow, TablesInsert } from '@/types/database'
 
 /**
  * Office decisions on the public onboarding intake.
@@ -39,8 +39,6 @@ import type { OnboardingApplicationRow } from '@/types/database'
 export type OnboardingActionResult =
   | { ok: true; message: string }
   | { ok: false; message: string }
-
-const ADMIN_ROLES: readonly RoleKey[] = ['super_admin', 'chair', 'office']
 
 const UUID = z.uuid('Choose a valid application.')
 const approveSchema = z.object({
@@ -83,7 +81,16 @@ async function requireOnboardingStaff(
     return { ok: false, message: 'Your account is not active.' }
   }
 
-  if (!session.roles.some((role) => ADMIN_ROLES.includes(role))) {
+  // Seat authority, not rank: once an org has a live seat the legacy global
+  // grant stops administering it (`0045` §4). A platform super_admin stays
+  // outside the org plane.
+  const platformAdmin = session.roles.includes('super_admin')
+  const orgAdmin = session.orgs.some((org) => org.office || org.chair)
+  const legacyAdmin =
+    session.orgs.length === 0 &&
+    session.orgId === null &&
+    session.roles.some((role) => role === 'office' || role === 'chair')
+  if (!platformAdmin && !orgAdmin && !legacyAdmin) {
     return {
       ok: false,
       message: 'Only the office, the chair or an administrator may decide applications.',
@@ -534,58 +541,107 @@ export async function approveOnboardingApplication(
   // ── Profile ───────────────────────────────────────────────────────────────
   const groupCode = row.group_code?.trim().toUpperCase() || null
 
-  const { error: profileError } = await admin.from('profiles').upsert(
-    {
-      id: userId,
-      email: row.institute_email,
-      full_name: row.full_name,
-      personal_email: row.personal_email,
-      role_title: roleLabel(row.role_key),
-      department: affiliationText(row.affiliation, row.affiliation_other),
-      roll_number: row.roll_number,
-      employee_id: row.employee_id,
-      academic_rank: row.academic_rank,
-      affiliation: row.affiliation,
-      affiliation_other: row.affiliation_other,
-      research_domains: row.research_domains,
-      office_location: row.office_location,
-      webpage: row.webpage,
-      group_code: groupCode,
-      linux_username: row.linux_username,
-      ssh_public_key: row.ssh_public_key,
-      compute_tier: row.compute_tier,
-      tools: row.tools,
-      lab_desk: row.lab_desk,
-      prior_institution: row.prior_institution,
-      highest_degree: row.highest_degree,
-      orcid: row.orcid,
-      google_scholar: row.google_scholar,
-      software_other: row.software_other,
-      photo_path: row.photo_path,
-      id_card_path: row.id_card_path,
-      joined_on: row.joined_on ?? today,
-      tenure_end: row.tenure_end,
-      funding_source: row.funding_source,
-      group_id: row.group_id,
-      date_of_birth: row.date_of_birth,
-      gender: profileGender(row.gender),
-      // The form's "unknown" has no profiles equivalent; null is the profile-wide unknown.
-      blood_group: row.blood_group === 'unknown' ? null : row.blood_group,
-      current_residence: row.current_residence,
-      ta_guide_id: row.ta_guide_id ?? row.guide_id,
-      group_admin: row.group_admin,
-      status: 'active',
-      consent_at: now,
-      phone_enc: encryptField(row.phone),
-      address_enc: encryptField(row.current_residence),
-      emergency_contact_enc: emergencyCiphertext(row),
-    },
-    { onConflict: 'id' },
-  )
+  // An application created before 0045 has no org; the only seeded unit is
+  // CQST, so resolve it once and use it for both the profile and the membership.
+  let orgId = row.org_id
+  if (!orgId) {
+    const { data: unit } = await admin
+      .from('org_units')
+      .select('id')
+      .eq('code', 'CQST')
+      .maybeSingle()
+    orgId = unit?.id ?? null
+  }
+
+  // `org_id` arrives with 0045 but is not in the generated profile row type yet,
+  // so it is part of the object without widening that type.
+  const profileRow = {
+    id: userId,
+    email: row.institute_email,
+    full_name: row.full_name,
+    personal_email: row.personal_email,
+    role_title: roleLabel(row.role_key),
+    department: affiliationText(row.affiliation, row.affiliation_other),
+    roll_number: row.roll_number,
+    employee_id: row.employee_id,
+    academic_rank: row.academic_rank,
+    affiliation: row.affiliation,
+    affiliation_other: row.affiliation_other,
+    research_domains: row.research_domains,
+    office_location: row.office_location,
+    webpage: row.webpage,
+    group_code: groupCode,
+    linux_username: row.linux_username,
+    ssh_public_key: row.ssh_public_key,
+    compute_tier: row.compute_tier,
+    tools: row.tools,
+    lab_desk: row.lab_desk,
+    prior_institution: row.prior_institution,
+    highest_degree: row.highest_degree,
+    orcid: row.orcid,
+    google_scholar: row.google_scholar,
+    software_other: row.software_other,
+    photo_path: row.photo_path,
+    id_card_path: row.id_card_path,
+    joined_on: row.joined_on ?? today,
+    tenure_end: row.tenure_end,
+    funding_source: row.funding_source,
+    group_id: row.group_id,
+    date_of_birth: row.date_of_birth,
+    gender: profileGender(row.gender),
+    // The form's "unknown" has no profiles equivalent; null is the profile-wide unknown.
+    blood_group: row.blood_group === 'unknown' ? null : row.blood_group,
+    current_residence: row.current_residence,
+    ta_guide_id: row.ta_guide_id ?? row.guide_id,
+    group_admin: row.group_admin,
+    status: 'active' as const,
+    consent_at: now,
+    phone_enc: encryptField(row.phone),
+    address_enc: encryptField(row.current_residence),
+    emergency_contact_enc: emergencyCiphertext(row),
+    ...(orgId ? { org_id: orgId } : {}),
+  }
+
+  const { error: profileError } = await admin
+    .from('profiles')
+    // `org_id` is applied by 0045 but is not in the generated profile row type;
+    // the cast documents that one extra, server-written column.
+    .upsert(profileRow as TablesInsert<'profiles'>, { onConflict: 'id' })
 
   if (profileError) {
     await discardNewUser()
     return { ok: false, message: profileError.message }
+  }
+
+  // ── Org membership ────────────────────────────────────────────────────────
+  // A profile home org is not authority; `org_memberships` is. Recording the
+  // membership here is what lets the new account read its org under RLS and
+  // hold a seat later. A failure is a warning: the account is already usable
+  // through the legacy home-org fallback.
+  if (orgId) {
+    const { data: currentPrimary } = await admin
+      .from('org_memberships')
+      .select('id')
+      .eq('user_id', userId)
+      .eq('is_primary', true)
+      .eq('status', 'active')
+      .maybeSingle()
+
+    const { error: membershipError } = await admin
+      .from('org_memberships')
+      .insert({
+        org_id: orgId,
+        user_id: userId,
+        member_type: orgMemberTypeForRole(row.role_key),
+        is_primary: !currentPrimary,
+        status: 'active',
+      })
+
+    if (membershipError && membershipError.code !== '23505') {
+      warnings.push(stepError(membershipError, 'Org membership') ?? '')
+    }
+  } else {
+    warnings.push('No organisation was recorded; assign one before the account can act in an org.')
   }
 
   // The directory shows a public avatar; the record copy stays in `documents`.

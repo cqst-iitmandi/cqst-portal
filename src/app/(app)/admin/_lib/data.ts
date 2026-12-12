@@ -2,6 +2,7 @@ import 'server-only'
 
 import { isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { loadOrgsForUsers } from '@/server/queries/org-context'
 import type { Json, ProfileStatus } from '@/types/database'
 
 /**
@@ -24,6 +25,8 @@ export interface AdminAccount {
   lastSeenAt: string | null
   createdAt: string
   roles: RoleKey[]
+  /** Active org memberships; `null` when the org layer is unavailable. */
+  orgIds: readonly string[] | null
 }
 
 export interface AdminRoleGrant {
@@ -153,6 +156,7 @@ export async function listAccounts(
     data.map((profile) => profile.id),
     options.canReadRoles,
   )
+  const orgs = await loadOrgsForUsers(data.map((profile) => profile.id))
 
   return data.map((profile) => ({
     id: profile.id,
@@ -165,6 +169,7 @@ export async function listAccounts(
     lastSeenAt: profile.last_seen_at,
     createdAt: profile.created_at,
     roles: roles.get(profile.id) ?? [],
+    orgIds: orgs ? (orgs.get(profile.id)?.orgIds ?? []) : null,
   }))
 }
 
@@ -255,6 +260,8 @@ export async function getAccountDetail(
 
   sortRoles(liveRoles)
 
+  const orgs = await loadOrgsForUsers([userId])
+
   return {
     id: profile.id,
     email: profile.email,
@@ -268,6 +275,7 @@ export async function getAccountDetail(
     createdAt: profile.created_at,
     updatedAt: profile.updated_at,
     roles: liveRoles,
+    orgIds: orgs ? (orgs.get(userId)?.orgIds ?? []) : null,
     roleGrants,
     audit: audit.map((row) => ({
       id: row.id,

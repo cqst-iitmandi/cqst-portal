@@ -14,6 +14,10 @@ the old `docs/MULTI_ORG.md` draft wins.
 
 - CQST is the only active org. `org_id = CQST` on every existing row.
 - No other school/centre is seeded, no account is created, no static mailbox is configured.
+- **Deans, Director, Registrar, Senate and anything above chair are out of platform scope.**
+  The platform stops at students, school/centre office, chair, guide/PI and the platform
+  super-admin. No dean role, queue, actor or routing is implemented. A printed forwarding
+  note may exist, but it is not an approval step.
 - `super_admin` is the platform/developer/account-administration role. It is **not** a
   data superuser: it does not get academic queues or org records by default.
 - Chair and office see **only their own org's people and records**.
@@ -80,6 +84,17 @@ PhD, iPhD, joint PhD, M.Tech, M.Tech (R), postdoc:
   record; the chair is the final signature.
 - The guide is responsible for the scholar's academic programme; the **thesis guide is the
   main guide**.
+- **Deans are out of scope.** For leave types the ordinance formally routes to the Dean
+  (Academics) — medical, maternity, paternity — the platform records the chair's
+  endorsement and prints the external sanctioning authority on the record. It does not
+  create a dean account, queue or approval step. The record must not claim the chair is
+  the institute sanction when the ordinance says otherwise.
+- The official leave rules apply: **10 days' advance notice** where required, and the
+  scholar must not leave campus before sanction. The platform enforces the date and
+  notice rules it can enforce; the physical departure is an institute matter.
+- **TA Supervisor is a recommender, not a decision stage.** If a TA supervisor/incharge
+  is named, they are notified and their approval is recorded, but they do not replace the
+  guide/chair authority for the leave.
 
 ### Course-based students
 
