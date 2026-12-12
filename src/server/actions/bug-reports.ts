@@ -293,6 +293,23 @@ export async function updateBugReportAction(input: unknown): Promise<BugReportAc
 
   if (!existing) return { ok: false, message: 'That bug report could not be found.' }
 
+  const allowedNext: Record<string, readonly string[]> = {
+    open: ['triaged', 'in_progress', 'resolved', 'closed'],
+    triaged: ['in_progress', 'resolved', 'closed'],
+    in_progress: ['resolved', 'closed'],
+    resolved: ['closed', 'open'],
+    closed: ['open'],
+  }
+  if (
+    existing.status !== status &&
+    !(allowedNext[existing.status] ?? []).includes(status)
+  ) {
+    return {
+      ok: false,
+      message: `A ${existing.status.replace('_', ' ')} report cannot move straight to ${status.replace('_', ' ')}.`,
+    }
+  }
+
   const resolvedAt =
     status === 'resolved'
       ? new Date().toISOString()
@@ -408,7 +425,7 @@ export async function reopenOwnBugAction(input: unknown): Promise<BugReportActio
 
   const { error } = await supabase
     .from('bug_reports')
-    .update({ status: 'open', resolved_at: null, updated_at: new Date().toISOString() })
+    .update({ status: 'open', resolved_at: null, resolution_note: null, updated_at: new Date().toISOString() })
     .eq('id', existing.id)
 
   if (error) return { ok: false, message: error.message }

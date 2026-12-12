@@ -27,6 +27,10 @@ if [ -z "$PUBLISHABLE" ] || [ -z "$SECRET" ]; then
 fi
 
 SIGNING="$(node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))")"
+FIELD_KEY="$(node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))")"
+CRON="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
+PREVIEW="$(node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))")"
+PROBE="$(node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))")"
 VAPID="$(node -e "const k=require('web-push').generateVAPIDKeys();console.log(k.publicKey+' '+k.privateKey)")"
 VAPID_PUBLIC="$(echo "$VAPID" | cut -d' ' -f1)"
 VAPID_PRIVATE="$(echo "$VAPID" | cut -d' ' -f2)"
@@ -39,6 +43,10 @@ SUPABASE_SECRET_KEY=${SECRET}
 
 NEXT_PUBLIC_APP_URL=${PUBLIC_URL}
 APP_SIGNING_SECRET=${SIGNING}
+FIELD_ENCRYPTION_KEY=${FIELD_KEY}
+CRON_SECRET=${CRON}
+EMAIL_PREVIEW_SECRET=${PREVIEW}
+MAIL_PROBE_SECRET=${PROBE}
 ALLOWED_EMAIL_DOMAINS=iitmandi.ac.in,students.iitmandi.ac.in
 
 EMAIL_FROM_NAME=CQST IIT Mandi — Portal

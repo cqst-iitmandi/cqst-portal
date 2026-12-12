@@ -41,7 +41,12 @@ const MAX_PDF_BYTES = 10 * 1024 * 1024
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 
 function todayISO(): string {
-  return new Date().toISOString().slice(0, 10)
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
 }
 
 function isCentre(roles: readonly RoleKey[]): boolean {
@@ -81,6 +86,7 @@ async function isAdvisorOf(actorId: string, scholarId: string): Promise<boolean>
     .select('id, effective_from, effective_to')
     .eq('student_id', scholarId)
     .eq('advisor_id', actorId)
+    .eq('status', 'accepted')
     .lte('effective_from', today)
     .order('effective_from', { ascending: false })
     .limit(5)

@@ -63,7 +63,7 @@ Roles now cover `super_admin`, `chair`, `prof`, `resources_manager`, `office`, `
 | Item | State |
 |---|---|
 | Nightly backup timer | Script exists (`deploy/backup.sh`); **systemd timer not installed** |
-| GitHub auto-deploy | Workflow exists; **repo secrets not set**, so it skips |
+| GitHub auto-deploy | CI runs typecheck/lint/unit/build/RLS; **auto-deploy is not configured** |
 | Postgres port exposure | 54322 binds `0.0.0.0`; restrict by firewall if needed |
 | Secrets rotation | SSH password and Gmail App Password have appeared in chat; rotate |
 
@@ -71,7 +71,7 @@ Roles now cover `super_admin`, `chair`, `prof`, `resources_manager`, `office`, `
 
 - Unit tests (`npm test`): 209 tests covering leave policy (IIT Mandi `4706-13` rules, Aug 1 AY, H1/H2, 10-day advance notice, 21-day stretch cap, no-clubbing, weekend/holiday bridge exemption, separate Medical/Maternity/Paternity pools, project-staff 20-day entitlement, half-day retirement), booking policy and recurrence expansion, provisioning script safety, office-request filtering, access matrix (all roles including `mtech_coursework`, `intern`, `iphd`, `joint_phd`, `postdoc` and `resources_manager`), RBAC helpers, admin permissions, crypto, hash chain, email rendering, group mail, HTML escaping.
 - Automated RLS verification suite (`tests/rls/rls-suite.mjs`): 29 checks exercising allow **and** deny paths across all roles and profile states, including the operational tables (calendar, tasks, tickets, resources, compute, minutes, invites, chat, office requests), onboarding intake, committees, progress reports, TA history, office raise-back, returned-leave resubmission, public events and the leave exemption arithmetic.
-- Playwright smoke tests: sign-in page, anonymous redirects, security headers.
+- Playwright smoke tests: **not wired yet** (no config or `tests/e2e/` in this repo).
 
 ## Known defects fixed during the build
 

@@ -1,9 +1,8 @@
 'use client'
 
 import { usePathname } from 'next/navigation'
-import { Bell, Search } from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { Kbd } from '@/components/ui/kbd'
+import Link from 'next/link'
+import { Search } from 'lucide-react'
 import { BrandMarks } from './brand-header'
 import { MobileNav } from './mobile-nav'
 import { navLabelForPath, type Role } from './nav-config'
@@ -39,29 +38,15 @@ export function Topbar({ user }: { user: TopbarUser }) {
           </h1>
         </div>
 
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-label="Search the portal"
-          title="Search (Command K)"
-          className="hidden gap-2 px-2.5 font-normal text-ink-400 sm:inline-flex"
+        <Link
+          href="/directory"
+          aria-label="Search the directory"
+          title="Search the directory"
+          className="hidden items-center gap-2 rounded-xs px-2.5 py-1.5 text-[12px] text-ink-400 transition-colors duration-150 hover:bg-ink-50 hover:text-ink sm:inline-flex"
         >
           <Search aria-hidden="true" strokeWidth={1.75} className="size-4" />
-          <span className="hidden text-[12px] md:inline">Search</span>
-          <Kbd className="hidden md:inline-flex">⌘K</Kbd>
-        </Button>
-
-        <button
-          type="button"
-          aria-label="Notifications, 3 unread"
-          className="relative flex size-9 items-center justify-center rounded-xs text-ink-500 transition-colors duration-150 hover:bg-ink-50 hover:text-ink"
-        >
-          <Bell aria-hidden="true" strokeWidth={1.75} className="size-[18px]" />
-          <span
-            aria-hidden="true"
-            className="absolute right-2 top-2 size-1.5 rounded-full bg-gold"
-          />
-        </button>
+          <span className="hidden md:inline">Search</span>
+        </Link>
 
         <span aria-hidden="true" className="mx-1 h-6 w-px bg-line" />
 

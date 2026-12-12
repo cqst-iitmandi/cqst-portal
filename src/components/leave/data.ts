@@ -208,7 +208,13 @@ export async function readBalance(
     p_year: year,
   })
 
-  if (error || data === null) return defaultBalance()
+  if (error) {
+    // Never fall back to a fabricated 30/0/0 balance: it disables every quota
+    // and overlap check and tells the applicant a wrong number.
+    throw new Error('Could not read the leave balance. Try again.')
+  }
+
+  if (data === null) return defaultBalance()
 
   const parsed = balanceSummarySchema.safeParse(data)
   if (!parsed.success) return defaultBalance()
@@ -240,12 +246,16 @@ export async function readTypeUsage(
   leaveType: string,
   academicYear: string,
 ): Promise<TypeUsage> {
-  const { data } = await client
+  const { data, error } = await client
     .from('leave_requests')
     .select('academic_year, total_days')
     .eq('applicant_id', applicantId)
     .eq('leave_type', leaveType)
     .in('status', [...USAGE_STATUSES])
+
+  if (error) {
+    throw new Error('Could not read prior leave usage. Try again.')
+  }
 
   let ayDays = 0
   let lifetimeCount = 0
@@ -317,7 +327,10 @@ export async function listLeaveRequests(
     .limit(options.limit ?? 100)
     .overrideTypes<LeaveRequestCompatRow[], { merge: false }>()
 
-  if (error || !data) return []
+  if (error) {
+    throw new Error('Could not load leave records. Try again.')
+  }
+  if (!data) return []
   return data.map(mapLeaveRow)
 }
 
@@ -335,7 +348,10 @@ export async function readLiveWindows(
 
   if (ignoreId) query = query.neq('id', ignoreId)
 
-  const { data } = await query
+  const { data, error } = await query
+  if (error) {
+    throw new Error('Could not read existing leave. Try again.')
+  }
   return (data ?? []).map((row) => ({
     id: row.id,
     startsOn: row.starts_on,
@@ -628,14 +644,16 @@ export function mayDecide(facts: AuthorityFacts): boolean {
   const isProf = hasAnyRole(facts.roles, ['prof'])
 
   if (facts.stage === 2) {
-    return isChair || facts.isChairDelegate || (Boolean(facts.isTimeBased) && isOffice)
+    // The final decision is the chair's. `emergency_exception` only waives
+    // advance notice; it no longer lets the office decide at this stage.
+    return isChair || facts.isChairDelegate
   }
   if (facts.stage !== 1) return false
 
   if (isChair) return true
   if (facts.isDelegate) return true
   if (facts.applicantIsFaculty) return isOffice
-  if (isOffice && (facts.isAdvisee || facts.isTimeBased)) return true
+  if (isOffice && facts.isAdvisee) return true
   return isProf && facts.isAdvisee
 }
 
@@ -700,6 +718,7 @@ export async function applicantFacts(
     .from('advisor_assignments')
     .select('advisor_id, effective_to')
     .eq('student_id', applicantId)
+    .eq('status', 'accepted')
     .lte('effective_from', today)
 
   const activeAdvisorIds = new Set(

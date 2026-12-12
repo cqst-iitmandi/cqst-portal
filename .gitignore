@@ -44,3 +44,7 @@ supabase/.temp
 
 # assets kept for reference during branding
 _assets/
+
+# graphify knowledge-graph output
+graphify-out/
+

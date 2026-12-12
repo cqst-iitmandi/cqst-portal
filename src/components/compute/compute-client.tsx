@@ -105,10 +105,12 @@ export function SubmitComputeJobForm() {
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           placeholder="Job title (e.g. VQE Circuit Simulation)"
+          aria-label="Job title"
         />
         <select
           value={priority}
           onChange={(e) => setPriority(e.target.value as typeof priority)}
+          aria-label="Job priority"
           className="rounded-xs border border-line bg-paper px-3 py-2 text-[13px] text-ink"
         >
           <option value="low">Low priority</option>
@@ -118,8 +120,9 @@ export function SubmitComputeJobForm() {
       </div>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div>
-          <label className="mb-1 block text-[11px] text-ink-500">CPU cores (max 96)</label>
+          <label htmlFor="compute-cpu" className="mb-1 block text-[11px] text-ink-500">CPU cores (max 96)</label>
           <Input
+            id="compute-cpu"
             type="number"
             min={1}
             max={96}
@@ -128,8 +131,9 @@ export function SubmitComputeJobForm() {
           />
         </div>
         <div>
-          <label className="mb-1 block text-[11px] text-ink-500">GPUs (0 or 1 · 8 GB)</label>
+          <label htmlFor="compute-gpu" className="mb-1 block text-[11px] text-ink-500">GPUs (0 or 1 · 8 GB)</label>
           <Input
+            id="compute-gpu"
             type="number"
             min={0}
             max={1}
@@ -138,8 +142,9 @@ export function SubmitComputeJobForm() {
           />
         </div>
         <div>
-          <label className="mb-1 block text-[11px] text-ink-500">RAM GB (max 22)</label>
+          <label htmlFor="compute-ram" className="mb-1 block text-[11px] text-ink-500">RAM GB (max 22)</label>
           <Input
+            id="compute-ram"
             type="number"
             min={1}
             max={22}
@@ -148,8 +153,9 @@ export function SubmitComputeJobForm() {
           />
         </div>
         <div>
-          <label className="mb-1 block text-[11px] text-ink-500">Est. hours</label>
+          <label htmlFor="compute-hours" className="mb-1 block text-[11px] text-ink-500">Est. hours</label>
           <Input
+            id="compute-hours"
             type="number"
             min={0.5}
             step={0.5}
@@ -165,6 +171,7 @@ export function SubmitComputeJobForm() {
         value={commandSummary}
         onChange={(e) => setCommandSummary(e.target.value)}
         placeholder="Command to run (e.g. cd ~/pavan/code && ~/miniconda3/bin/python train.py)"
+        aria-label="Command to run"
       />
       <p className="text-[11px] text-ink-400">
         Fair-use limits enforced automatically: 75% ceiling (96/128 threads, 22/30 GiB RAM),
@@ -188,6 +195,7 @@ export function ComputeJobActions({
   const router = useRouter()
   const [pending, startTransition] = useTransition()
   const [logText, setLogText] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
 
   function onViewLog() {
     startTransition(async () => {
@@ -197,8 +205,13 @@ export function ComputeJobActions({
   }
 
   function onCancel() {
+    setError(null)
     startTransition(async () => {
-      await cancelComputeJobAction(jobId)
+      const result = await cancelComputeJobAction(jobId)
+      if (!result.ok) {
+        setError(result.message)
+        return
+      }
       router.refresh()
     })
   }
@@ -220,6 +233,11 @@ export function ComputeJobActions({
           {logText}
         </pre>
       ) : null}
+      {error ? (
+        <p role="alert" className="text-[12px] text-danger">
+          {error}
+        </p>
+      ) : null}
     </div>
   )
 }
@@ -235,41 +253,54 @@ export function ComputeManagerControls({
   const [pending, startTransition] = useTransition()
   const [status, setStatus] = useState(currentStatus)
   const [scheduledStart, setScheduledStart] = useState('')
+  const [error, setError] = useState<string | null>(null)
 
   function onUpdate() {
+    setError(null)
     startTransition(async () => {
-      await updateComputeJobAction({
+      const result = await updateComputeJobAction({
         jobId,
         status,
         scheduledStart: scheduledStart || undefined,
       })
+      if (!result.ok) {
+        setError(result.message)
+        return
+      }
       router.refresh()
     })
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <Input
-        type="datetime-local"
-        value={scheduledStart}
-        onChange={(e) => setScheduledStart(e.target.value)}
-        className="w-44 text-[12px]"
-      />
-      <select
-        value={status}
-        onChange={(e) => setStatus(e.target.value)}
-        className="rounded-xs border border-line bg-paper px-2 py-1.5 text-[12px] text-ink"
-      >
-        <option value="queued">Queued</option>
-        <option value="scheduled">Scheduled</option>
-        <option value="running">Running</option>
-        <option value="completed">Completed</option>
-        <option value="failed">Failed</option>
-        <option value="cancelled">Cancelled</option>
-      </select>
-      <Button size="sm" variant="outline" disabled={pending} onClick={onUpdate}>
-        Update
-      </Button>
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          type="datetime-local"
+          value={scheduledStart}
+          onChange={(e) => setScheduledStart(e.target.value)}
+          className="w-44 text-[12px]"
+        />
+        <select
+          value={status}
+          onChange={(e) => setStatus(e.target.value)}
+          className="rounded-xs border border-line bg-paper px-2 py-1.5 text-[12px] text-ink"
+        >
+          <option value="queued">Queued</option>
+          <option value="scheduled">Scheduled</option>
+          <option value="running">Running</option>
+          <option value="completed">Completed</option>
+          <option value="failed">Failed</option>
+          <option value="cancelled">Cancelled</option>
+        </select>
+        <Button size="sm" variant="outline" disabled={pending} onClick={onUpdate}>
+          Update
+        </Button>
+      </div>
+      {error ? (
+        <p role="alert" className="text-[12px] text-danger">
+          {error}
+        </p>
+      ) : null}
     </div>
   )
 }

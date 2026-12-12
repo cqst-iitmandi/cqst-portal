@@ -197,7 +197,10 @@ export async function GET(): Promise<Response> {
     .order('created_at', { ascending: false })
     .limit(5000)
 
-  if (error) return new Response(error.message, { status: 500 })
+  if (error) {
+    console.error('onboarding export query failed:', error.message)
+    return new Response('The export could not be generated.', { status: 500 })
+  }
 
   const personIds = [
     ...new Set(

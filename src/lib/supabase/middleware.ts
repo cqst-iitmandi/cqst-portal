@@ -2,6 +2,7 @@ import { createServerClient } from '@supabase/ssr'
 import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { NextResponse, type NextRequest } from 'next/server'
 
+import { isPrivileged, isRoleKey, type RoleKey } from '@/lib/rbac'
 import type { Database } from '@/types/database'
 
 /**
@@ -13,12 +14,14 @@ import type { Database } from '@/types/database'
  *      never use `getSession()` here, it trusts the cookie without verifying it).
  *   2. Sign out and redirect `blocked` or `suspended` accounts on the response
  *      so cookies are cleared immediately (Server Components cannot clear cookies).
- *   3. Send anonymous visitors away from protected areas, and signed-in
- *      visitors away from `/login` (unless `?error=blocked|suspended`).
+ *   3. Send anonymous visitors away from protected areas, signed-in visitors away
+ *      from `/login`, and an AAL1 session away from every privileged surface.
  *
- * Deliberately no CSP and no AAL/MFA gate: CSP is issued in `next.config.ts`,
- * and the MFA challenge needs the profile's roles and feature flags. Both live
- * in the `(app)` layout and `requirePageAccess()` guards.
+ * The AAL2 gate lives here, at the boundary, so a privileged page, a Server
+ * Action POST and an API export are all covered. Previously it existed only in
+ * `requirePageAccess()` and a couple of route handlers, so a password-only
+ * session could call the leave/claims exports or a server action directly.
+ * CSP is issued in `next.config.ts`.
  */
 
 /** Everything that requires a session. */
@@ -39,6 +42,9 @@ export const PROTECTED_PREFIXES = [
   '/compute',
   '/tasks',
   '/chat',
+  '/progress',
+  '/requests',
+  '/bugs',
   '/admin',
   '/profile',
   '/guide',
@@ -160,6 +166,47 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
     const loginUrl = new URL(LOGIN_PATH, request.url)
     loginUrl.searchParams.set('next', `${pathname}${search}`)
     return withRefreshedCookies(NextResponse.redirect(loginUrl), response)
+  }
+
+  if (isAuthenticated && userId && isProtectedPath(pathname)) {
+    const onMfaPath = pathname === '/mfa' || pathname.startsWith('/mfa/')
+
+    if (!onMfaPath) {
+      const [{ data: roleRows }, aalResult, { data: mfaFlag }] = await Promise.all([
+        supabase.from('user_roles').select('role_key, expires_at').eq('user_id', userId),
+        supabase.auth.mfa.getAuthenticatorAssuranceLevel().catch(() => ({
+          data: null,
+          error: null,
+        })),
+        supabase
+          .from('feature_flags')
+          .select('enabled')
+          .eq('key', 'policy.mfa_required')
+          .maybeSingle(),
+      ])
+
+      const roles: RoleKey[] = (roleRows ?? [])
+        .filter((row) => row.expires_at === null || Date.parse(row.expires_at) > Date.now())
+        .map((row) => row.role_key)
+        .filter(isRoleKey)
+
+      const aalData = aalResult.data
+      const enrolled = aalData?.nextLevel === 'aal2'
+      const flagEnabled = mfaFlag ? Boolean(mfaFlag.enabled) : true
+      const required = enrolled || (flagEnabled && isPrivileged(roles))
+
+      if (required && aalData?.currentLevel !== 'aal2') {
+        if (pathname.startsWith('/api/')) {
+          return NextResponse.json(
+            { ok: false, error: 'Complete two-factor authentication first.' },
+            { status: 403 },
+          )
+        }
+        const mfaUrl = new URL('/mfa', request.url)
+        mfaUrl.searchParams.set('next', `${pathname}${search}`)
+        return withRefreshedCookies(NextResponse.redirect(mfaUrl), response)
+      }
+    }
   }
 
   const authError = searchParams.get('error')

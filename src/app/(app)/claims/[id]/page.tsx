@@ -7,6 +7,7 @@ import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
 import { ClaimDecisionForm } from '@/components/claims/claim-decision-form'
+import { ResubmitClaimButton } from '@/components/claims/resubmit-claim-button'
 import { CLAIM_COPY } from '@/components/claims/copy'
 import {
   canDecideClaim,
@@ -68,7 +69,7 @@ export default async function ClaimDetailPage({
   const { data: claim } = await supabase
     .from('claims')
     .select(
-      'id, ref, kind, scheme, title, purpose, incurred_on, total_amount, status, submitted_at, decision_note, claimant_id, raised_by, on_behalf_of, raised_by_note, stage, route',
+      'id, ref, kind, scheme, title, purpose, incurred_on, total_amount, status, submitted_at, decision_note, claimant_id, raised_by, on_behalf_of, raised_by_note, stage, route, returned_at, resubmitted_at',
     )
     .eq('id', id)
     .maybeSingle()
@@ -101,6 +102,13 @@ export default async function ClaimDetailPage({
 
   const finalStage = isFinalStage(claim.route, claim.stage)
   const stageTotal = stageCount(claim.route)
+
+  const awaitingResubmit =
+    claim.claimant_id === session.id &&
+    claim.status === 'submitted' &&
+    Boolean(claim.returned_at) &&
+    (!claim.resubmitted_at ||
+      Date.parse(claim.resubmitted_at) < Date.parse(claim.returned_at ?? ''))
 
   const { data: items } = await supabase
     .from('claim_items')
@@ -196,6 +204,8 @@ export default async function ClaimDetailPage({
           ) : null}
         </div>
       ) : null}
+
+      {awaitingResubmit ? <ResubmitClaimButton claimId={claim.id} /> : null}
 
       {canDecide ? (
         <Card>

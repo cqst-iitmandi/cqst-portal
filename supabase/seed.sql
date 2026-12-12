@@ -69,6 +69,22 @@ on conflict (key) do update
       sort_order                   = excluded.sort_order,
       active                       = excluded.active;
 
+-- Keep the seed idempotent with migrations 0024/0037: the upsert above resets
+-- `applicable_roles` to the original lists, so re-apply the new scholar roles.
+update public.leave_types
+set applicable_roles = array_append(applicable_roles, 'postdoc')
+where applicable_roles is not null
+  and 'phd' = any(applicable_roles)
+  and not ('postdoc' = any(applicable_roles));
+
+update public.leave_types
+   set applicable_roles = (
+     select array_agg(distinct role_key order by role_key)
+     from unnest(applicable_roles || array['iphd', 'joint_phd', 'mtech_coursework']) as role_key
+   )
+ where applicable_roles is not null
+   and 'phd' = any(applicable_roles);
+
 -- -----------------------------------------------------------------------------
 --  Settings — thresholds and timings live in the database so policy can change
 --  without a deploy (PLAN §4.2.4, §4.3, §4.4, §5.6, §13).

@@ -8,7 +8,7 @@ Working rules for anyone (human or agent) changing this repository. Read [docs/P
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Rendering     | Server Components by default. Add `'use client'` only for genuine interaction (calendar grid, command palette, composer, date pickers).                                                                                                  |
 | Mutations     | One `'use server'` file per domain under `src/server/actions/`. Every action begins with `requireUser()` or `requirePermission(...)`, then a Zod `safeParse` — never trust a `userId`, role, date total or status from the request body. |
-| Reads         | Typed queries in `src/server/queries/`, returning narrow shapes. Never `select('*')`.                                                                                                                                                    |
+| Reads         | Narrow, explicit column lists. Shared read helpers sit beside their feature; cross-module helpers live in `src/server/queries/`. Never `select('*')`.                                                                                   |
 | Types         | No `any`. No non-null assertions to silence the compiler; narrow instead. `unknown` at boundaries, parsed by Zod.                                                                                                                        |
 | Database      | RLS is deny-by-default: `ENABLE` + `FORCE ROW LEVEL SECURITY` on every table, explicit policies per operation. The service-role key stays inside `server-only` modules.                                                                  |
 | Authorisation | Use `app.has_role()`, `app.is_advisor_of()`, `app.can_view_leave()`, `app.rank()` in policies; mirror the same checks in actions, but treat Postgres as the authority.                                                                   |
@@ -31,7 +31,7 @@ Do not edit files outside your area without coordinating with the owner. Conflic
 | Server layer     | `src/server/**`                                                                                                                                                             | Actions, queries, services, email adapters, auth guards         |
 | Email templates  | `src/emails/**`                                                                                                                                                             | React Email components + registry                               |
 | Database         | `supabase/**`                                                                                                                                                               | Migrations, seed, SQL functions                                 |
-| DX, docs, tests  | `eslint.config.mjs`, `prettier.config.mjs`, `vitest.config.ts`, `playwright.config.ts`, `.github/**`, `.editorconfig`, `README.md`, `AGENTS.md`, `docs/**`, `tests/unit/**` | CI, lint/format, unit tests, documentation                      |
+| DX, docs, tests  | `eslint.config.mjs`, `prettier.config.mjs`, `vitest.config.mts`, `.github/**`, `.editorconfig`, `README.md`, `AGENTS.md`, `docs/**`, `tests/unit/**`, `tests/rls/**` | CI, lint/format, unit tests, RLS suite, documentation |
 | Approved plan    | `docs/PLAN.md`                                                                                                                                                              | Read-only; changes require sign-off                             |
 
 ## Adding a migration
@@ -69,7 +69,7 @@ A change is done when all of these pass locally and in CI:
 - [ ] No secret, token, raw `.eml` or personal data added to the repository or to an email body.
 - [ ] Docs updated if behaviour, env vars, scripts or schema changed.
 
-E2E (`npm run test:e2e`) is expected for flows that cross the browser and the server; CI runs it when specs exist under `tests/e2e/`.
+E2E is not wired yet: there is no Playwright config or `tests/e2e/` directory. Do not claim an E2E gate until one exists.
 
 ## Local quality loop
 
@@ -77,7 +77,7 @@ E2E (`npm run test:e2e`) is expected for flows that cross the browser and the se
 npm run typecheck
 npm run lint
 npm test
-npm run test:e2e        # requires the dev server or the configured webServer
+npm run test:e2e        # not available yet — no Playwright config in this repo
 ```
 
 <!-- BEGIN:nextjs-agent-rules -->

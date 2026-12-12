@@ -164,6 +164,11 @@ export async function GET(request: Request): Promise<Response> {
   if (session.status === 'blocked' || session.status === 'suspended') {
     return new Response('This account cannot export records.', { status: 403 })
   }
+  if (session.mfaRequired && session.aal !== 'aal2') {
+    return new Response('Complete two-factor authentication before exporting.', {
+      status: 403,
+    })
+  }
   if (!hasAnyRole(session.roles, ['super_admin', 'chair', 'office'])) {
     return new Response('Only the office, chair or a super admin may export bills.', {
       status: 403,
@@ -211,8 +216,8 @@ export async function GET(request: Request): Promise<Response> {
   try {
     data = await buildClaimsExport(range)
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Export failed.'
-    return new Response(message, { status: 500 })
+    console.error('claims export failed:', error instanceof Error ? error.message : error)
+    return new Response('The export could not be generated.', { status: 500 })
   }
 
   const xml = workbookXml(data)

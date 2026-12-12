@@ -40,6 +40,18 @@ function makeItem(key: string): ItemDraft {
   }
 }
 
+/**
+ * `crypto.randomUUID` exists only in a secure context, and the portal is served
+ * over plain HTTP on the campus LAN. Fall back to a non-cryptographic key; it is
+ * only a React list key.
+ */
+function rowKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `row-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
 export interface ClaimFormProps {
   /** True for the office and super admin. */
   canRaiseFor: boolean
@@ -359,7 +371,7 @@ export function ClaimForm({
           type="button"
           variant="outline"
           size="sm"
-          onClick={() => setItems((current) => [...current, makeItem(crypto.randomUUID())])}
+          onClick={() => setItems((current) => [...current, makeItem(rowKey())])}
         >
           <Plus aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
           Add another bill

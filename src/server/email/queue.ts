@@ -1,5 +1,7 @@
 import 'server-only'
 
+import { randomUUID } from 'node:crypto'
+
 import { createAdminClient } from '@/lib/supabase/server'
 import { env } from '@/lib/env'
 import type { Json } from '@/types/database'
@@ -14,6 +16,11 @@ export interface QueueEmailInput {
   template?: string
   entityType?: string
   entityId?: string
+  /**
+   * Store a redacted copy in `email_outbox`. Used for OTP mail, where the code
+   * must not be readable by another role through the mail ledger.
+   */
+  redactPayload?: boolean
 }
 
 /**
@@ -35,8 +42,8 @@ export async function queueAndSendEmail(input: QueueEmailInput): Promise<{
   let anySent = false
 
   const payload: Json = {
-    text: input.text,
-    html: input.html,
+    text: input.redactPayload ? '[redacted: sensitive message]' : input.text,
+    html: input.redactPayload ? '[redacted: sensitive message]' : input.html,
     entityType: input.entityType ?? null,
     entityId: input.entityId ?? null,
   }
@@ -84,6 +91,8 @@ export async function queueAndSendEmail(input: QueueEmailInput): Promise<{
           .update({
             status: 'sent',
             sent_at: new Date().toISOString(),
+            claimed_at: null,
+            claimed_by: null,
           })
           .in('id', outboxIds)
       }
@@ -124,6 +133,16 @@ export async function processEmailOutbox(limit = 20): Promise<{
 }> {
   const admin = createAdminClient()
   const nowIso = new Date().toISOString()
+  const workerId = `${process.pid}-${randomUUID().slice(0, 8)}`
+
+  // Return abandoned leases to the retry pool. Without this a crash after the
+  // claim left rows in `sending` for ever, because neither select branch ever
+  // looks at them again.
+  await admin
+    .from('email_outbox')
+    .update({ status: 'failed', claimed_at: null, last_error: 'lease expired' })
+    .eq('status', 'sending')
+    .lt('claimed_at', new Date(Date.now() - 10 * 60_000).toISOString())
 
   const { data: rows } = await admin
     .from('email_outbox')
@@ -145,10 +164,23 @@ export async function processEmailOutbox(limit = 20): Promise<{
 
   for (const row of batch) {
     const nextAttempt = (row.attempts ?? 0) + 1
-    await admin
+
+    // Claim atomically: only the worker whose update matches a still-claimable
+    // row owns it. Two overlapping cron runs can no longer double-send.
+    const { data: claimed } = await admin
       .from('email_outbox')
-      .update({ status: 'sending', attempts: nextAttempt })
+      .update({
+        status: 'sending',
+        attempts: nextAttempt,
+        claimed_at: nowIso,
+        claimed_by: workerId,
+      })
       .eq('id', row.id)
+      .in('status', ['queued', 'failed'])
+      .select('id')
+      .maybeSingle()
+
+    if (!claimed) continue
 
     const payloadObj =
       row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload)
@@ -172,6 +204,8 @@ export async function processEmailOutbox(limit = 20): Promise<{
           .update({
             status: 'sent',
             sent_at: new Date().toISOString(),
+            claimed_at: null,
+            claimed_by: null,
           })
           .eq('id', row.id)
       } else {
@@ -181,6 +215,8 @@ export async function processEmailOutbox(limit = 20): Promise<{
           .update({
             status: 'failed',
             last_error: result.error ?? 'Provider rejected message',
+            claimed_at: null,
+            claimed_by: null,
           })
           .eq('id', row.id)
       }
@@ -191,6 +227,8 @@ export async function processEmailOutbox(limit = 20): Promise<{
         .update({
           status: 'failed',
           last_error: err instanceof Error ? err.message.slice(0, 500) : 'Unknown error',
+          claimed_at: null,
+          claimed_by: null,
         })
         .eq('id', row.id)
     }

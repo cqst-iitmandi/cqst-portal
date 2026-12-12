@@ -86,8 +86,11 @@ export default async function CalendarPage({
 
   const supabase = await createClient()
 
-  const [{ data: eventRows }, { data: meetingRows }, { data: roomRows }] =
-    await Promise.all([
+  const [
+    { data: eventRows, error: eventError },
+    { data: meetingRows, error: meetingError },
+    { data: roomRows, error: roomError },
+  ] = await Promise.all([
       supabase
         .from('events')
         .select('id, slug, title, kind, starts_at, ends_at, all_day, location, status')
@@ -108,6 +111,10 @@ export default async function CalendarPage({
         .limit(300),
       supabase.from('rooms').select('id, name'),
     ])
+
+  if (eventError || meetingError || roomError) {
+    throw new Error('The calendar could not be loaded. Try again.')
+  }
 
   const roomNameById = new Map<string, string>(
     (roomRows ?? []).map((room) => [room.id, room.name]),

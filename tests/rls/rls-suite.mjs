@@ -20,7 +20,7 @@ const url =
 
 const client = new Client({
   connectionString: url,
-  ssl: /127\.0\.0\.1|localhost/.test(url) ? undefined : { rejectUnauthorized: false },
+  ssl: /127\.0\.0\.1|localhost/.test(url) ? undefined : { rejectUnauthorized: true },
 })
 
 let passed = 0

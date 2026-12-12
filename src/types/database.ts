@@ -447,6 +447,8 @@ export type EmailOutboxRow = {
   scheduled_for: string
   sent_at: string | null
   last_error: string | null
+  claimed_at: string | null
+  claimed_by: string | null
   created_at: string
 }
 
@@ -826,6 +828,8 @@ export type ClaimRow = {
   scheme: string | null
   stage: number
   route: 'office' | 'guide' | 'guide_chair'
+  returned_at: string | null
+  resubmitted_at: string | null
   created_at: string
   updated_at: string
 }
@@ -1162,6 +1166,8 @@ export type OnboardingApplicationRow = {
   decided_at: string | null
   created_user_id: string | null
   provisioning_status: 'none' | 'pending' | 'scripted' | 'applied' | 'failed'
+  approval_claim_at: string | null
+  approval_claim_by: string | null
   created_at: string
   updated_at: string
 }
@@ -1296,8 +1302,22 @@ export type MeetingRow = {
   ends_at: string
   status: MeetingStatus
   called_by: string
+  room_booking_id: string | null
   created_at: string
   updated_at: string
+}
+
+/** `public.hall_booking_directory` — safe schedule projection (no purpose/note). */
+export type HallBookingDirectoryRow = {
+  id: string
+  ref: string | null
+  room_id: string
+  requested_by: string
+  title: string
+  starts_at: string
+  ends_at: string
+  status: HallBookingStatus
+  created_at: string
 }
 
 /** `public.meeting_invitees` */
@@ -1848,8 +1868,25 @@ export type Database = {
         Row: DirectoryRow
         Relationships: []
       }
+      hall_booking_directory: {
+        Row: HallBookingDirectoryRow
+        Relationships: []
+      }
     }
     Functions: {
+      assign_ta_guide: {
+        Args: { p_scholar: string; p_guide: string; p_reason: string | null }
+        Returns: string
+      }
+      consume_rate_limit: {
+        Args: {
+          p_bucket: string
+          p_key: string
+          p_limit: number
+          p_window_seconds: number
+        }
+        Returns: boolean
+      }
       dashboard_summary: {
         Args: { p_user?: string | null }
         Returns: Json

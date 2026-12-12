@@ -29,7 +29,7 @@ Email is the primary interface: approvals can be completed from an inbox, and ev
 | Validation / forms | Zod 4, React Hook Form                                                        |
 | Email              | Gmail SMTP (`nodemailer`), Gmail IMAP (`imapflow`), `mailparser`, React Email |
 | PDF                | `pdf-lib` + `qrcode` (no headless browser)                                    |
-| Tests              | Vitest (unit), Playwright (E2E)                                               |
+| Tests              | Vitest (unit), live RLS suite, Playwright not yet wired                       |
 | Lint / format      | ESLint 10 flat config, Prettier 3 + Tailwind plugin                           |
 
 ## Quick start
@@ -100,10 +100,10 @@ cqst-portal/
 │  ├─ app/                 # App Router: (auth), (app), verify, api
 │  ├─ components/          # ui/, layout/, email/, leave/, calendar/, admin/
 │  ├─ server/              # actions/ ('use server'), queries/, services/, email/, auth/
-│  ├─ lib/                 # env, utils, db, crypto, hash-chain, rate-limit
+│  ├─ lib/                 # env, utils, crypto, hash-chain, rbac, access, secure-fields
 │  └─ emails/              # React Email templates + registry
-├─ supabase/               # migrations/, seed.sql, functions/
-├─ tests/                  # unit/, e2e/, rls/, email/
+├─ supabase/               # migrations/, seed.sql
+├─ tests/                  # unit/ (Vitest), rls/ (live Postgres suite)
 ├─ docs/                   # PLAN, SECURITY, RUNBOOK, EMAIL
 ├─ public/brand/           # logo derivatives, favicon, og image
 └─ .github/workflows/ci.yml
@@ -121,7 +121,7 @@ cqst-portal/
 | `npm run format`     | Prettier write (includes Tailwind class sorting).  |
 | `npm test`           | Vitest unit suite, single run.                     |
 | `npm run test:watch` | Vitest in watch mode.                              |
-| `npm run test:e2e`   | Playwright against `http://localhost:3000`.        |
+| `npm run test:rls`   | Live RLS/authorization suite (needs a running Supabase). |
 
 ## Security notes
 

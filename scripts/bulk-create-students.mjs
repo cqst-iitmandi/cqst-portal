@@ -2,38 +2,46 @@
 /**
  * One-off bulk account creation for CQST scholars.
  *
- *   node --env-file=.env.production scripts/bulk-create-students.mjs
+ *   node --env-file=.env.local scripts/bulk-create-students.mjs roster.csv
  *
  * Idempotent: an existing auth user is skipped, never reset. Each new account
- * gets a random temporary password, the `phd` or `mtech` role based on programme,
- * a profile carrying the roll number and programme, and one email containing the
- * credentials and the portal access instructions.
+ * gets the `phd` or `mtech` role based on programme, a profile carrying the roll
+ * number and programme, and one email containing a single-use password link.
  */
-import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { createClient } from '@supabase/supabase-js'
 import nodemailer from 'nodemailer'
 
-const STUDENTS = [
-  { roll: 'D23183', name: 'Mohit', program: 'PhD Regular' },
-  { roll: 'D25184', name: 'Simrat Pal Singh', program: 'PhD Regular' },
-  { roll: 'D23185', name: 'Apurav', program: 'PhD Regular' },
-  { roll: 'D24117', name: 'Vishal', program: 'PhD Regular' },
-  { roll: 'D24249', name: 'Akshat Singh', program: 'PhD Regular' },
-  { roll: 'D25062', name: 'Dhananjay Ghosh', program: 'PhD Regular' },
-  { roll: 'S25046', name: 'Mitanshu Khanchandani', program: 'M.Tech by Research' },
-  { roll: 'S25047', name: 'Abhinav Dogra', program: 'M.Tech by Research' },
-  { roll: 'D25156', name: 'Mohit Dhank', program: 'PhD Regular' },
-  { roll: 'D25157', name: 'Shaurya Sharma', program: 'PhD Regular' },
-  { roll: 'D25159', name: 'Tulsi Songara', program: 'PhD Regular' },
-  {
-    roll: 'S26072',
-    name: 'DANDU S N VENKATA PAVAN RAGHAVENDRA VARMA',
-    program: 'M.Tech (R), QST',
-  },
-  { roll: 'D26073', name: 'Yash', program: 'PhD' },
-  { roll: 'D26074', name: 'Bhavya', program: 'PhD' },
-  { roll: 'D26102', name: 'Rishabh Sharma', program: 'PhD (IDP)' },
-]
+/**
+ * The roster is deliberately not committed: it contains personal data.
+ * Pass a CSV as the first argument with columns `roll,name,program`
+ * (no header row; `#` comments are ignored).
+ *
+ *   node --env-file=.env.local scripts/bulk-create-students.mjs roster.csv
+ */
+const rosterPath = process.argv[2]
+if (!rosterPath) {
+  console.error('Usage: node scripts/bulk-create-students.mjs <roster.csv>')
+  console.error('CSV columns: roll,name,program')
+  process.exit(1)
+}
+
+const STUDENTS = readFileSync(rosterPath, 'utf8')
+  .split(/\r?\n/)
+  .map((line) => line.trim())
+  .filter((line) => line.length > 0 && !line.startsWith('#'))
+  .map((line, index) => {
+    const [roll, name, program] = line.split(',').map((value) => value.trim())
+    if (!roll || !name || !program) {
+      throw new Error(`Roster line ${index + 1} must be: roll,name,program`)
+    }
+    return { roll, name, program }
+  })
+
+if (STUDENTS.length === 0) {
+  console.error('The roster is empty.')
+  process.exit(1)
+}
 
 const url = process.env.SUPABASE_URL ?? 'http://127.0.0.1:54321'
 const secret = process.env.SUPABASE_SECRET_KEY ?? process.env.SERVICE_ROLE_KEY
@@ -59,7 +67,7 @@ const mailer = nodemailer.createTransport({
 const HOSTNAME = 'http://cqst.local'
 const FALLBACK = 'http://172.18.72.31:3000'
 
-function body(name, email, password) {
+function body(name, email, link) {
   const access = `
 How to open the portal
 Preferred: ${HOSTNAME}
@@ -78,17 +86,16 @@ Until port 80 is served, use ${FALLBACK} or ${HOSTNAME}:3000.`
   return {
     text:
       `Hello ${name},\n\nYour CQST Portal account has been created.\n\n` +
-      `Email: ${email}\nTemporary password: ${password}\n\n` +
-      `Sign in at ${HOSTNAME}/login (or ${FALLBACK}/login) and change the password immediately.\n` +
+      `Email: ${email}\nChoose your password with this single-use link:\n${link}\n\n` +
+      `The link expires shortly. If it has expired, use "Forgot password" on the sign-in page.\n` +
       `Your roll number is already on your profile; you may edit your name and title there.\n` +
       access,
     html: `
       <p>Hello ${name},</p>
       <p>Your <strong>CQST Portal</strong> account has been created.</p>
       <p><strong>Email:</strong> ${email}<br>
-      <strong>Temporary password:</strong> <code>${password}</code></p>
-      <p>Sign in at <a href="${HOSTNAME}/login">${HOSTNAME}/login</a>
-      (or <a href="${FALLBACK}/login">${FALLBACK}/login</a>) and change the password immediately.</p>
+      <a href="${link}">Choose your password</a> (single use).</p>
+      <p>The link expires shortly. If it has expired, use "Forgot password" on the sign-in page.</p>
       <p>Your roll number is on your profile; you may edit your name and title there.</p>
       <hr>
       <p><strong>How to open the portal</strong><br>
@@ -110,11 +117,9 @@ let failed = 0
 
 for (const student of STUDENTS) {
   const email = `${student.roll.toLowerCase()}@students.iitmandi.ac.in`
-  const password = `${randomBytes(9).toString('base64url')}Aa1!`
 
   const { data, error } = await admin.auth.admin.createUser({
     email,
-    password,
     email_confirm: true,
     user_metadata: { full_name: student.name, roll_number: student.roll },
   })
@@ -165,8 +170,20 @@ for (const student of STUDENTS) {
     continue
   }
 
+  const { data: linkData, error: linkError } = await admin.auth.admin.generateLink({
+    type: 'recovery',
+    email,
+    options: { redirectTo: `${FALLBACK}/auth/callback?next=/reset-password` },
+  })
+  const link = linkData?.properties?.action_link
+  if (linkError || !link) {
+    console.log(`FAIL  ${student.roll} recovery link: ${linkError?.message ?? 'missing link'}`)
+    failed += 1
+    continue
+  }
+
   try {
-    const content = body(student.name, email, password)
+    const content = body(student.name, email, link)
     await mailer.sendMail({
       from: `"CQST Portal" <${user}>`,
       to: email,

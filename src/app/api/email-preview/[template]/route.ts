@@ -9,17 +9,18 @@ export const dynamic = 'force-dynamic'
 /**
  * Guarded template preview.
  *
- * `GET /api/email-preview/<template>` with `x-preview-secret: <APP_SIGNING_SECRET>`
+ * `GET /api/email-preview/<template>` with `x-preview-secret: <EMAIL_PREVIEW_SECRET>`
  * returns the exact HTML the mail transport would send, so the design can be
  * inspected in a browser without queuing a message. Unknown slugs are a 404;
  * a missing secret response is a 404 too, so an unconfigured server does not
- * advertise the route.
+ * advertise the route. The preview secret is deliberately separate from the
+ * action-token signing key.
  */
 export async function GET(
   request: Request,
   context: { params: Promise<{ template: string }> },
 ): Promise<Response> {
-  const secret = env.signingSecret
+  const secret = env.emailPreviewSecret
   const provided = request.headers.get('x-preview-secret')
 
   if (!secret) {

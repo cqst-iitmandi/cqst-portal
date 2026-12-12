@@ -47,6 +47,27 @@ export const env = {
   get signingSecret() {
     return read('APP_SIGNING_SECRET')
   },
+  /**
+   * Purpose-specific secrets. Reusing the token-signing key for transport auth
+   * or field encryption would let anyone who inspects templates forge approval
+   * links, so each surface gets its own value (with a fallback only for the
+   * field key, so existing ciphertext stays readable during rollout).
+   */
+  get signingSecretPrevious() {
+    return read('APP_SIGNING_SECRET_PREVIOUS')
+  },
+  get mailProbeSecret() {
+    return read('MAIL_PROBE_SECRET')
+  },
+  get emailPreviewSecret() {
+    return read('EMAIL_PREVIEW_SECRET')
+  },
+  get fieldEncryptionKey() {
+    return read('FIELD_ENCRYPTION_KEY')
+  },
+  get fieldEncryptionKeyPrevious() {
+    return read('FIELD_ENCRYPTION_KEY_PREVIOUS')
+  },
   get cronSecret() {
     return read('CRON_SECRET')
   },
@@ -123,6 +144,9 @@ const envKeys = {
   supabaseAnonKey: 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY',
   supabaseSecretKey: 'SUPABASE_SECRET_KEY',
   signingSecret: 'APP_SIGNING_SECRET',
+  mailProbeSecret: 'MAIL_PROBE_SECRET',
+  emailPreviewSecret: 'EMAIL_PREVIEW_SECRET',
+  fieldEncryptionKey: 'FIELD_ENCRYPTION_KEY',
   cronSecret: 'CRON_SECRET',
   gmailUser: 'GMAIL_USER',
   gmailAppPassword: 'GMAIL_APP_PASSWORD',

@@ -22,7 +22,12 @@ const createTaskSchema = z.object({
   description: z.string().trim().max(4000).optional(),
   category: z.enum(['task', 'deadline', 'submission', 'reading', 'assignment']).default('task'),
   priority: z.enum(['low', 'normal', 'high', 'urgent']).default('normal'),
-  dueAt: z.string().optional(),
+  // Accept any HTML datetime input, but reject a value the Date parser cannot read.
+  dueAt: z
+    .string()
+    .trim()
+    .refine((value) => Number.isFinite(Date.parse(value)), 'Enter a valid due date.')
+    .optional(),
   groupId: z.string().regex(UUID).optional(),
   projectId: z.string().regex(UUID).optional(),
   assignedTo: z.string().regex(UUID).optional(),
@@ -48,14 +53,23 @@ export async function createWorkspaceTaskAction(
     return { ok: false, message: parsed.error.issues[0]?.message ?? 'Invalid task.' }
   }
 
-  // Only prof/office/chair/super_admin can assign group/project-wide deadlines
+  // A scholar may only create a task for themselves. Group/project-wide
+  // assignments are staff operations, and the database policy now checks that
+  // the group/project is actually theirs.
   const isStaff = hasAnyRole(session.roles, ['prof', 'office', 'chair', 'super_admin'])
-  if ((parsed.data.groupId || parsed.data.projectId || parsed.data.assignedTo) && !isStaff) {
-    // Allow assigning to self
-    if (parsed.data.assignedTo !== session.id) {
-      return { ok: false, message: 'Only faculty, office, or chair can assign tasks to groups or others.' }
+  if (!isStaff) {
+    if (parsed.data.groupId || parsed.data.projectId) {
+      return {
+        ok: false,
+        message: 'Only faculty, office, or chair can post a task to a group or project.',
+      }
+    }
+    if (parsed.data.assignedTo && parsed.data.assignedTo !== session.id) {
+      return { ok: false, message: 'You can only assign a task to yourself.' }
     }
   }
+
+  const dueIso = parsed.data.dueAt ? new Date(parsed.data.dueAt).toISOString() : null
 
   const supabase = await createClient()
   const { data, error } = await supabase
@@ -66,7 +80,7 @@ export async function createWorkspaceTaskAction(
       category: parsed.data.category,
       priority: parsed.data.priority,
       status: 'todo',
-      due_at: parsed.data.dueAt ? new Date(parsed.data.dueAt).toISOString() : null,
+      due_at: dueIso,
       group_id: parsed.data.groupId ?? null,
       project_id: parsed.data.projectId ?? null,
       assigned_to: parsed.data.assignedTo ?? null,
@@ -109,8 +123,8 @@ export async function createWorkspaceTaskAction(
         paragraphs: [
           `${session.fullName} posted a ${parsed.data.category}: "${parsed.data.title}".`,
           `Priority: ${parsed.data.priority}.`,
-          ...(parsed.data.dueAt
-            ? [`Due: ${new Date(parsed.data.dueAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })} IST.`]
+          ...(dueIso
+            ? [`Due: ${new Date(dueIso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })} IST.`]
             : []),
           ...(parsed.data.description ? [`Details: ${parsed.data.description}`] : []),
         ],
@@ -150,10 +164,15 @@ export async function updateWorkspaceTaskAction(
 
   if (!task) return { ok: false, message: 'That task could not be found.' }
 
+  const isStaff = hasAnyRole(session.roles, ['prof', 'office', 'chair', 'super_admin'])
+  if (task.created_by !== session.id && task.assigned_to !== session.id && !isStaff) {
+    return { ok: false, message: 'You can only update a task that is yours.' }
+  }
+
   const submitted =
     Boolean(parsed.data.submissionNote) || Boolean(parsed.data.submissionUrl)
 
-  const { error } = await supabase
+  const { data: updated, error } = await supabase
     .from('workspace_tasks')
     .update({
       status: parsed.data.status ?? undefined,
@@ -163,8 +182,12 @@ export async function updateWorkspaceTaskAction(
       updated_at: new Date().toISOString(),
     })
     .eq('id', parsed.data.taskId)
+    .select('id')
 
   if (error) return { ok: false, message: error.message }
+  if (!updated || updated.length === 0) {
+    return { ok: false, message: 'The task could not be updated. Reload and retry.' }
+  }
 
   // The person who set the task hears a status change or a submission.
   try {

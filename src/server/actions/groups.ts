@@ -42,7 +42,12 @@ const SCHOLAR_ROLES = ['phd', 'mtech', 'postdoc', 'project_staff'] as const
 type Client = Awaited<ReturnType<typeof createClient>>
 
 function todayISO() {
-  return new Date().toISOString().slice(0, 10)
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
 }
 
 function isCentre(roles: readonly RoleKey[]) {

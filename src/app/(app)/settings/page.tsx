@@ -12,6 +12,7 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { StatusStamp } from '@/components/ui/stamp'
+import { ChangePasswordForm } from '@/components/auth/change-password-form'
 import { SETTINGS_COPY } from '@/components/profile/copy'
 import { NotificationForm } from '@/components/profile/notification-form'
 import { requirePageAccess } from '@/server/auth/guard'
@@ -87,12 +88,15 @@ export default async function SettingsPage() {
             </SettingRow>
 
             <SettingRow label={SETTINGS_COPY.password} hint={SETTINGS_COPY.passwordHint}>
-              <Link
-                href="/forgot-password"
-                className={buttonVariants({ variant: 'outline', size: 'sm' })}
-              >
-                {SETTINGS_COPY.changePassword}
-              </Link>
+              <div className="flex flex-col items-start gap-2">
+                <ChangePasswordForm />
+                <Link
+                  href="/forgot-password"
+                  className="rounded-xs text-[12px] text-ink-500 underline decoration-line underline-offset-4 transition-colors duration-150 hover:text-ink"
+                >
+                  Forgot your password?
+                </Link>
+              </div>
             </SettingRow>
 
             <SettingRow label={SETTINGS_COPY.mfa}>

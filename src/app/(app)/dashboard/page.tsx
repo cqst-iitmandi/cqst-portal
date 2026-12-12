@@ -115,7 +115,7 @@ export default async function DashboardPage({
         .order('starts_at', { ascending: true })
         .limit(5),
       supabase
-        .from('hall_bookings')
+        .from('hall_booking_directory')
         .select('id, ref, title, starts_at, status')
         .in('status', ['requested', 'confirmed'])
         .gte('starts_at', now)

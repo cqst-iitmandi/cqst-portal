@@ -105,7 +105,12 @@ export type ProjectMemberResult = { ok: true } | { ok: false; message: string }
 type Client = Awaited<ReturnType<typeof createClient>>
 
 function todayISO() {
-  return new Date().toISOString().slice(0, 10)
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
 }
 
 /** Map Postgres failures to something a person can act on. */

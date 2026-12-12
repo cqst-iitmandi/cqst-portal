@@ -105,7 +105,12 @@ async function requireOnboardingStaff(
 }
 
 function todayISO(): string {
-  return new Date().toISOString().slice(0, 10)
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
 }
 
 function applicationRef(row: OnboardingApplicationRow): string {
@@ -274,12 +279,18 @@ async function findExistingUserId(email: string): Promise<string | null> {
   if (profile) return profile.id
 
   // An auth user can exist without a profile when an earlier approval failed
-  // halfway. Linking is safer than creating a second account for the address.
-  const { data } = await admin.auth.admin.listUsers({ page: 1, perPage: 1000 })
-  const match = data?.users.find(
-    (user) => user.email?.toLowerCase() === email.toLowerCase(),
-  )
-  return match?.id ?? null
+  // halfway. Link to it rather than create a second account for the address.
+  // `listUsers` pages at 1,000; an orphan past the first page used to look
+  // invisible and blocked approval for ever.
+  for (let page = 1; page <= 20; page += 1) {
+    const { data, error } = await admin.auth.admin.listUsers({ page, perPage: 1000 })
+    if (error) return null
+    const users = data?.users ?? []
+    const match = users.find((user) => user.email?.toLowerCase() === email.toLowerCase())
+    if (match) return match.id
+    if (users.length < 1000) return null
+  }
+  return null
 }
 
 async function sendApplicantWelcome(args: {
@@ -449,6 +460,27 @@ export async function approveOnboardingApplication(
   const now = new Date().toISOString()
   const today = todayISO()
   const warnings: string[] = []
+
+  // Claim the application before creating anything, so two staffers cannot
+  // approve the same application into two accounts. A stale claim (a crashed
+  // run) is reclaimable after fifteen minutes.
+  const staleBefore = new Date(Date.now() - 15 * 60_000).toISOString()
+  const { data: claim } = await admin
+    .from('onboarding_applications')
+    .update({ approval_claim_at: now, approval_claim_by: gate.session.id })
+    .eq('id', row.id)
+    .eq('status', 'office_review')
+    .is('office_decision', null)
+    .or(`approval_claim_at.is.null,approval_claim_at.lt.${staleBefore}`)
+    .select('id')
+    .maybeSingle()
+
+  if (!claim) {
+    return {
+      ok: false,
+      message: 'Another staff member is already approving this application.',
+    }
+  }
 
   // ── Account ───────────────────────────────────────────────────────────────
   let userId: string | null = null
@@ -864,7 +896,7 @@ export async function approveOnboardingApplication(
   }
 
   // ── Application decision ──────────────────────────────────────────────────
-  const { error: updateError } = await admin
+  const { data: decided, error: updateError } = await admin
     .from('onboarding_applications')
     .update({
       status: 'approved',
@@ -874,15 +906,25 @@ export async function approveOnboardingApplication(
       decided_at: now,
       created_user_id: userId,
       provisioning_status: provisioningStatus,
+      approval_claim_at: null,
+      approval_claim_by: null,
     })
     .eq('id', row.id)
     .eq('status', 'office_review')
     .is('office_decision', null)
+    .select('id')
 
   if (updateError) {
     return {
       ok: false,
       message: `The account exists, but the application could not be marked approved: ${updateError.message}`,
+    }
+  }
+  if (!decided || decided.length === 0) {
+    return {
+      ok: false,
+      message:
+        'The account was prepared, but another staff member closed the application first. Review the account list before retrying.',
     }
   }
 

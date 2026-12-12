@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Field, fieldDescribedBy } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { StatusStamp } from '@/components/ui/stamp'
+import { requestPasswordResetAction } from '@/server/actions/auth'
 
 const forgotSchema = z.object({
   email: z.email('Enter a valid email address'),
@@ -19,6 +20,7 @@ type ForgotValues = z.infer<typeof forgotSchema>
 
 export function ForgotPasswordForm() {
   const [sentTo, setSentTo] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
 
   const {
     register,
@@ -30,7 +32,12 @@ export function ForgotPasswordForm() {
   })
 
   async function onSubmit(values: ForgotValues) {
-    await new Promise((resolve) => setTimeout(resolve, 800))
+    setError(null)
+    const result = await requestPasswordResetAction(values.email)
+    if (!result.ok) {
+      setError(result.message)
+      return
+    }
     setSentTo(values.email)
   }
 
@@ -84,6 +91,12 @@ export function ForgotPasswordForm() {
           {...register('email')}
         />
       </Field>
+
+      {error ? (
+        <p role="alert" className="text-[12px] leading-relaxed text-danger">
+          {error}
+        </p>
+      ) : null}
 
       <Button
         type="submit"

@@ -61,7 +61,11 @@ export function MinutesPanel({
 
   function onDecide(minutesId: string, decision: 'approved' | 'rejected') {
     startTransition(async () => {
-      await decideMinutesAction({ minutesId, decision })
+      const result = await decideMinutesAction({ minutesId, decision })
+      if (!result.ok) {
+        setMsg(result.message)
+        return
+      }
       router.refresh()
     })
   }
@@ -114,7 +118,7 @@ export function MinutesPanel({
             <div key={m.id} className="rounded-xs border border-line bg-paper p-3.5 text-[13px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-mono text-[11px] text-ink-400">
-                  {new Date(m.created_at).toLocaleString('en-IN')}
+                  {new Date(m.created_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
                 </span>
                 <StatusStamp
                   variant={

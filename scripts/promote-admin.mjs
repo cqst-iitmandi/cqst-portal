@@ -28,8 +28,8 @@ if (!email) {
 
 const client = new Client({
   connectionString: url,
-  // Local Docker Postgres has no TLS; hosted Supabase requires it.
-  ssl: /127\.0\.0\.1|localhost/.test(url) ? undefined : { rejectUnauthorized: false },
+  // Local Docker Postgres has no TLS; hosted Supabase presents a valid CA chain.
+  ssl: /127\.0\.0\.1|localhost/.test(url) ? undefined : { rejectUnauthorized: true },
   application_name: 'cqst-promote-admin',
 })
 

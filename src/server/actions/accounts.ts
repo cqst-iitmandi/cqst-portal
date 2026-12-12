@@ -1,24 +1,23 @@
 'use server'
 
-import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 
 import { env, isEmailDomainAllowed } from '@/lib/env'
+import { escapeHtml } from '@/lib/escape-html'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { isPrivileged, isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
 import { canCreateRole } from '@/components/admin/permissions'
 import { getEmailProvider } from '@/server/email'
 import { normalizeActionLink } from '@/server/email/action-link'
-import { portalAccessHtml, portalAccessText, PORTAL_URL } from '@/server/email/access-hint'
+import { portalAccessHtml, portalAccessText } from '@/server/email/access-hint'
 import { requirePageAccess } from '@/server/auth/guard'
 import type { SessionUser } from '@/server/auth/session'
 
 /**
  * Account administration, own-profile editing and advisor assignment.
  *
- * Creating an account uses the Auth admin API because it must set a temporary
- * password the user has never chosen. The password is generated, emailed once,
- * and never stored in plain text.
+ * Creating an account never sets or emails a password. The person receives a
+ * single-use recovery link and chooses their own credential.
  */
 
 export type ActionResult = { ok: true; message?: string } | { ok: false; message: string }
@@ -38,11 +37,6 @@ async function hasRequiredAal(session: SessionWithMfa): Promise<boolean> {
   const supabase = await createClient()
   const { data } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
   return data?.currentLevel === 'aal2'
-}
-
-function randomPassword(): string {
-  // 18 bytes → 24 base64url characters; uppercase + symbol added for policy.
-  return `${randomBytes(18).toString('base64url')}Aa1!`
 }
 
 const createSchema = z.object({
@@ -110,12 +104,12 @@ export async function createAccount(input: unknown): Promise<ActionResult> {
     }
   }
 
-  const password = randomPassword()
   const admin = createAdminClient()
 
+  // No password is generated or transmitted. The person receives a single-use
+  // recovery link and chooses their own password (PLAN §4.8.2).
   const { data: created, error: authError } = await admin.auth.admin.createUser({
     email: parsed.data.email,
-    password,
     email_confirm: true,
     user_metadata: { full_name: parsed.data.fullName },
   })
@@ -177,34 +171,16 @@ export async function createAccount(input: unknown): Promise<ActionResult> {
       }
     })
 
-  // The temporary password is the only thing that must reach the person.
-  try {
-    await getEmailProvider().send({
-      to: [{ email: parsed.data.email, name: parsed.data.fullName }],
-      subject: 'Your CQST Portal account',
-      text:
-        `An account has been created for you on the CQST Portal.\n\n` +
-        `Email: ${parsed.data.email}\nTemporary password: ${password}\n\n` +
-        `Sign in at ${PORTAL_URL}/login and change the password immediately.\n\n` +
-        portalAccessText(),
-      html:
-        `<p>An account has been created for you on the <strong>CQST Portal</strong>.</p>` +
-        `<p><strong>Email:</strong> ${parsed.data.email}<br>` +
-        `<strong>Temporary password:</strong> <code>${password}</code></p>` +
-        `<p>Sign in at <a href="${PORTAL_URL}/login">${PORTAL_URL}/login</a> ` +
-        `and change the password immediately.</p>` +
-        portalAccessHtml(),
-    })
-  } catch {
-    // The account exists; report that the mail failed so the office can retry.
+  // The welcome mail carries a single-use link, never a credential.
+  const welcome = await sendRecoveryEmail(userId, 'welcome')
+  if (!welcome.ok) {
     return {
       ok: false,
-      message:
-        'Account created, but the email could not be sent. Reset the password to issue a link.',
+      message: `Account created, but the welcome email failed: ${welcome.message} Use "Reset password" to resend a link.`,
     }
   }
 
-  return { ok: true, message: `Account created. A temporary password was emailed to ${parsed.data.email}.` }
+  return { ok: true, message: `Account created. A welcome link was emailed to ${parsed.data.email}.` }
 }
 
 const profileSchema = z.object({
@@ -459,7 +435,7 @@ async function sendRecoveryEmail(
           `Open this single-use link to choose a new password:\n${link}\n\n` +
           `If you did not ask for this, ignore the message; your password is unchanged.`,
       html: isWelcome
-        ? `<p>Hello ${name},</p>` +
+        ? `<p>Hello ${escapeHtml(name)},</p>` +
           `<p>Your <strong>CQST Portal</strong> account is ready. ` +
           `<a href="${link}">Choose a password</a> with this single-use link.</p>` +
           `<p>If you were not expecting this account, contact the CQST office.</p>` +

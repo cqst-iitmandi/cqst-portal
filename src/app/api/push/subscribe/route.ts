@@ -65,20 +65,42 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const admin = createAdminClient()
-  const { error } = await admin.from('push_subscriptions').upsert(
-    {
-      user_id: user.id,
-      endpoint: parsed.data.endpoint,
-      p256dh: parsed.data.keys.p256dh,
-      auth: parsed.data.keys.auth,
-      user_agent: request.headers.get('user-agent')?.slice(0, 400) ?? null,
-      last_seen_at: new Date().toISOString(),
-    },
-    { onConflict: 'endpoint' },
-  )
+  const { data: existing } = await admin
+    .from('push_subscriptions')
+    .select('id, user_id, last_seen_at')
+    .eq('endpoint', parsed.data.endpoint)
+    .maybeSingle()
+
+  // An endpoint is a secret, but it must still not be possible to move another
+  // user's device to your account. The earlier upsert on `endpoint` did that
+  // with the service role. A row untouched for 30 days is treated as abandoned.
+  if (existing && existing.user_id !== user.id) {
+    const stale =
+      Date.parse(existing.last_seen_at) < Date.now() - 30 * 24 * 60 * 60 * 1000
+    if (!stale) {
+      return Response.json(
+        { ok: false, error: 'This device is already subscribed to another account.' },
+        { status: 409 },
+      )
+    }
+  }
+
+  const fields = {
+    user_id: user.id,
+    endpoint: parsed.data.endpoint,
+    p256dh: parsed.data.keys.p256dh,
+    auth: parsed.data.keys.auth,
+    user_agent: request.headers.get('user-agent')?.slice(0, 400) ?? null,
+    last_seen_at: new Date().toISOString(),
+  }
+
+  const { error } = existing
+    ? await admin.from('push_subscriptions').update(fields).eq('id', existing.id)
+    : await admin.from('push_subscriptions').insert(fields)
 
   if (error) {
-    return Response.json({ ok: false, error: error.message }, { status: 400 })
+    console.error('push subscribe failed:', error.message)
+    return Response.json({ ok: false, error: 'Could not save the subscription.' }, { status: 400 })
   }
 
   return Response.json({ ok: true })
@@ -127,7 +149,8 @@ export async function DELETE(request: Request): Promise<Response> {
     .eq('endpoint', parsed.data.endpoint)
 
   if (error) {
-    return Response.json({ ok: false, error: error.message }, { status: 400 })
+    console.error('push unsubscribe failed:', error.message)
+    return Response.json({ ok: false, error: 'Could not remove the subscription.' }, { status: 400 })
   }
 
   return Response.json({ ok: true })

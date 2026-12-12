@@ -14,6 +14,7 @@ export interface MobileNavProps {
 export function MobileNav({ roles, user }: MobileNavProps) {
   const [open, setOpen] = useState(false)
   const closeRef = useRef<HTMLButtonElement>(null)
+  const openerRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     if (!open) return
@@ -23,6 +24,7 @@ export function MobileNav({ roles, user }: MobileNavProps) {
     }
 
     const previousOverflow = document.body.style.overflow
+    const opener = openerRef.current
     document.body.style.overflow = 'hidden'
     document.addEventListener('keydown', onKeyDown)
     closeRef.current?.focus()
@@ -30,12 +32,14 @@ export function MobileNav({ roles, user }: MobileNavProps) {
     return () => {
       document.removeEventListener('keydown', onKeyDown)
       document.body.style.overflow = previousOverflow
+      opener?.focus()
     }
   }, [open])
 
   return (
     <>
       <Button
+        ref={openerRef}
         variant="ghost"
         size="sm"
         className="px-2 lg:hidden"

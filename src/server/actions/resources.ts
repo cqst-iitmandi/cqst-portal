@@ -221,13 +221,26 @@ export async function decideResourceRequestAction(
 
   if (!request) return { ok: false, message: 'That request could not be found.' }
 
+  if (!isManager) {
+    if (request.requester_id !== session.id || request.status !== 'pending') {
+      return { ok: false, message: 'You can only cancel your own pending request.' }
+    }
+  } else {
+    if (request.status === 'approved' && parsed.data.status !== 'cancelled') {
+      return { ok: false, message: 'An approved request can only be cancelled.' }
+    }
+    if (request.status === 'rejected' || request.status === 'cancelled') {
+      return { ok: false, message: 'This request has already been closed.' }
+    }
+  }
+
   const { data: resource } = await supabase
     .from('resources')
     .select('code, name')
     .eq('id', request.resource_id)
     .maybeSingle()
 
-  const { error } = await supabase
+  const { data: changed, error } = await supabase
     .from('resource_requests')
     .update({
       status: parsed.data.status,
@@ -236,8 +249,13 @@ export async function decideResourceRequestAction(
       decision_note: parsed.data.note ?? null,
     })
     .eq('id', parsed.data.requestId)
+    .eq('status', request.status)
+    .select('id')
 
   if (error) return { ok: false, message: error.message }
+  if (!changed || changed.length === 0) {
+    return { ok: false, message: 'The request changed while you were deciding. Reload.' }
+  }
 
   // A manager's decision always reaches the requester.
   if (isManager && request.requester_id !== session.id) {

@@ -151,19 +151,12 @@ function failureReason(reason: 'malformed' | 'bad_signature' | 'expired'): strin
 }
 
 function getSigningSecrets(): string[] {
-  const candidates: string[] = []
-  if (env.signingSecret) candidates.push(env.signingSecret)
-
-  const previous = process.env.APP_SIGNING_SECRET_PREVIOUS?.trim()
-  if (previous) candidates.push(previous)
-
-  for (const [key, val] of Object.entries(process.env)) {
-    if (/^APP_SIGNING_SECRET_V\d+$/i.test(key) && val && val.trim().length > 0) {
-      candidates.push(val.trim())
-    }
-  }
-
-  return [...new Set(candidates)]
+  // Exactly the current key and the one previous key. Accepting every
+  // `APP_SIGNING_SECRET_V*` in the environment meant a retired secret stayed
+  // valid for ever, so "rotation" never actually retired a leaked key.
+  return [env.signingSecret, env.signingSecretPrevious].filter(
+    (secret): secret is string => Boolean(secret),
+  )
 }
 
 function verifyActionSecrets(token: string, secrets: readonly string[]) {
@@ -878,7 +871,7 @@ export async function POST(request: Request): Promise<Response> {
     )
   }
 
-  await admin.from('audit_log').insert({
+  const { error: auditError } = await admin.from('audit_log').insert({
     actor_id: payload.a,
     actor_role: authority.approverRole,
     action: 'leave.decide.email',
@@ -897,6 +890,17 @@ export async function POST(request: Request): Promise<Response> {
     ip_hash: ipHash,
     ua_hash: uaHash,
   })
+
+  if (auditError) {
+    console.error('email decision audit write failed:', auditError.message)
+    return respondPostError(
+      wantsHtml,
+      500,
+      'audit_failed',
+      'Decision saved, but evidence entry failed',
+      `The decision was recorded, but the hash-chained audit entry could not be written (${auditError.message}). Contact the office and quote reference ${payload.r}.`,
+    )
+  }
 
   if (wantsHtml) {
     const pastLabel = ACTION_PAST_LABEL[payload.d]

@@ -312,6 +312,7 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
       ends_at: new Date(end).toISOString(),
       status: 'scheduled',
       called_by: session.id,
+      room_booking_id: roomBookingId,
     })
     .select('id, ref')
     .single()
@@ -475,7 +476,7 @@ export async function cancelMeeting(id: string): Promise<ActionResult> {
 
   const { data: meeting } = await supabase
     .from('meetings')
-    .select('id, ref, title, starts_at, ends_at, called_by, status')
+    .select('id, ref, title, starts_at, ends_at, called_by, status, room_booking_id')
     .eq('id', id)
     .maybeSingle()
 
@@ -503,6 +504,19 @@ export async function cancelMeeting(id: string): Promise<ActionResult> {
 
   if (!data || data.length === 0) {
     return { ok: false, message: 'This meeting was already closed.' }
+  }
+
+  // The hall hold is a separate row. Leaving it confirmed blocks the room for
+  // ever, so cancel it in the same action.
+  if (meeting.room_booking_id) {
+    const { error: bookingError } = await supabase
+      .from('hall_bookings')
+      .update({ status: 'cancelled' })
+      .eq('id', meeting.room_booking_id)
+      .in('status', ['requested', 'confirmed'])
+    if (bookingError) {
+      console.error('cancelMeeting booking release failed', bookingError.message)
+    }
   }
 
   revalidatePath('/meetings')

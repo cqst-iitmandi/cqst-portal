@@ -5,7 +5,7 @@ set -euo pipefail
 APP=/opt/cqst-services/cqst-portal
 cd "$APP"
 
-SECRET="$(grep -E '^CRON_SECRET=' .env.production 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r')"
+SECRET="$(grep -E '^CRON_SECRET=' deploy/.env 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r')"
 if [ -z "$SECRET" ]; then
   echo "CRON_SECRET is not set; nothing to do" >&2
   exit 0

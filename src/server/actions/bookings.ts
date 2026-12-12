@@ -34,11 +34,12 @@ import {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
- * A booking raised by these roles is already authorised: the office runs the
- * hall, a professor books for their own work. Scholars and project staff ask,
- * and the office or their guide answers.
+ * Only the office side of the hall may confirm on creation. A professor books
+ * like any other member and the office (or the member's guide, for a scholar)
+ * approves; otherwise a professor could self-confirm and skip the approval the
+ * permission matrix requires.
  */
-const AUTO_CONFIRM: readonly RoleKey[] = ['prof', 'chair', 'office', 'super_admin']
+const AUTO_CONFIRM: readonly RoleKey[] = ['chair', 'office', 'super_admin']
 const DECIDERS: readonly RoleKey[] = ['office', 'chair', 'super_admin']
 /** Roles that can be an advisee's guide and therefore confirm a request. */
 const ADVISORY: readonly RoleKey[] = ['prof', 'chair', 'super_admin']
@@ -172,7 +173,7 @@ export async function createBooking(formData: FormData): Promise<CreateBookingRe
 
   const [{ data: bookings }, { data: blocks }] = await Promise.all([
     supabase
-      .from('hall_bookings')
+      .from('hall_booking_directory')
       .select('id, room_id, starts_at, ends_at, status, title, ref')
       .eq('room_id', room.id)
       .in('status', ['requested', 'confirmed', 'completed'])
@@ -558,7 +559,7 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
 
   const { data: booking } = await supabase
     .from('hall_bookings')
-    .select('id, ref, title, starts_at, ends_at, requested_by, status, parent_booking_id')
+    .select('id, ref, title, room_id, starts_at, ends_at, requested_by, status, parent_booking_id')
     .eq('id', id)
     .maybeSingle()
 
@@ -643,6 +644,49 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
         paragraphs: [`"${booking.title}" for ${when} was cancelled by the office.`],
         action: { label: 'Open bookings', path: '/bookings' },
         template: 'booking-cancelled',
+        entityType: 'hall_booking',
+        entityId: booking.id,
+      })
+    }
+
+    // A cancellation can restore room for the slots on either side of the
+    // buffer. PLAN §4.4 asks for those bookers to hear about it.
+    const bufferIso = (value: string, minutes: number) =>
+      new Date(Date.parse(value) + minutes * 60_000).toISOString()
+
+    const { data: adjacent } = await supabase
+      .from('hall_booking_directory')
+      .select('id, requested_by, title, starts_at, ends_at')
+      .eq('room_id', booking.room_id)
+      .neq('id', booking.id)
+      .in('status', ['requested', 'confirmed'])
+      .lt('starts_at', bufferIso(booking.ends_at, 120))
+      .gt('ends_at', bufferIso(booking.starts_at, -120))
+
+    const adjacentIds = [
+      ...new Set(
+        (adjacent ?? [])
+          .map((row) => row.requested_by)
+          .filter((userId) => userId && userId !== booking.requested_by),
+      ),
+    ]
+
+    if (adjacentIds.length > 0) {
+      const people = (await Promise.all(adjacentIds.map((userId) => profileRecipient(userId)))).filter(
+        (person) => person !== null,
+      )
+      await sendPortalEmail({
+        to: people.map((person) => ({ email: person.email, name: person.name })),
+        subject: refLabel
+          ? `[CQST/${refLabel}] A nearby hall booking was cancelled`
+          : '[CQST] A nearby hall booking was cancelled',
+        eyebrow: 'Hall booking',
+        reference: refLabel,
+        paragraphs: [
+          `"${booking.title}" for ${when} was cancelled. The room may now be free for your adjacent booking.`,
+        ],
+        action: { label: 'Review your booking', path: '/bookings' },
+        template: 'booking-adjacent-released',
         entityType: 'hall_booking',
         entityId: booking.id,
       })

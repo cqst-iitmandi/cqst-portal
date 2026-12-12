@@ -146,12 +146,23 @@ export async function decideMinutesAction(
   const admin = createAdminClient()
   const { data: mom } = await admin
     .from('meeting_minutes')
-    .select('id, meeting_id, event_id, submitted_by, summary')
+    .select('id, meeting_id, event_id, submitted_by, summary, status')
     .eq('id', parsed.data.minutesId)
     .maybeSingle()
 
   if (!mom) {
     return { ok: false, message: 'Minutes entry not found.' }
+  }
+
+  if (mom.status !== 'pending_approval') {
+    return { ok: false, message: 'These minutes have already been decided.' }
+  }
+
+  if (mom.submitted_by === session.id) {
+    return {
+      ok: false,
+      message: 'Minutes must be approved by someone other than the person who submitted them.',
+    }
   }
 
   let isConductor = hasAnyRole(session.roles, ['chair', 'super_admin'])
@@ -181,7 +192,7 @@ export async function decideMinutesAction(
     }
   }
 
-  const { error } = await admin
+  const { data: decided, error } = await admin
     .from('meeting_minutes')
     .update({
       status: parsed.data.decision,
@@ -191,8 +202,13 @@ export async function decideMinutesAction(
       updated_at: new Date().toISOString(),
     })
     .eq('id', mom.id)
+    .eq('status', 'pending_approval')
+    .select('id')
 
   if (error) return { ok: false, message: error.message }
+  if (!decided || decided.length === 0) {
+    return { ok: false, message: 'These minutes were decided by someone else. Reload.' }
+  }
 
   if (mom.meeting_id) revalidatePath(`/meetings/${mom.meeting_id}`)
   if (mom.event_id) revalidatePath('/calendar')

@@ -31,13 +31,16 @@ export default async function ChatPage({
   const { channel: selectedId } = await searchParams
   const supabase = await createClient()
 
-  const [{ data: channels }, { data: directoryRows }] = await Promise.all([
+  const [
+    { data: channels, error: channelError },
+    { data: directoryRows, error: directoryError },
+  ] = await Promise.all([
     supabase
       .from('chat_channels')
       .select(
         'id, channel_type, name, description, whatsapp_group_link, whatsapp_number, created_by',
       )
-      .order('created_at', { ascending: true })
+      .order('created_at', { ascending: false })
       .limit(50),
     // Compact, non-sensitive list for the member picker. PII-free columns only.
     supabase
@@ -48,6 +51,9 @@ export default async function ChatPage({
   ])
 
   const list = channels ?? []
+  if (channelError || directoryError) {
+    throw new Error('Chat could not be loaded. Try again.')
+  }
   const activeChannel = list.find((c) => c.id === selectedId) ?? list[0] ?? null
 
   // `chat_channel_members_select` (0027) only exposes other members to someone
@@ -65,13 +71,16 @@ export default async function ChatPage({
   }))
   const directoryNames = new Map(people.map((p) => [p.id, p.full_name]))
 
-  const [{ data: messages }, { data: memberRows }] = await Promise.all([
+  const [{ data: messages, error: messageError }, { data: memberRows, error: memberError }] =
+    await Promise.all([
     activeChannel
       ? supabase
           .from('chat_messages')
           .select('id, sender_id, body, created_at')
           .eq('channel_id', activeChannel.id)
-          .order('created_at', { ascending: true })
+          // Newest page, then reversed for display: ascending+limit showed the
+          // first 100 messages and new ones never appeared.
+          .order('created_at', { ascending: false })
           .limit(100)
       : Promise.resolve({
           data: [] as {
@@ -80,6 +89,7 @@ export default async function ChatPage({
             body: string
             created_at: string
           }[],
+          error: null,
         }),
     activeChannel && canManageMembers
       ? supabase
@@ -87,10 +97,15 @@ export default async function ChatPage({
           .select('user_id')
           .eq('channel_id', activeChannel.id)
           .limit(100)
-      : Promise.resolve({ data: [] as { user_id: string }[] }),
+      : Promise.resolve({ data: [] as { user_id: string }[], error: null }),
   ])
 
-  const senderIds = [...new Set((messages ?? []).map((m) => m.sender_id))]
+  if (messageError || memberError) {
+    throw new Error('Chat messages could not be loaded. Try again.')
+  }
+
+  const messageList = [...(messages ?? [])].reverse()
+  const senderIds = [...new Set(messageList.map((m) => m.sender_id))]
   const { data: senderRows } =
     senderIds.length > 0
       ? await supabase.from('directory').select('id, full_name').in('id', senderIds)
@@ -200,12 +215,12 @@ export default async function ChatPage({
               </div>
 
               <div className="max-h-96 space-y-2.5 overflow-y-auto pr-1">
-                {(messages ?? []).length === 0 ? (
+                {messageList.length === 0 ? (
                   <p className="py-6 text-center text-[12px] text-ink-400">
                     No messages yet. Say hello.
                   </p>
                 ) : (
-                  (messages ?? []).map((m) => (
+                  messageList.map((m) => (
                     <div
                       key={m.id}
                       className="rounded-xs border border-line bg-paper px-3 py-2 text-[13px]"

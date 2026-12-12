@@ -157,14 +157,16 @@ export function verifyTokenWithSecrets(
       ])
 
   let matchedVersion: number | undefined
+  let matchedIndex = -1
   let matched = false
 
-  for (const [ver, secret] of entries) {
+  for (const [index, [ver, secret]] of entries.entries()) {
     if (!secret) continue
     const expected = hmacBase64Url(secret, payloadPart)
     if (constantTimeEqual(expected, signaturePart)) {
       matched = true
       matchedVersion = ver
+      matchedIndex = index
       break
     }
   }
@@ -185,11 +187,13 @@ export function verifyTokenWithSecrets(
 
   if (!isActionTokenPayload(parsed)) return { ok: false, reason: 'malformed' }
 
-  if (
-    matchedVersion !== undefined &&
-    parsed.v !== undefined &&
-    parsed.v !== matchedVersion
-  ) {
+  if (matchedVersion !== undefined && parsed.v !== undefined && parsed.v !== matchedVersion) {
+    return { ok: false, reason: 'bad_signature' }
+  }
+
+  // Array sources are ordered current-first. A token that names a version must
+  // have been signed by the current key, not by a retired one.
+  if (matchedVersion === undefined && parsed.v !== undefined && matchedIndex > 0) {
     return { ok: false, reason: 'bad_signature' }
   }
 

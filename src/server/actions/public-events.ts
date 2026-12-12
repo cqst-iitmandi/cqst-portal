@@ -11,6 +11,7 @@ import { hasAnyRole } from '@/lib/rbac'
 import { createAdminClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
 import { queueAndSendEmail } from '@/server/email/queue'
+import { clientAddress, enforceRateLimit } from '@/server/security/rate-limit'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -157,6 +158,15 @@ export async function publicEventOptInAction(
 
   if (!event) {
     return { ok: false, message: 'This public event is not open for registration.' }
+  }
+
+  const address = await clientAddress()
+  const [ipAllowed, emailAllowed] = await Promise.all([
+    enforceRateLimit('public.event.optin.ip', address, 5, 3600),
+    enforceRateLimit('public.event.optin.email', parsed.data.guestEmail.toLowerCase(), 3, 86_400),
+  ])
+  if (!ipAllowed || !emailAllowed) {
+    return { ok: false, message: 'Too many registrations from here. Try again later.' }
   }
 
   const { data: existing } = await admin

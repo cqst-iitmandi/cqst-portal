@@ -82,7 +82,7 @@ export function OutsiderInvitePanel({
               </span>
               <span className="font-mono text-[11px] text-ink-500">
                 {inv.checked_in_at
-                  ? `Checked in: ${new Date(inv.checked_in_at).toLocaleString('en-IN')}`
+                  ? `Checked in: ${new Date(inv.checked_in_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}`
                   : 'QR ticket issued'}
               </span>
             </div>

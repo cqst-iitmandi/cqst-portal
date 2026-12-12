@@ -10,7 +10,14 @@ interface CustomExportFormProps {
 }
 
 export function CustomExportForm({ endpoint, label }: CustomExportFormProps) {
-  const today = new Date().toISOString().slice(0, 10)
+  // `toISOString()` is UTC, so before 05:30 IST the default range ended
+  // yesterday. Use the centre's date.
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
   const monthStart = `${today.slice(0, 7)}-01`
   const [from, setFrom] = useState(monthStart)
   const [to, setTo] = useState(today)

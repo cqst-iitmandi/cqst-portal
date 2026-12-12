@@ -576,6 +576,15 @@ export async function decideOfficeRequestAction(
   if (request.status === 'cancelled') {
     return { ok: false, message: 'The requester cancelled this request; it cannot be decided.' }
   }
+  if (request.status === 'fulfilled' || request.status === 'rejected') {
+    return { ok: false, message: 'This request has already been closed.' }
+  }
+  if (status === 'fulfilled' && request.status !== 'approved') {
+    return { ok: false, message: 'Only an approved request can be marked fulfilled.' }
+  }
+  if (request.status !== 'approved' && request.status !== 'under_review' && request.status !== 'open') {
+    return { ok: false, message: 'This request is not waiting for a decision.' }
+  }
 
   const terminal = status !== 'under_review'
   const { data: updated, error } = await supabase
@@ -583,17 +592,18 @@ export async function decideOfficeRequestAction(
     .update({
       status,
       office_note: note ?? undefined,
-      decided_by: session.id,
+      decided_by: terminal ? session.id : null,
       decided_at: terminal ? new Date().toISOString() : null,
     })
     .eq('id', request.id)
+    .eq('status', request.status)
     .select('id, ref, title, status, requested_by, office_note')
     .maybeSingle()
 
   if (error || !updated) {
     return {
       ok: false,
-      message: databaseMessage(error, 'Could not record the decision.'),
+      message: databaseMessage(error, 'The request changed while you were deciding. Reload and retry.'),
     }
   }
 

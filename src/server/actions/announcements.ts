@@ -376,7 +376,7 @@ export async function updateAnnouncement(
   const supabase = await createClient()
   const { data: existing } = await supabase
     .from('announcements')
-    .select('id, slug, status, created_by')
+    .select('id, slug, status, created_by, audience')
     .eq('id', id)
     .maybeSingle()
 
@@ -389,6 +389,12 @@ export async function updateAnnouncement(
   }
 
   const data = parsed.value
+  if (existing.status === 'published' && audienceColumn(data.audience) !== existing.audience) {
+    return {
+      ok: false,
+      message: 'The audience of a published announcement cannot be changed.',
+    }
+  }
   if (!canBroadcast(session.roles)) {
     if (data.audience === 'all') {
       return {
@@ -422,7 +428,8 @@ export async function updateAnnouncement(
 
   if (error) return { ok: false, message: error.message }
 
-  const targetError = await replaceTargets(existing.id, data.audience, session.id)
+  // "My advisees" belongs to the author, not to the moderator who fixed a typo.
+  const targetError = await replaceTargets(existing.id, data.audience, existing.created_by)
   if (targetError) return { ok: false, message: targetError }
 
   if (publishNow) {

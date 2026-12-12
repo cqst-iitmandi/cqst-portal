@@ -199,22 +199,35 @@ export function RequestResourceForm({
 export function ResourceDecisionButtons({ requestId }: { requestId: string }) {
   const router = useRouter()
   const [pending, startTransition] = useTransition()
+  const [error, setError] = useState<string | null>(null)
 
   function decide(status: 'approved' | 'rejected') {
+    setError(null)
     startTransition(async () => {
-      await decideResourceRequestAction({ requestId, status })
+      const result = await decideResourceRequestAction({ requestId, status })
+      if (!result.ok) {
+        setError(result.message)
+        return
+      }
       router.refresh()
     })
   }
 
   return (
-    <div className="flex gap-2">
-      <Button size="sm" disabled={pending} onClick={() => decide('approved')}>
-        Approve
-      </Button>
-      <Button size="sm" variant="outline" disabled={pending} onClick={() => decide('rejected')}>
-        Reject
-      </Button>
+    <div className="space-y-2">
+      <div className="flex gap-2">
+        <Button size="sm" disabled={pending} onClick={() => decide('approved')}>
+          Approve
+        </Button>
+        <Button size="sm" variant="outline" disabled={pending} onClick={() => decide('rejected')}>
+          Reject
+        </Button>
+      </div>
+      {error ? (
+        <p role="alert" className="text-[12px] text-danger">
+          {error}
+        </p>
+      ) : null}
     </div>
   )
 }

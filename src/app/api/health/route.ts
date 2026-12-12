@@ -1,4 +1,5 @@
 import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { constantTimeEqual } from '@/lib/crypto'
 import { env } from '@/lib/env'
 
 export const runtime = 'nodejs'
@@ -7,11 +8,11 @@ export const dynamic = 'force-dynamic'
 /**
  * Liveness/readiness probe for the on-premise deployment.
  *
- * Reports only boolean/status values — never configuration values, never
- * record data. Used by systemd, Caddy, and the backup timer to decide whether
- * the stack is healthy before taking a dump.
+ * The public response is only `{ ok }`: an anonymous scanner must not learn
+ * which defences are configured. The detailed map is available to the cron
+ * secret holder (systemd/Caddy use that form).
  */
-export async function GET(): Promise<Response> {
+export async function GET(request: Request): Promise<Response> {
   const checks: Record<string, boolean> = {
     configured: Boolean(env.supabaseUrl && env.supabaseAnonKey),
     mail: Boolean(
@@ -20,6 +21,7 @@ export async function GET(): Promise<Response> {
         (env.smtpHost && env.smtpUser && env.smtpPassword),
     ),
     signing: Boolean(env.signingSecret),
+    cron: Boolean(env.cronSecret),
   }
 
   let database = false
@@ -52,8 +54,14 @@ export async function GET(): Promise<Response> {
 
   const ok = Object.values(checks).every(Boolean)
 
+  const provided =
+    request.headers.get('x-health-secret') ??
+    request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ??
+    ''
+  const detailed = Boolean(env.cronSecret && provided && constantTimeEqual(provided, env.cronSecret))
+
   return Response.json(
-    { ok, checks, at: new Date().toISOString() },
+    detailed ? { ok, checks, at: new Date().toISOString() } : { ok },
     { status: ok ? 200 : 503, headers: { 'cache-control': 'no-store' } },
   )
 }

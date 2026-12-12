@@ -35,8 +35,9 @@ export function NewTicketForm() {
       <h2 className="font-display text-lg text-ink">Raise a ticket</h2>
       <div className="grid gap-4 sm:grid-cols-2">
         <div>
-          <label className="mb-1 block text-[12px] font-medium text-ink">Category</label>
+          <label htmlFor="ticket-category" className="mb-1 block text-[12px] font-medium text-ink">Category</label>
           <select
+            id="ticket-category"
             value={category}
             onChange={(e) => setCategory(e.target.value as typeof category)}
             className="w-full rounded-xs border border-line bg-paper px-3 py-2 text-[13px] text-ink"
@@ -49,8 +50,9 @@ export function NewTicketForm() {
           </select>
         </div>
         <div>
-          <label className="mb-1 block text-[12px] font-medium text-ink">Priority</label>
+          <label htmlFor="ticket-priority" className="mb-1 block text-[12px] font-medium text-ink">Priority</label>
           <select
+            id="ticket-priority"
             value={priority}
             onChange={(e) => setPriority(e.target.value as typeof priority)}
             className="w-full rounded-xs border border-line bg-paper px-3 py-2 text-[13px] text-ink"
@@ -63,8 +65,9 @@ export function NewTicketForm() {
         </div>
       </div>
       <div>
-        <label className="mb-1 block text-[12px] font-medium text-ink">Subject</label>
+        <label htmlFor="ticket-subject" className="mb-1 block text-[12px] font-medium text-ink">Subject</label>
         <Input
+          id="ticket-subject"
           required
           value={subject}
           onChange={(e) => setSubject(e.target.value)}
@@ -72,8 +75,9 @@ export function NewTicketForm() {
         />
       </div>
       <div>
-        <label className="mb-1 block text-[12px] font-medium text-ink">Description</label>
+        <label htmlFor="ticket-description" className="mb-1 block text-[12px] font-medium text-ink">Description</label>
         <Textarea
+          id="ticket-description"
           required
           rows={4}
           value={description}

@@ -109,7 +109,7 @@ export default async function BookingsPage({
         .eq('active', true)
         .order('name'),
       supabase
-        .from('hall_bookings')
+        .from('hall_booking_directory')
         .select('id, room_id, requested_by, title, starts_at, ends_at, status')
         .in('status', ['requested', 'confirmed', 'completed'])
         .lt('starts_at', dayEndIso)

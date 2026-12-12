@@ -1,5 +1,7 @@
 import type { NextConfig } from 'next'
 
+const isDev = process.env.NODE_ENV !== 'production'
+
 const securityHeaders = [
   { key: 'X-DNS-Prefetch-Control', value: 'off' },
   { key: 'X-Frame-Options', value: 'DENY' },
@@ -14,6 +16,26 @@ const securityHeaders = [
   {
     key: 'Strict-Transport-Security',
     value: 'max-age=63072000; includeSubDomains; preload',
+  },
+  {
+    // App Router emits inline bootstrap scripts; without a nonce pipeline the
+    // practical baseline is 'unsafe-inline' for scripts and styles. This still
+    // blocks third-party script origins, framing and object embedding.
+    key: 'Content-Security-Policy',
+    value: [
+      "default-src 'self'",
+      "base-uri 'self'",
+      "object-src 'self' blob: https: http:",
+      "frame-ancestors 'none'",
+      "form-action 'self'",
+      "img-src 'self' data: blob: https: http:",
+      "font-src 'self' data:",
+      "style-src 'self' 'unsafe-inline'",
+      `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ''}`,
+      "connect-src 'self' https: http: ws: wss:",
+      "worker-src 'self' blob:",
+      "manifest-src 'self'",
+    ].join('; '),
   },
 ]
 

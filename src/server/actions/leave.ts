@@ -369,10 +369,20 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
   const supabase = await createClient()
   const academicYear = academicYearOf(parsed.data.startsOn)
 
-  const [{ balance, existing }, typeUsage] = await Promise.all([
-    contextFor(applicantId, academicYear),
-    readTypeUsage(supabase, applicantId, parsed.data.leaveType, academicYear),
-  ])
+  let balanceEx: Awaited<ReturnType<typeof contextFor>>
+  let typeUsage: Awaited<ReturnType<typeof readTypeUsage>>
+  try {
+    ;[balanceEx, typeUsage] = await Promise.all([
+      contextFor(applicantId, academicYear),
+      readTypeUsage(supabase, applicantId, parsed.data.leaveType, academicYear),
+    ])
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : 'Could not read your leave balance.',
+    }
+  }
+  const { balance, existing } = balanceEx
 
   const validation = validateLeaveRequest(parsed.data, {
     balance,
@@ -647,11 +657,22 @@ export async function resubmitLeave(
 
   const academicYear = academicYearOf(parsed.data.startsOn)
 
-  const [{ balance, existing }, typeUsage, attachments] = await Promise.all([
-    contextFor(session.id, academicYear, request.id),
-    readTypeUsage(supabase, session.id, request.leave_type, academicYear),
-    supabase.from('leave_attachments').select('id').eq('request_id', request.id).limit(1),
-  ])
+  const readResult = await (async () => {
+    try {
+      return await Promise.all([
+        contextFor(session.id, academicYear, request.id),
+        readTypeUsage(supabase, session.id, request.leave_type, academicYear),
+        supabase.from('leave_attachments').select('id').eq('request_id', request.id).limit(1),
+      ])
+    } catch {
+      return null
+    }
+  })()
+
+  if (!readResult) {
+    return { ok: false, message: 'Could not read your leave balance. Try again.' }
+  }
+  const [{ balance, existing }, typeUsage, attachments] = readResult
 
   // The request is edited in place, so whichever days it still holds must not
   // be counted a second time. `readBalance` reads `leave_balances` and
@@ -873,13 +894,7 @@ export async function decideLeave(
 
   const allowed = isOfficeRaiseBack
     ? true
-    : await canDecideNow(
-        supabase,
-        session,
-        request.applicant_id,
-        stage,
-        Boolean(request.emergency_exception),
-      )
+    : await canDecideNow(supabase, session, request.applicant_id, stage)
 
   if (!allowed) {
     return {
@@ -946,6 +961,7 @@ export async function decideLeave(
     .from('leave_requests')
     .update(advance)
     .eq('id', request.id)
+    .eq('status', request.status)
     .eq('current_stage', stage)
     .select('id, status')
     .maybeSingle()
@@ -1102,6 +1118,7 @@ export async function cancelLeave(
     })
     .eq('id', request.id)
     .eq('applicant_id', session.id)
+    .in('status', ['draft', 'returned', 'advisor_review'])
     .select('id')
     .maybeSingle()
 
@@ -1168,21 +1185,27 @@ export async function grantBridgeExemptionAction(
     return { ok: false, message: 'Invalid leave request.' }
   }
 
-  const admin = createAdminClient()
-  const { data: req } = await admin
+  const supabase = await createClient()
+  const { data: req } = await supabase
     .from('leave_requests')
     .select(
-      'id, ref, applicant_id, starts_on, ends_on, leave_type, total_days, office_exempt_weekends',
+      'id, ref, applicant_id, status, starts_on, ends_on, leave_type, total_days, office_exempt_weekends',
     )
     .eq('id', requestId)
     .maybeSingle()
 
   if (!req) return { ok: false, message: 'Leave request not found.' }
+  if (!['submitted', 'advisor_review', 'chair_review', 'returned'].includes(req.status)) {
+    return {
+      ok: false,
+      message: 'An exemption can only be applied while the request is still under review.',
+    }
+  }
   if (req.office_exempt_weekends) {
     return { ok: false, message: 'Weekend/holiday exemption was already applied.' }
   }
 
-  const { data: holidays } = await admin
+  const { data: holidays } = await supabase
     .from('academic_calendar_items')
     .select('starts_on, ends_on')
     .eq('item_type', 'holiday')
@@ -1208,9 +1231,15 @@ export async function grantBridgeExemptionAction(
     }
   }
 
-  const adjustedTotal = Math.max(0.5, Number(req.total_days) - bridge.exemptDays)
+  const adjustedTotal = Number(req.total_days) - bridge.exemptDays
+  if (adjustedTotal < 0.5) {
+    return {
+      ok: false,
+      message: 'The exemption covers the whole request; at least half a day must remain chargeable.',
+    }
+  }
 
-  const { error } = await admin
+  const { data: updated, error } = await supabase
     .from('leave_requests')
     .update({
       bridge_exempt_requested: true,
@@ -1219,8 +1248,31 @@ export async function grantBridgeExemptionAction(
       total_days: adjustedTotal,
     })
     .eq('id', req.id)
+    .eq('office_exempt_weekends', false)
+    .in('status', ['submitted', 'advisor_review', 'chair_review', 'returned'])
+    .select('id')
 
   if (error) return { ok: false, message: error.message }
+  if (!updated || updated.length === 0) {
+    return {
+      ok: false,
+      message: 'The request changed while the exemption was being applied. Reload and retry.',
+    }
+  }
+
+  const admin = createAdminClient()
+  const { error: auditError } = await admin.from('audit_log').insert({
+    actor_id: session.id,
+    actor_role: session.primaryRole,
+    action: 'leave.exemption.grant',
+    entity_type: 'leave_request',
+    entity_id: req.id,
+    before: { total_days: req.total_days, exempt_days: 0 },
+    after: { total_days: adjustedTotal, exempt_days: bridge.exemptDays },
+  })
+  if (auditError) {
+    console.error('leave.exemption.grant audit write failed:', auditError.message)
+  }
 
   const tail = refTail(req.ref, req.id)
   revalidatePath('/leave')

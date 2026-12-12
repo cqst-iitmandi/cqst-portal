@@ -8,6 +8,7 @@ import {
   sha256Hex,
   signToken,
   verifyToken,
+  verifyTokenWithSecrets,
   type ActionTokenPayload,
 } from '../../src/lib/crypto'
 
@@ -174,5 +175,30 @@ describe('randomToken', () => {
     expect(first).toMatch(/^[A-Za-z0-9_-]+$/)
     expect(first).toHaveLength(43)
     expect(randomToken(16)).toHaveLength(22)
+  })
+})
+
+describe('verifyTokenWithSecrets version pinning', () => {
+  const CURRENT = 'current-key-0123456789abcdef'
+  const PREVIOUS = 'previous-key-0123456789abcdef'
+
+  it('accepts a token signed by the previous key without a version claim', () => {
+    const token = signToken(samplePayload({ v: undefined }), PREVIOUS)
+    const result = verifyTokenWithSecrets(token, [CURRENT, PREVIOUS])
+    expect(result.ok).toBe(true)
+  })
+
+  it('rejects a versioned token signed by the previous key', () => {
+    // A token that names a version must have been signed by the current key;
+    // otherwise a retired key could keep minting current-looking links.
+    const token = signToken(samplePayload({ v: 1 }), PREVIOUS)
+    const result = verifyTokenWithSecrets(token, [CURRENT, PREVIOUS])
+    expect(result.ok).toBe(false)
+  })
+
+  it('accepts a versioned token signed by the current key', () => {
+    const token = signToken(samplePayload({ v: 1 }), CURRENT)
+    const result = verifyTokenWithSecrets(token, [CURRENT, PREVIOUS])
+    expect(result.ok).toBe(true)
   })
 })

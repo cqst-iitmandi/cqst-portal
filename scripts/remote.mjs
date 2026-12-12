@@ -6,15 +6,25 @@
  *
  * Password is read from the environment only, never written to disk.
  */
+import { createHash } from 'node:crypto'
+
 import { Client } from 'ssh2'
 
 const host = process.env.SSH_HOST
 const username = process.env.SSH_USER
 const password = process.env.SSH_PASSWORD
+const expectedHostKey = process.env.SSH_HOST_SHA256?.replace(/^SHA256:/i, '').trim()
 const command = process.argv.slice(2).join(' ')
 
 if (!host || !username || !password) {
   console.error('SSH_HOST, SSH_USER and SSH_PASSWORD are required.')
+  process.exit(1)
+}
+
+if (!expectedHostKey) {
+  console.error(
+    'SSH_HOST_SHA256 is required. Get it with: ssh-keyscan -t ed25519 <host> | ssh-keygen -lf -',
+  )
   process.exit(1)
 }
 
@@ -62,5 +72,12 @@ conn
     username,
     password,
     readyTimeout: 20000,
-    algorithms: { serverHostKey: ['ssh-ed25519', 'ecdsa-sha2-nistp256', 'rsa-sha2-512', 'rsa-sha2-256', 'ssh-rsa'] },
+    hostVerifier: (key) =>
+      createHash('sha256')
+        .update(key)
+        .digest('base64')
+        .replace(/=+$/, '') === expectedHostKey.replace(/=+$/, ''),
+    algorithms: {
+      serverHostKey: ['ssh-ed25519', 'ecdsa-sha2-nistp256', 'rsa-sha2-512', 'rsa-sha2-256'],
+    },
   })

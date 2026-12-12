@@ -334,13 +334,20 @@ async function notifyEventCancelled(event: {
 }): Promise<void> {
   try {
     const admin = createAdminClient()
-    const { data: registrations } = await admin
-      .from('event_registrations')
-      .select('user_id, guest_email, guest_name')
-      .eq('event_id', event.id)
-      .limit(200)
+    // Paginate: a single `.limit(200)` left every later registrant uninformed.
+    const rows: { user_id: string | null; guest_email: string | null; guest_name: string | null }[] = []
+    for (let from = 0; from < 10_000; from += 500) {
+      const { data } = await admin
+        .from('event_registrations')
+        .select('user_id, guest_email, guest_name')
+        .eq('event_id', event.id)
+        .order('id', { ascending: true })
+        .range(from, from + 499)
+      if (!data || data.length === 0) break
+      rows.push(...data)
+      if (data.length < 500) break
+    }
 
-    const rows = registrations ?? []
     const users = await profileRecipients([
       ...new Set(
         rows

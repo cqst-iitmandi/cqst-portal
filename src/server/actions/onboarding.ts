@@ -24,7 +24,7 @@ import {
 import { createAdminClient } from '@/lib/supabase/server'
 import { brandedEmail } from '@/server/email/brand'
 import { queueAndSendEmail } from '@/server/email/queue'
-import { autoApproveFacultyApplication } from '@/server/services/onboarding-faculty'
+import { clientAddress, enforceRateLimit } from '@/server/security/rate-limit'
 import type { Json, TablesInsert } from '@/types/database'
 
 /**
@@ -676,6 +676,8 @@ async function sendOtpEmail(
     entityId: applicant.ref,
     text,
     html,
+    // The code must not be readable from the mail ledger by office/chair.
+    redactPayload: true,
   })
 
   // Confirmation to the personal address: no code, so a typo in the institute
@@ -909,6 +911,21 @@ export async function submitOnboardingAction(
     return {
       ok: false,
       message: 'Use a personal address that is different from your institute address.',
+    }
+  }
+
+  // The public form uploads files and sends two messages per call. Without a
+  // bucket it is a free mail relay and storage filler.
+  const address = await clientAddress()
+  const [ipAllowed, instituteAllowed, personalAllowed] = await Promise.all([
+    enforceRateLimit('onboarding.submit.ip', address, 5, 3600),
+    enforceRateLimit('onboarding.submit.institute', data.instituteEmail.toLowerCase(), 3, 3600),
+    enforceRateLimit('onboarding.submit.personal', data.personalEmail.toLowerCase(), 3, 3600),
+  ])
+  if (!ipAllowed || !instituteAllowed || !personalAllowed) {
+    return {
+      ok: false,
+      message: 'Too many applications were sent from here. Try again later.',
     }
   }
 
@@ -1167,16 +1184,12 @@ export async function verifyOnboardingEmailAction(
     .maybeSingle()
 
   if (!application) {
-    return { ok: false, message: 'This application reference is not valid.' }
+    return { ok: false, message: 'That application reference or code is not valid.' }
   }
   if (application.status !== 'email_verification') {
-    return {
-      ok: false,
-      message:
-        application.status === 'rejected'
-          ? 'This application is closed.'
-          : 'This application has already been verified. Continue from your email.',
-    }
+    // One neutral answer for "unknown", "closed" and "already verified" so the
+    // sequential reference numbers cannot be used to map the applicant pool.
+    return { ok: false, message: 'That application reference or code is not valid.' }
   }
   if (!application.email_otp_hash || !application.email_otp_expires_at) {
     return { ok: false, message: 'No code is pending. Request a new one.' }
@@ -1257,13 +1270,11 @@ export async function verifyOnboardingEmailAction(
   const applicant = summaryOf(application)
 
   if (faculty) {
-    // The centre's rule: a professor who verifies an @iitmandi.ac.in address is
-    // created immediately. If anything fails, fall back to the office queue.
-    const autoApproved = await autoApproveFacultyApplication(application.id)
-    if (!autoApproved) {
-      await sendOfficeNotification({ applicant, reason: 'verified' }).catch(() => {})
-    }
-    return { ok: true, needsGuide: false, autoApproved }
+    // A self-declared role plus an institute mailbox is not proof of faculty
+    // status. Faculty applications go to the office queue like every other
+    // privileged role; the office grants `prof` after checking the roster.
+    await sendOfficeNotification({ applicant, reason: 'verified' }).catch(() => {})
+    return { ok: true, needsGuide: false, autoApproved: false }
   }
 
   if (!guideToken) {
@@ -1318,6 +1329,11 @@ export async function resendOnboardingOtpAction(
   const reference = typeof ref === 'string' ? ref.trim() : ''
   if (!APP_REF.test(reference)) {
     return { ok: false, message: 'This application reference is not valid.' }
+  }
+
+  const address = await clientAddress()
+  if (!(await enforceRateLimit('onboarding.resend.ip', address, 10, 3600))) {
+    return { ok: false, message: 'Too many resend requests. Try again later.' }
   }
 
   const admin = createAdminClient()

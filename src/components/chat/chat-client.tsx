@@ -115,6 +115,7 @@ export function NewChannelForm({ people }: { people: readonly DirectoryPerson[] 
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="Channel name"
+          aria-label="Channel name"
         />
         <Input
           value={whatsappGroupLink}

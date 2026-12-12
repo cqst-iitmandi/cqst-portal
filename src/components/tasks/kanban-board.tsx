@@ -138,23 +138,34 @@ export function KanbanBoard({ tasks }: { tasks: TaskCardItem[] }) {
   const [activeSubmitId, setActiveSubmitId] = useState<string | null>(null)
   const [subNote, setSubNote] = useState('')
   const [subUrl, setSubUrl] = useState('')
+  const [error, setError] = useState<string | null>(null)
 
   function move(taskId: string, status: TaskCardItem['status']) {
+    setError(null)
     startTransition(async () => {
-      await updateWorkspaceTaskAction({ taskId, status })
+      const result = await updateWorkspaceTaskAction({ taskId, status })
+      if (!result.ok) {
+        setError(result.message)
+        return
+      }
       router.refresh()
     })
   }
 
   function submitWork(e: React.FormEvent, taskId: string) {
     e.preventDefault()
+    setError(null)
     startTransition(async () => {
-      await updateWorkspaceTaskAction({
+      const result = await updateWorkspaceTaskAction({
         taskId,
         status: 'review',
         submissionNote: subNote.trim() || undefined,
         submissionUrl: subUrl.trim() || undefined,
       })
+      if (!result.ok) {
+        setError(result.message)
+        return
+      }
       setActiveSubmitId(null)
       setSubNote('')
       setSubUrl('')
@@ -163,7 +174,13 @@ export function KanbanBoard({ tasks }: { tasks: TaskCardItem[] }) {
   }
 
   return (
-    <div className="grid gap-4 lg:grid-cols-4">
+    <div className="space-y-3">
+      {error ? (
+        <p role="alert" className="rounded-xs border border-line bg-surface px-3 py-2 text-[12px] text-danger">
+          {error}
+        </p>
+      ) : null}
+      <div className="grid gap-4 lg:grid-cols-4">
       {COLUMNS.map((col) => {
         const items = tasks.filter((t) => t.status === col.key)
         return (
@@ -184,7 +201,7 @@ export function KanbanBoard({ tasks }: { tasks: TaskCardItem[] }) {
                   ) : null}
                   {t.due_at ? (
                     <p className="font-mono text-[10px] text-ink-400">
-                      Due: {new Date(t.due_at).toLocaleDateString('en-IN')}
+                      Due: {new Date(t.due_at).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
                     </p>
                   ) : null}
                   {t.submission_note || t.submission_url ? (
@@ -244,6 +261,7 @@ export function KanbanBoard({ tasks }: { tasks: TaskCardItem[] }) {
           </div>
         )
       })}
+      </div>
     </div>
   )
 }

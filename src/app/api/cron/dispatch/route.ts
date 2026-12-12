@@ -53,6 +53,7 @@ async function dispatch(request: Request): Promise<Response> {
       return Response.json({ ok: false, error: error.message }, { status: 503 })
     }
     const message = error instanceof Error ? error.message : 'Outbox dispatch failed.'
-    return Response.json({ ok: false, error: message }, { status: 500 })
+    console.error('cron dispatch failed:', message)
+    return Response.json({ ok: false, error: 'Outbox dispatch failed.' }, { status: 500 })
   }
 }

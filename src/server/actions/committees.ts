@@ -46,7 +46,12 @@ const TOKEN_LIFETIME_DAYS = 180
 type Client = Awaited<ReturnType<typeof createClient>>
 
 function todayISO(): string {
-  return new Date().toISOString().slice(0, 10)
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
 }
 
 function expiryISO(days = TOKEN_LIFETIME_DAYS): string {
@@ -94,6 +99,7 @@ async function isAdvisorOf(actorId: string, scholarId: string): Promise<boolean>
     .select('id, effective_from, effective_to')
     .eq('student_id', scholarId)
     .eq('advisor_id', actorId)
+    .eq('status', 'accepted')
     .lte('effective_from', today)
     .order('effective_from', { ascending: false })
     .limit(5)
@@ -846,71 +852,22 @@ export async function assignTaGuideAction(
   }
 
   const supabase = await createClient()
-  const today = todayISO()
 
-  const { error: closeError } = await supabase
-    .from('ta_guide_history')
-    .update({ effective_to: today })
-    .eq('scholar_id', scholarId)
-    .is('effective_to', null)
+  // One transaction in Postgres: close the old row, insert the new one, update
+  // `profiles.ta_guide_id` and write the audit entry. The old three-step write
+  // could leave the scholar with no open history row.
+  const { data: historyId, error } = await supabase.rpc('assign_ta_guide', {
+    p_scholar: scholarId,
+    p_guide: taGuideId,
+    p_reason: parsed.data.reason ?? null,
+  })
 
-  if (closeError) {
-    return {
-      ok: false,
-      message: databaseMessage(
-        closeError,
-        'Could not close the previous TA-guide record.',
-      ),
-    }
-  }
-
-  const { data: created, error } = await supabase
-    .from('ta_guide_history')
-    .insert({
-      scholar_id: scholarId,
-      ta_guide_id: taGuideId,
-      effective_from: today,
-      changed_by: session.id,
-      reason: parsed.data.reason ?? null,
-    })
-    .select('id')
-    .single()
-
-  if (error || !created) {
+  if (error || !historyId) {
     return {
       ok: false,
       message: databaseMessage(error, 'Could not record the TA-guide assignment.'),
     }
   }
-
-  // `profiles_update_admin` admits the super admin and the chair but not the
-  // office, yet the office runs this allocation. The actor is asserted above.
-  const { error: profileError } = await admin
-    .from('profiles')
-    .update({ ta_guide_id: taGuideId })
-    .eq('id', scholarId)
-
-  if (profileError) {
-    return {
-      ok: false,
-      message:
-        'The history was recorded but the profile could not be updated. Refresh and correct it.',
-    }
-  }
-
-  await writeAudit(
-    session,
-    'ta.guide.assign',
-    'profile',
-    scholarId,
-    {
-      ta_guide_id: current?.ta_guide_id ?? null,
-    },
-    {
-      ta_guide_id: taGuideId,
-      history_id: created.id,
-    },
-  )
 
   const scholarLink = `${env.appUrl.replace(/\/+$/, '')}/progress`
   const guideText = [
@@ -987,6 +944,6 @@ export async function assignTaGuideAction(
   return {
     ok: true,
     message: `${guide.full_name} is now the TA guide for ${scholar.full_name}.`,
-    id: created.id,
+    id: historyId,
   }
 }

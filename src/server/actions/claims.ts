@@ -435,7 +435,7 @@ export async function decideClaim(
 
   const { data: claim } = await supabase
     .from('claims')
-    .select('id, ref, title, claimant_id, status, stage, route')
+    .select('id, ref, title, claimant_id, status, stage, route, returned_at, resubmitted_at')
     .eq('id', input.claimId)
     .maybeSingle()
 
@@ -447,6 +447,16 @@ export async function decideClaim(
   }
   if (claim.status !== 'submitted' && claim.status !== 'under_review') {
     return { ok: false, message: 'This claim is no longer awaiting a decision.' }
+  }
+  if (
+    claim.returned_at &&
+    (!claim.resubmitted_at ||
+      Date.parse(claim.resubmitted_at) < Date.parse(claim.returned_at))
+  ) {
+    return {
+      ok: false,
+      message: 'The claim was returned for correction and has not been resubmitted yet.',
+    }
   }
 
   const stage = claim.stage
@@ -501,10 +511,16 @@ export async function decideClaim(
         }
       : { status: 'under_review', stage: stage + 1 }
   } else if (input.decision === 'return') {
-    // Back to the claimant, who corrects it. `claim_approvals` is unique per
-    // (claim, stage), so a resubmission has to be re-routed rather than decided
-    // again at the same stage; that flow is outside migration 0022.
-    advance = { status: 'submitted', decision_note: note }
+    // The claimant must correct and explicitly resubmit. Resetting to stage 1
+    // puts the claim back at the start of the chain; `returned_at` blocks any
+    // reviewer until `resubmitClaimAction` records the resubmission.
+    advance = {
+      status: 'submitted',
+      stage: 1,
+      returned_at: decidedAt,
+      resubmitted_at: null,
+      decision_note: note,
+    }
   } else {
     advance = {
       status: 'rejected',
@@ -602,4 +618,73 @@ export async function decideClaim(
   }
 
   return { ok: true, status: updated.status }
+}
+
+/**
+ * The claimant confirms that a returned claim is ready for another look.
+ *
+ * This is deliberately separate from editing the line items: a reviewer may
+ * only decide again after this timestamp, so a return can no longer be
+ * immediately re-approved unchanged.
+ */
+export async function resubmitClaimAction(
+  claimId: string,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const session = await getSession()
+  if (!session || session.status !== 'active') {
+    return { ok: false, message: 'Active session required.' }
+  }
+  if (!UUID.test(claimId)) {
+    return { ok: false, message: 'That claim could not be found.' }
+  }
+
+  const supabase = await createClient()
+  const { data: claim } = await supabase
+    .from('claims')
+    .select('id, claimant_id, status, returned_at, resubmitted_at, ref, title')
+    .eq('id', claimId)
+    .maybeSingle()
+
+  if (!claim || claim.claimant_id !== session.id) {
+    return { ok: false, message: 'That claim could not be found.' }
+  }
+  if (claim.status !== 'submitted' || !claim.returned_at) {
+    return { ok: false, message: 'Only a returned claim can be resubmitted.' }
+  }
+  if (claim.resubmitted_at && Date.parse(claim.resubmitted_at) >= Date.parse(claim.returned_at)) {
+    return { ok: true }
+  }
+
+  const now = new Date().toISOString()
+  const { data: updated, error } = await supabase
+    .from('claims')
+    .update({ resubmitted_at: now, updated_at: now })
+    .eq('id', claim.id)
+    .eq('claimant_id', session.id)
+    .eq('status', 'submitted')
+    .select('id')
+
+  if (error) return { ok: false, message: error.message }
+  if (!updated || updated.length === 0) {
+    return { ok: false, message: 'The claim changed while resubmitting. Reload.' }
+  }
+
+  try {
+    const admin = createAdminClient()
+    await admin.from('audit_log').insert({
+      actor_id: session.id,
+      actor_role: session.primaryRole,
+      action: 'claim.resubmit',
+      entity_type: 'claim',
+      entity_id: claim.id,
+      before: { resubmitted_at: claim.resubmitted_at },
+      after: { resubmitted_at: now },
+    })
+  } catch {
+    // The resubmission itself succeeded; audit failure is logged elsewhere.
+  }
+
+  revalidatePath(`/claims/${claim.id}`)
+  revalidatePath('/approvals')
+  return { ok: true }
 }

@@ -205,6 +205,12 @@ export async function GET(request: Request): Promise<Response> {
     return new Response('This account cannot export records.', { status: 403 })
   }
 
+  if (session.mfaRequired && session.aal !== 'aal2') {
+    return new Response('Complete two-factor authentication before exporting.', {
+      status: 403,
+    })
+  }
+
   if (!hasAnyRole(session.roles, ['super_admin', 'chair', 'office'])) {
     return new Response('Only the office, chair or a super admin may export leave records.', {
       status: 403,

@@ -135,7 +135,12 @@ export async function updateComputeJobAction(
     .eq('id', parsed.data.jobId)
     .maybeSingle()
 
-  const { error } = await supabase
+  if (!job) return { ok: false, message: 'That compute job could not be found.' }
+  if (!isManager && job.submitted_by !== session.id) {
+    return { ok: false, message: 'You can only change your own compute job.' }
+  }
+
+  const { data: changed, error } = await supabase
     .from('compute_jobs')
     .update({
       status: parsed.data.status,
@@ -155,8 +160,12 @@ export async function updateComputeJobAction(
       updated_at: nowIso,
     })
     .eq('id', parsed.data.jobId)
+    .select('id')
 
   if (error) return { ok: false, message: error.message }
+  if (!changed || changed.length === 0) {
+    return { ok: false, message: 'The job could not be updated. Reload and retry.' }
+  }
 
   // The submitter hears every scheduling or status change on their job.
   if (job && job.submitted_by !== session.id) {
@@ -191,9 +200,7 @@ export async function updateComputeJobAction(
   if (parsed.data.status === 'running' || parsed.data.status === 'scheduled') {
     const { data: job } = await supabase
       .from('compute_jobs')
-      .select(
-        'id, ref, command_summary, cpu_cores, gpu_count, submitted_by, runner_account',
-      )
+      .select('id, ref, command_summary, cpu_cores, gpu_count, submitted_by')
       .eq('id', parsed.data.jobId)
       .maybeSingle()
     if (job) {
@@ -201,14 +208,14 @@ export async function updateComputeJobAction(
         '@/server/services/compute-runner'
       )
 
-      let account = job.runner_account
-      if (!account) {
-        const { data: roles } = await supabase
-          .from('user_roles')
-          .select('role_key')
-          .eq('user_id', job.submitted_by)
-        account = runnerAccountForRoles((roles ?? []).map((row) => row.role_key))
-      }
+      // The runner identity is derived from the submitter's live roles. The
+      // stored column is not trusted: a submitter could otherwise edit it and
+      // have their command executed as a shared professor account.
+      const { data: roles } = await supabase
+        .from('user_roles')
+        .select('role_key')
+        .eq('user_id', job.submitted_by)
+      const account = runnerAccountForRoles((roles ?? []).map((row) => row.role_key))
 
       const dispatch = await dispatchToPueue({
         ref: job.ref ?? parsed.data.jobId.slice(0, 8),
@@ -275,14 +282,11 @@ export async function cancelComputeJobAction(
     const { killPueueTask, runnerAccountForRoles } = await import(
       '@/server/services/compute-runner'
     )
-    let account = job.runner_account
-    if (!account) {
-      const { data: roles } = await supabase
-        .from('user_roles')
-        .select('role_key')
-        .eq('user_id', job.submitted_by)
-      account = runnerAccountForRoles((roles ?? []).map((row) => row.role_key))
-    }
+    const { data: roles } = await supabase
+      .from('user_roles')
+      .select('role_key')
+      .eq('user_id', job.submitted_by)
+    const account = runnerAccountForRoles((roles ?? []).map((row) => row.role_key))
     await killPueueTask(job.ref, account).catch(() => {})
   }
 
@@ -331,17 +335,19 @@ export async function readComputeJobLogAction(
 
   if (!job) return { ok: false, message: 'Job not found.' }
 
+  const isManager = hasAnyRole(session.roles, COMPUTE_MANAGERS)
+  if (job.submitted_by !== session.id && !isManager) {
+    return { ok: false, message: 'You can only read the log of your own job.' }
+  }
+
   const { readPueueLog, runnerAccountForRoles } = await import(
     '@/server/services/compute-runner'
   )
-  let account = job.runner_account
-  if (!account) {
-    const { data: roles } = await supabase
-      .from('user_roles')
-      .select('role_key')
-      .eq('user_id', job.submitted_by)
-    account = runnerAccountForRoles((roles ?? []).map((row) => row.role_key))
-  }
+  const { data: roles } = await supabase
+    .from('user_roles')
+    .select('role_key')
+    .eq('user_id', job.submitted_by)
+  const account = runnerAccountForRoles((roles ?? []).map((row) => row.role_key))
   const pueueLog = await readPueueLog(job.ref ?? job.id.slice(0, 8), account)
   return {
     ok: true,

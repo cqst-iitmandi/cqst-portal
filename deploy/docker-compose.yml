@@ -25,6 +25,9 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+      # next/image writes optimised variants under .next/cache; the root fs is
+      # read-only, so without this every remote avatar request returns 500.
+      - /app/.next/cache
     security_opt:
       - no-new-privileges:true
     cap_drop:

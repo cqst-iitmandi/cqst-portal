@@ -68,7 +68,10 @@ export default async function DirectoryPage({
     )
   }
 
-  const { data } = await query
+  const { data, error } = await query
+  if (error) {
+    throw new Error('The directory could not be loaded. Try again.')
+  }
   const people: DirectoryPerson[] = data ?? []
 
   const rolesByUser = new Map<string, RoleKey[]>()
