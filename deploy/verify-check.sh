@@ -2,7 +2,9 @@
 set -e
 cd /opt/cqst-services/cqst-portal
 
-SEC=$(grep -m1 '^EMAIL_PREVIEW_SECRET=' deploy/.env | cut -d= -f2-)
+ENV_FILE=.env.production
+[ -f "$ENV_FILE" ] || ENV_FILE=deploy/.env
+SEC=$(grep -m1 '^EMAIL_PREVIEW_SECRET=' "$ENV_FILE" | cut -d= -f2-)
 TOKEN=$(docker exec supabase_db_cqst-portal psql -U postgres -tAc \
   "select public_token from public.leave_requests where public_token is not null limit 1" \
   | tr -d '[:space:]')
