@@ -9,6 +9,8 @@
  * that needs a client-side `hosts` edit is never the address we send people to.
  */
 
+import { INSTITUTE_BRAND, orgBranding } from '@/lib/branding'
+
 export const PORTAL_URL = 'http://172.18.72.31:3000'
 
 export const emailPalette = {
@@ -46,3 +48,36 @@ export const emailMetrics = {
   desktopGutter: '34px',
   mobileGutter: '22px',
 } as const
+
+/** The common mark: IIT Mandi appears on every message, whatever the org. */
+export const emailInstitute = {
+  name: INSTITUTE_BRAND.name,
+  shortName: 'IIT Mandi',
+  address: 'Kamand, H.P. 175075',
+  website: INSTITUTE_BRAND.website,
+} as const
+
+/**
+ * The operational mark for a message. Organisations are read from the same
+ * registry the portal uses, so a message and the page it links to agree.
+ */
+export interface EmailOrgBrand {
+  code: string
+  name: string
+  shortName: string
+  /** Absolute URL: an inbox cannot resolve a site-relative image path. */
+  logoUrl: string
+  /** Index of the character drawn in gold in the text wordmark, if any. */
+  wordmarkAccent?: number
+}
+
+export function emailOrgBrand(code?: string | null): EmailOrgBrand {
+  const org = orgBranding(code)
+  return {
+    code: org.code,
+    name: org.name,
+    shortName: org.shortName,
+    logoUrl: new URL(org.logo.src, PORTAL_URL).toString(),
+    ...(org.wordmarkAccent === undefined ? {} : { wordmarkAccent: org.wordmarkAccent }),
+  }
+}

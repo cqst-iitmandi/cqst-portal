@@ -1,12 +1,14 @@
 import type { CSSProperties } from 'react'
 
 import { reportFonts, reportPalette, toneColour } from './theme'
-import type {
-  ReportDocument,
-  ReportField,
-  ReportSection,
-  ReportSignature,
-  ReportTable as ReportTableModel,
+import {
+  INSTITUTE,
+  reportOrgName,
+  type ReportDocument,
+  type ReportField,
+  type ReportSection,
+  type ReportSignature,
+  type ReportTable as ReportTableModel,
 } from './types'
 
 /**
@@ -41,15 +43,9 @@ export function ReportSheet({ doc, qrDataUrl }: ReportSheetProps) {
                 <div style={styles.instituteHindi} lang="hi">
                   भारतीय प्रौद्योगिकी संस्थान मण्डी
                 </div>
-                <div style={styles.instituteName}>
-                  Indian Institute of Technology Mandi
-                </div>
-                <div style={styles.instituteCentre}>
-                  Centre for Quantum Science and Technologies (CQST)
-                </div>
-                <div style={styles.instituteAddress}>
-                  Kamand, Himachal Pradesh 175075, India
-                </div>
+                <div style={styles.instituteName}>{INSTITUTE.name}</div>
+                <div style={styles.instituteCentre}>{reportOrgName(doc)}</div>
+                <div style={styles.instituteAddress}>{INSTITUTE.address}</div>
               </td>
               <td width={188} style={{ verticalAlign: 'top', textAlign: 'right' }}>
                 <div style={styles.formBox}>

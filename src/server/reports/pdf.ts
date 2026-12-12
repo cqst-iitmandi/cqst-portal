@@ -8,7 +8,7 @@ import {
 } from 'pdf-lib'
 
 import { reportPalette, toWinAnsi } from './theme'
-import { INSTITUTE, type ReportDocument, type ReportTable } from './types'
+import { INSTITUTE, reportOrgName, type ReportDocument, type ReportTable } from './types'
 
 /**
  * A4 renderer for {@link ReportDocument}.
@@ -128,7 +128,7 @@ export async function renderReportPdf(
   cursor.y -= 14
   drawCentred(INSTITUTE.name, cursor.y, fonts.serifBold, 14, colours.navy)
   cursor.y -= 15
-  drawCentred(INSTITUTE.centre, cursor.y, fonts.sans, 9.5, colours.ink)
+  drawCentred(reportOrgName(doc), cursor.y, fonts.sans, 9.5, colours.ink)
   cursor.y -= 12
   drawCentred(INSTITUTE.address, cursor.y, fonts.sans, 8, colours.inkMuted)
   cursor.y -= 10

@@ -30,6 +30,11 @@ function currentAcademicYearLabel(now: Date = new Date()): string {
 
 export interface AppShellProps {
   user: AppShellUser
+  /**
+   * Active org code for the letterhead and nav labels. Defaults to CQST until a
+   * session carries an org.
+   */
+  orgCode?: string | null
   children: ReactNode
 }
 
@@ -39,7 +44,7 @@ export interface AppShellProps {
  * client nav components (icon components cannot cross the RSC boundary as
  * props), so the shell itself stays a Server Component.
  */
-export function AppShell({ user, children }: AppShellProps) {
+export function AppShell({ user, orgCode, children }: AppShellProps) {
   const navRoles = user.roles && user.roles.length > 0 ? user.roles : [user.role]
   const academicYear = currentAcademicYearLabel()
   return (
@@ -53,11 +58,11 @@ export function AppShell({ user, children }: AppShellProps) {
 
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col border-r border-line bg-surface lg:flex">
         <div className="shrink-0 border-b border-line px-3 py-3">
-          <BrandHeader compact />
+          <BrandHeader compact orgCode={orgCode} />
         </div>
 
         <div className="flex-1 overflow-y-auto px-2 py-6">
-          <Sidebar roles={navRoles} />
+          <Sidebar roles={navRoles} orgCode={orgCode} />
         </div>
 
         <div className="shrink-0 border-t border-line px-2 py-3">
@@ -76,7 +81,7 @@ export function AppShell({ user, children }: AppShellProps) {
       </aside>
 
       <div className="lg:pl-64">
-        <Topbar user={user} />
+        <Topbar user={user} orgCode={orgCode} />
         <main
           id="main"
           className="mx-auto w-full max-w-[1240px] px-5 py-8 lg:px-8 lg:py-10"

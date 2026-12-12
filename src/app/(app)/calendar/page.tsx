@@ -3,7 +3,13 @@ import Link from 'next/link'
 import { CalendarPlus, ChevronLeft, ChevronRight, Plus } from 'lucide-react'
 
 import { AgendaList } from '@/components/calendar/agenda-list'
-import { CALENDAR_COPY, calendarError } from '@/components/calendar/copy'
+import { groupItemsByDay } from '@/components/calendar/aggregate'
+import {
+  CALENDAR_COPY,
+  CALENDAR_SOURCE_LABELS,
+  CALENDAR_SOURCE_ORDER,
+  calendarError,
+} from '@/components/calendar/copy'
 import {
   addDays,
   dateKeyMs,
@@ -16,14 +22,14 @@ import {
   todayIst,
   weekRangeLabel,
 } from '@/components/calendar/format'
-import { MonthGrid, groupItemsByDay } from '@/components/calendar/month-grid'
-import type { CalendarItem } from '@/components/calendar/types'
+import { MonthGrid } from '@/components/calendar/month-grid'
+import { CALENDAR_SOURCE_STYLES } from '@/components/calendar/sources'
 import { WeekGrid } from '@/components/calendar/week-grid'
 import { buttonVariants } from '@/components/ui/button'
 import { CircuitRule } from '@/components/ui/circuit-rule'
-import { createClient } from '@/lib/supabase/server'
 import { cn } from '@/lib/utils'
 import { hasAnyRole, requirePageAccess } from '@/server/auth/guard'
+import { loadCalendarItems } from '@/server/queries/calendar'
 
 export const metadata: Metadata = { title: 'Calendar' }
 
@@ -81,77 +87,18 @@ export default async function CalendarPage({
         ? addDays(weekStart, 7)
         : addDays(anchor, AGENDA_DAYS)
 
-  const windowStartIso = new Date(dateKeyMs(windowStartKey)).toISOString()
-  const windowEndIso = new Date(dateKeyMs(windowEndKey)).toISOString()
+  const items = await loadCalendarItems({
+    viewerId: session.id,
+    roles: session.roles,
+    window: {
+      startKey: windowStartKey,
+      endKey: windowEndKey,
+      startIso: new Date(dateKeyMs(windowStartKey)).toISOString(),
+      endIso: new Date(dateKeyMs(windowEndKey)).toISOString(),
+    },
+  })
 
-  const supabase = await createClient()
-
-  const [
-    { data: eventRows, error: eventError },
-    { data: meetingRows, error: meetingError },
-    { data: roomRows, error: roomError },
-  ] = await Promise.all([
-      supabase
-        .from('events')
-        .select('id, slug, title, kind, starts_at, ends_at, all_day, location, status')
-        .neq('status', 'cancelled')
-        .lt('starts_at', windowEndIso)
-        .or(
-          `ends_at.gte.${windowStartIso},and(ends_at.is.null,starts_at.gte.${windowStartIso})`,
-        )
-        .order('starts_at', { ascending: true })
-        .limit(500),
-      supabase
-        .from('meetings')
-        .select('id, title, starts_at, ends_at, status, room_id, join_url')
-        .eq('status', 'scheduled')
-        .lt('starts_at', windowEndIso)
-        .gte('ends_at', windowStartIso)
-        .order('starts_at', { ascending: true })
-        .limit(300),
-      supabase.from('rooms').select('id, name'),
-    ])
-
-  if (eventError || meetingError || roomError) {
-    throw new Error('The calendar could not be loaded. Try again.')
-  }
-
-  const roomNameById = new Map<string, string>(
-    (roomRows ?? []).map((room) => [room.id, room.name]),
-  )
-
-  const items: CalendarItem[] = [
-    ...(eventRows ?? []).map(
-      (row): CalendarItem => ({
-        kind: 'event',
-        id: row.id,
-        title: row.title,
-        startsAt: row.starts_at,
-        endsAt: row.ends_at,
-        href: `/calendar/${row.slug}`,
-        eventKind: row.kind,
-        location: row.location,
-        allDay: row.all_day,
-        status: row.status,
-      }),
-    ),
-    ...(meetingRows ?? []).map(
-      (row): CalendarItem => ({
-        kind: 'meeting',
-        id: row.id,
-        title: row.title,
-        startsAt: row.starts_at,
-        endsAt: row.ends_at,
-        href: `/meetings/${row.id}`,
-        place: row.room_id
-          ? (roomNameById.get(row.room_id) ?? 'Room')
-          : row.join_url
-            ? 'Online'
-            : null,
-        joinUrl: row.join_url,
-      }),
-    ),
-  ].sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt))
+  const personalCount = items.filter((item) => item.private).length
 
   const periodLabel =
     view === 'month'
@@ -263,18 +210,19 @@ export default async function CalendarPage({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-4 text-[11px] text-ink-500">
-        <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden="true" className="size-2.5 rounded-xs bg-ink" />
-          {CALENDAR_COPY.legendEvent}
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span
-            aria-hidden="true"
-            className="size-2.5 rounded-xs border border-gold bg-gold-50"
-          />
-          {CALENDAR_COPY.legendMeeting}
-        </span>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] text-ink-500">
+        {CALENDAR_SOURCE_ORDER.map((source) => (
+          <span key={source} className="inline-flex items-center gap-1.5">
+            <span
+              aria-hidden="true"
+              className={cn(
+                'size-2.5 rounded-xs',
+                CALENDAR_SOURCE_STYLES[source].dot,
+              )}
+            />
+            {CALENDAR_SOURCE_LABELS[source].legend}
+          </span>
+        ))}
       </div>
 
       {banner ? (
@@ -297,22 +245,26 @@ export default async function CalendarPage({
           weekStartKey={weekStart}
           items={items}
           nowMinutes={istNowMinutes()}
+          dayHref={(dayKey) => href('agenda', dayKey)}
         />
       ) : (
-        <AgendaList items={items} />
+        <AgendaList items={items} fromKey={windowStartKey} />
       )}
 
       {view === 'month' ? (
         <p className="text-[11px] text-ink-400">
-          Tap a date to open its week. Cancelled events and closed meetings are not
-          shown.
+          Tap a date to open its week. Cancelled events, closed meetings, decided
+          office requests and finished tasks are not shown.
         </p>
       ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
         <p className="text-[11px] text-ink-400">
-          {items.length} {items.length === 1 ? 'entry' : 'entries'} in this period · all
-          times IST
+          {items.length} {items.length === 1 ? 'entry' : 'entries'} in this period ·
+          all times IST
+          {personalCount > 0
+            ? ` · ${personalCount} personal ${personalCount === 1 ? 'entry is' : 'entries are'} visible only to you`
+            : ''}
         </p>
         {canCreate ? (
           <Link

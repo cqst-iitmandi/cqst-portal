@@ -1,3 +1,5 @@
+import { INSTITUTE_BRAND, orgDisplayName } from '@/lib/branding'
+
 /**
  * Institute report documents.
  *
@@ -66,6 +68,12 @@ export interface ReportDocument {
   reference: string
   formTitle: string
   subtitle: string
+  /**
+   * Operational org printed in the letterhead, e.g. "Centre for Quantum Science
+   * and Technologies (CQST)". CQST when omitted, so a caller that has no org
+   * context still prints a complete form.
+   */
+  orgName?: string
   /** Ordinance or form reference printed under the title. */
   ordinance?: string
   status: { label: string; tone: ReportTone }
@@ -78,9 +86,14 @@ export interface ReportDocument {
   footer: ReportFooter
 }
 
+/** The org line printed when a document carries no explicit `orgName`. */
+export const DEFAULT_ORG_NAME = orgDisplayName()
+
+export function reportOrgName(doc: Pick<ReportDocument, 'orgName'>): string {
+  return doc.orgName?.trim() || DEFAULT_ORG_NAME
+}
+
 export const INSTITUTE = {
-  name: 'Indian Institute of Technology Mandi',
-  centre: 'Centre for Quantum Science and Technologies (CQST)',
+  name: INSTITUTE_BRAND.name,
   address: 'Kamand, Himachal Pradesh 175075, India',
-  email: 'cqst@iitmandi.ac.in',
 } as const

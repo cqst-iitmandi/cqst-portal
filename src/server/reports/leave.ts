@@ -1,9 +1,5 @@
-import {
-  INSTITUTE,
-  type ReportDocument,
-  type ReportField,
-  type ReportSignature,
-} from './types'
+import { orgBranding, orgDisplayName } from '@/lib/branding'
+import type { ReportDocument, ReportField, ReportSignature } from './types'
 
 /**
  * Leave decision record — the IIT Mandi scholar leave form.
@@ -95,6 +91,10 @@ export interface LeaveRecordInput {
   balance: LeaveReportBalance
   statusLabel: string
   verifyUrl: string
+  /** Active org code for the letterhead and signatory lines; CQST when omitted. */
+  orgCode?: string | null
+  /** Printed org line override; derived from `orgCode` when not supplied. */
+  orgName?: string | null
   chainHead?: string | null
   chainValid?: boolean | null
   proxy?: LeaveProxyNote | null
@@ -133,6 +133,8 @@ function pluralDays(days: number): string {
 
 export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocument {
   const { record, applicant, approvals, balance } = input
+  const org = orgBranding(input.orgCode)
+  const orgName = input.orgName?.trim() || orgDisplayName(org.code)
 
   const currentAttempt = approvals.filter(
     (approval) => approval.stage > 0 && approval.stage <= 2,
@@ -200,7 +202,7 @@ export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocumen
       }
     : {
         name: 'Pending sanction',
-        detail: 'Chairperson, CQST',
+        detail: `Chairperson, ${org.shortName}`,
       }
 
   const signatures: ReportSignature[] = [
@@ -241,14 +243,14 @@ export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocumen
   ]
 
   const certification: string[] = [
-    'Certified that the particulars above are a true extract of the leave request recorded in the CQST Portal and its append-only ledger.',
+    `Certified that the particulars above are a true extract of the leave request recorded in the ${org.shortName} Portal and its append-only ledger.`,
     'This form is valid only when the sanction line is signed and the verification seal matches the chain head printed below.',
   ]
   if (input.chainValid === true) {
     certification.push('Approval hash chain verified at the time of printing.')
   } else if (input.chainValid === false) {
     certification.push(
-      'Approval hash chain could not be verified. Treat this copy as unconfirmed and contact the CQST office.',
+      `Approval hash chain could not be verified. Treat this copy as unconfirmed and contact the ${org.shortName} office.`,
     )
   } else {
     certification.push('No signed decision has been recorded yet.')
@@ -315,7 +317,8 @@ export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocumen
   return {
     reference: record.reference,
     formTitle: 'Leave Form for M.S./Ph.D. Scholars',
-    subtitle: `${INSTITUTE.centre} — official leave application and decision record`,
+    subtitle: `${orgName} — official leave application and decision record`,
+    orgName,
     ordinance: 'Ordinance Ref. IITMandi/Acad/Notf./2022/4706-13',
     status: { label: input.statusLabel, tone: tone(record.status) },
     meta: [
@@ -344,13 +347,13 @@ export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocumen
       signatures: [
         {
           title: 'Dealing Assistant / Office Staff',
-          name: 'CQST Office',
+          name: `${org.shortName} Office`,
           detail: 'Signature & date',
         },
         {
           title: record.sanctioningAuthority.includes('Dean')
-            ? 'Chairperson, CQST (endorse & forward)'
-            : 'Chairperson, CQST (sanction)',
+            ? `Chairperson, ${org.shortName} (endorse & forward)`
+            : `Chairperson, ${org.shortName} (sanction)`,
           name: chairSignature.name,
           detail: chairSignature.detail,
           ...(chairSignature.signature ? { signature: chairSignature.signature } : {}),

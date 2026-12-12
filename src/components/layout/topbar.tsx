@@ -3,6 +3,7 @@
 import { usePathname } from 'next/navigation'
 import Link from 'next/link'
 import { Search } from 'lucide-react'
+import { orgBranding } from '@/lib/branding'
 import { BrandMarks } from './brand-header'
 import { MobileNav } from './mobile-nav'
 import { navLabelForPath, type Role } from './nav-config'
@@ -16,23 +17,31 @@ export interface TopbarUser {
   roleLabel: string
 }
 
-export function Topbar({ user }: { user: TopbarUser }) {
+export interface TopbarProps {
+  user: TopbarUser
+  /** Active org code; CQST when omitted. */
+  orgCode?: string | null
+}
+
+export function Topbar({ user, orgCode }: TopbarProps) {
   const pathname = usePathname()
   const title = navLabelForPath(pathname) ?? 'Dashboard'
   const navRoles = user.roles && user.roles.length > 0 ? user.roles : [user.role]
+  const org = orgBranding(orgCode)
 
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-paper">
       <div className="mx-auto flex h-16 w-full max-w-[1240px] items-center gap-1.5 px-3 sm:gap-2 sm:px-5 lg:px-8">
         <MobileNav
           roles={navRoles}
+          orgCode={orgCode}
           user={{ fullName: user.fullName, roleLabel: user.roleLabel }}
         />
 
         <div className="min-w-0 flex-1">
           {/* The rail is hidden on small screens; the two marks keep the
               institutional identity in the mobile header without a second bar. */}
-          <BrandMarks className="mb-0.5 lg:hidden" />
+          <BrandMarks className="mb-0.5 lg:hidden" orgCode={orgCode} />
           <h1 className="truncate font-display text-[17px] leading-tight text-ink">
             {title}
           </h1>
@@ -40,7 +49,7 @@ export function Topbar({ user }: { user: TopbarUser }) {
 
         <Link
           href="/directory"
-          aria-label="Search the directory"
+          aria-label={`Search the ${org.shortName} directory`}
           title="Search the directory"
           className="hidden items-center gap-2 rounded-xs px-2.5 py-1.5 text-[12px] text-ink-400 transition-colors duration-150 hover:bg-ink-50 hover:text-ink sm:inline-flex"
         >

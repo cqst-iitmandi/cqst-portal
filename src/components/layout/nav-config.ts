@@ -37,6 +37,8 @@ export type Role =
   | 'joint_phd'
   | 'mtech'
   | 'mtech_coursework'
+  | 'btech'
+  | 'msc'
   | 'postdoc'
   | 'project_staff'
   | 'intern'
@@ -65,6 +67,8 @@ const EVERYONE: readonly Role[] = [
   'joint_phd',
   'mtech',
   'mtech_coursework',
+  'btech',
+  'msc',
   'postdoc',
   'project_staff',
   'intern',

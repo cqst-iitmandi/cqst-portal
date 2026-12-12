@@ -1,9 +1,10 @@
 import Image from 'next/image'
 import type { ReactNode } from 'react'
+import { INSTITUTE_BRAND, orgBranding } from '@/lib/branding'
 import { cn } from '@/lib/utils'
 
 /**
- * Institutional letterhead: IIT Mandi on the left, CQST on the right.
+ * Institutional letterhead: IIT Mandi on the left, the active org on the right.
  *
  * Server Component — no client JS. Both marks keep their intrinsic aspect ratio
  * (fixed height, `w-auto`, `object-contain`) so nothing is ever stretched, and
@@ -12,16 +13,20 @@ import { cn } from '@/lib/utils'
  * The layout reacts to its own width (`@container`), not the viewport, because
  * the compact lockup lives in the 256px app rail while the full one spans a
  * page. `compact` is the rail/drawer/print size: smaller marks, the institute
- * name and address at stamp size, and the CQST wordmark — which already carries
- * the centre's name — in place of the full centre line.
+ * name and address at stamp size, and the org wordmark — which already carries
+ * the org's short name — in place of the full line.
  *
- * Pages owned by the onboarding/committee workstreams (`/join`, `/committee`)
- * should render `<BrandHeader />` at the top of their own layout or page, with
- * `actions` for a sign-in link. See `README.md` in this folder.
+ * IIT Mandi is the common mark everywhere; `orgCode` selects the operational
+ * mark and defaults to CQST. Pages owned by the onboarding/committee
+ * workstreams (`/join`, `/committee`) should render `<BrandHeader />` at the top
+ * of their own layout or page, with `actions` for a sign-in link. See
+ * `README.md` in this folder.
  */
 export interface BrandHeaderProps {
   /** Smaller lockup for the app rail, mobile drawer and print headers. */
   compact?: boolean
+  /** Active org code; CQST when omitted. */
+  orgCode?: string | null
   /** Right-hand slot: sign-in link, back link or page actions. */
   actions?: ReactNode
   /**
@@ -34,43 +39,38 @@ export interface BrandHeaderProps {
   className?: string
 }
 
-const IIT_LOGO = {
-  src: '/brand/iitmandi-logo.png',
-  width: 3840,
-  height: 3077,
-} as const
-
-const CQST_LOGO = {
-  src: '/brand/cqst-logo.png',
-  width: 681,
-  height: 187,
-} as const
-
-const INSTITUTE_URL = 'https://www.iitmandi.ac.in'
+const INSTITUTE_URL = INSTITUTE_BRAND.url
 
 /**
  * Marks only — for a bar that has already spent its width on controls (the
  * mobile topbar). Not a letterhead: the app rail, drawer and print headers use
  * `BrandHeader compact` instead.
  */
-export function BrandMarks({ className }: { className?: string }) {
+export function BrandMarks({
+  className,
+  orgCode,
+}: {
+  className?: string
+  orgCode?: string | null
+}) {
+  const org = orgBranding(orgCode)
   return (
     <span className={cn('flex items-center gap-1.5', className)}>
       <Image
-        src={IIT_LOGO.src}
-        alt="IIT Mandi"
-        width={IIT_LOGO.width}
-        height={IIT_LOGO.height}
+        src={INSTITUTE_BRAND.logo.src}
+        alt={INSTITUTE_BRAND.name}
+        width={INSTITUTE_BRAND.logo.width}
+        height={INSTITUTE_BRAND.logo.height}
         sizes="20px"
         draggable={false}
         className="h-4 w-auto select-none object-contain"
       />
       <span aria-hidden="true" className="h-3 w-px shrink-0 bg-line-strong" />
       <Image
-        src={CQST_LOGO.src}
-        alt="CQST"
-        width={CQST_LOGO.width}
-        height={CQST_LOGO.height}
+        src={org.logo.src}
+        alt={org.shortName}
+        width={org.logo.width}
+        height={org.logo.height}
         sizes="56px"
         draggable={false}
         className="h-3 w-auto select-none object-contain"
@@ -81,10 +81,12 @@ export function BrandMarks({ className }: { className?: string }) {
 
 export function BrandHeader({
   compact = false,
+  orgCode,
   actions,
   preload = false,
   className,
 }: BrandHeaderProps) {
+  const org = orgBranding(orgCode)
   return (
     <header
       className={cn(
@@ -111,10 +113,10 @@ export function BrandHeader({
           )}
         >
           <Image
-            src={IIT_LOGO.src}
-            alt="IIT Mandi"
-            width={IIT_LOGO.width}
-            height={IIT_LOGO.height}
+            src={INSTITUTE_BRAND.logo.src}
+            alt={INSTITUTE_BRAND.name}
+            width={INSTITUTE_BRAND.logo.width}
+            height={INSTITUTE_BRAND.logo.height}
             preload={preload}
             sizes={compact ? '48px' : '(max-width: 640px) 56px, 72px'}
             draggable={false}
@@ -133,7 +135,7 @@ export function BrandHeader({
                   : 'text-[11px] leading-tight tracking-[0.09em] sm:text-[13px]',
               )}
             >
-              Indian Institute of Technology Mandi
+              {INSTITUTE_BRAND.name}
             </span>
             <span
               className={cn(
@@ -143,7 +145,7 @@ export function BrandHeader({
                   : 'text-[9px] leading-tight tracking-[0.08em] sm:text-[10px]',
               )}
             >
-              Mandi - 175 001 (H.P.), India
+              {INSTITUTE_BRAND.address}
             </span>
             <span
               className={cn(
@@ -153,12 +155,12 @@ export function BrandHeader({
                   : 'text-[9px] leading-tight tracking-[0.03em] sm:text-[10px]',
               )}
             >
-              www.iitmandi.ac.in
+              {INSTITUTE_BRAND.website}
             </span>
           </span>
         </a>
 
-        {/* Centre mark and optional page actions. */}
+        {/* Operational mark and optional page actions. */}
         <div
           className={cn(
             'flex min-w-0 items-center',
@@ -174,10 +176,10 @@ export function BrandHeader({
             )}
           >
             <Image
-              src={CQST_LOGO.src}
-              alt="CQST"
-              width={CQST_LOGO.width}
-              height={CQST_LOGO.height}
+              src={org.logo.src}
+              alt={org.shortName}
+              width={org.logo.width}
+              height={org.logo.height}
               preload={preload}
               sizes={compact ? '72px' : '(max-width: 640px) 120px, 152px'}
               draggable={false}
@@ -188,20 +190,18 @@ export function BrandHeader({
             />
             <div className={cn('min-w-0', !compact && 'sm:text-right')}>
               {compact ? (
-                <span className="sr-only">
-                  Centre for Quantum Science and Technologies
-                </span>
+                <span className="sr-only">{org.name}</span>
               ) : (
                 <p className="font-display text-[10.5px] leading-snug text-ink sm:text-[11.5px]">
-                  Centre for Quantum Science and Technologies
+                  {org.name}
                 </p>
               )}
               {compact ? (
                 <p className="whitespace-nowrap font-mono text-[7.5px] font-medium uppercase leading-none tracking-[0.12em] text-gold-700">
-                  CQST Portal
+                  {org.shortName} Portal
                 </p>
               ) : (
-                <p className="text-stamp text-gold-700">CQST Portal</p>
+                <p className="text-stamp text-gold-700">{org.shortName} Portal</p>
               )}
             </div>
           </div>

@@ -1,6 +1,12 @@
 import type { CSSProperties, ReactNode } from 'react'
 
-import { PORTAL_URL, emailFonts, emailPalette } from './theme'
+import {
+  PORTAL_URL,
+  emailFonts,
+  emailInstitute,
+  emailOrgBrand,
+  emailPalette,
+} from './theme'
 
 /**
  * Shared email chrome — one coherent system for every message CQST sends.
@@ -15,6 +21,10 @@ import { PORTAL_URL, emailFonts, emailPalette } from './theme'
  *   2. a gold hairline,
  *   3. a paper body with a monospaced reference plate and data table,
  *   4. a quiet footer with the portal address.
+ *
+ * IIT Mandi is always the common mark; `orgCode` picks the operational mark and
+ * defaults to CQST. The text wordmark is deliberate — a blocked image never
+ * leaves a message unbranded.
  */
 
 export { PORTAL_URL, emailFonts, emailPalette } from './theme'
@@ -67,6 +77,8 @@ export interface EmailShellProps {
   eyebrow?: string
   heading: string
   reference?: string
+  /** Active org code; CQST when omitted. */
+  orgCode?: string | null
   children: ReactNode
   /** Defaults to the campus address; callers may pass a deep link instead. */
   portalUrl?: string
@@ -77,9 +89,11 @@ export function EmailShell({
   eyebrow,
   heading,
   reference,
+  orgCode,
   children,
   portalUrl = PORTAL_URL,
 }: EmailShellProps) {
+  const org = emailOrgBrand(orgCode)
   return (
     <html lang="en">
       {/* eslint-disable-next-line @next/next/no-head-element -- an email document needs a real <head>, not next/head */}
@@ -158,7 +172,10 @@ export function EmailShell({
                                   verticalAlign: 'top',
                                 }}
                               >
-                                <Wordmark />
+                                <Wordmark
+                                  shortName={org.shortName}
+                                  accent={org.wordmarkAccent}
+                                />
                                 <div
                                   style={{
                                     marginTop: '9px',
@@ -170,7 +187,7 @@ export function EmailShell({
                                     color: '#C3D0E0',
                                   }}
                                 >
-                                  Centre for Quantum Science&nbsp;&amp;&nbsp;Technologies
+                                  {org.name}
                                 </div>
                               </td>
                               <td
@@ -191,7 +208,7 @@ export function EmailShell({
                                     color: emailPalette.gold,
                                   }}
                                 >
-                                  IIT Mandi
+                                  {emailInstitute.shortName}
                                 </div>
                                 <div
                                   style={{
@@ -202,7 +219,7 @@ export function EmailShell({
                                     color: '#9FB3CB',
                                   }}
                                 >
-                                  Kamand, H.P. 175075
+                                  {emailInstitute.address}
                                 </div>
                               </td>
                             </tr>
@@ -297,7 +314,7 @@ export function EmailShell({
                                     color: emailPalette.navy,
                                   }}
                                 >
-                                  CQST
+                                  {org.shortName}
                                 </div>
                                 <div
                                   style={{
@@ -308,9 +325,9 @@ export function EmailShell({
                                     color: emailPalette.inkMuted,
                                   }}
                                 >
-                                  Centre for Quantum Science and Technologies
+                                  {org.name}
                                   <br />
-                                  Indian Institute of Technology Mandi
+                                  {emailInstitute.name}
                                 </div>
                               </td>
                               <td align="right" style={{ verticalAlign: 'top' }}>
@@ -353,8 +370,8 @@ export function EmailShell({
                             color: emailPalette.inkSoft,
                           }}
                         >
-                          This is an automated message from the CQST Portal. Do not reply
-                          with medical details.
+                          This is an automated message from the {org.shortName} Portal. Do
+                          not reply with medical details.
                         </p>
                         {reference ? (
                           <p
@@ -382,7 +399,7 @@ export function EmailShell({
   )
 }
 
-function Wordmark() {
+function Wordmark({ shortName, accent }: { shortName: string; accent?: number }) {
   return (
     <div
       style={{
@@ -394,7 +411,14 @@ function Wordmark() {
         color: emailPalette.surface,
       }}
     >
-      C<span style={{ color: emailPalette.gold }}>Q</span>ST
+      {Array.from(shortName).map((character, index) => (
+        <span
+          key={`${character}-${index}`}
+          style={index === accent ? { color: emailPalette.gold } : undefined}
+        >
+          {character}
+        </span>
+      ))}
     </div>
   )
 }

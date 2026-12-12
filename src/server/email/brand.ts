@@ -5,16 +5,22 @@
  * compose plain strings, so this keeps them visually identical without pulling
  * a React component into a public route.
  */
-import { emailPalette, PORTAL_URL } from '@/emails/theme'
+import { emailInstitute, emailOrgBrand, emailPalette, PORTAL_URL } from '@/emails/theme'
 
 export interface BrandedEmailOptions {
   /** Short line above the body, e.g. "New application". */
   eyebrow?: string
   /** Call-to-action label + absolute URL. */
   action?: { label: string; url: string }
+  /** Active org code; CQST when omitted. */
+  orgCode?: string | null
 }
 
-export function brandedEmail(bodyHtml: string, options: BrandedEmailOptions = {}): string {
+export function brandedEmail(
+  bodyHtml: string,
+  options: BrandedEmailOptions = {},
+): string {
+  const org = emailOrgBrand(options.orgCode)
   const eyebrow = options.eyebrow
     ? `<p style="margin:0 0 10px;font:600 11px/1.4 Helvetica,Arial,sans-serif;letter-spacing:.14em;text-transform:uppercase;color:${emailPalette.goldText}">${escape(options.eyebrow)}</p>`
     : ''
@@ -29,9 +35,9 @@ export function brandedEmail(bodyHtml: string, options: BrandedEmailOptions = {}
 <tr><td align="center">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background:${emailPalette.surface};border:1px solid ${emailPalette.line}">
 <tr><td style="padding:22px 26px;border-bottom:3px solid ${emailPalette.navy}">
-  <p style="margin:0;font:700 13px/1.4 Georgia,serif;letter-spacing:.06em;color:${emailPalette.navy}">INDIAN INSTITUTE OF TECHNOLOGY MANDI</p>
-  <p style="margin:3px 0 0;font:400 11px/1.4 Helvetica,Arial,sans-serif;color:${emailPalette.inkMuted}">Mandi - 175 001 (H.P.), India &nbsp;·&nbsp; www.iitmandi.ac.in</p>
-  <p style="margin:10px 0 0;font:600 12px/1.4 Helvetica,Arial,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:${emailPalette.goldText}">Centre for Quantum Science and Technologies</p>
+  <p style="margin:0;font:700 13px/1.4 Georgia,serif;letter-spacing:.06em;color:${emailPalette.navy}">${escape(emailInstitute.name.toUpperCase())}</p>
+  <p style="margin:3px 0 0;font:400 11px/1.4 Helvetica,Arial,sans-serif;color:${emailPalette.inkMuted}">${escape(emailInstitute.address)} &nbsp;·&nbsp; ${escape(emailInstitute.website)}</p>
+  <p style="margin:10px 0 0;font:600 12px/1.4 Helvetica,Arial,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:${emailPalette.goldText}">${escape(org.name)}</p>
 </td></tr>
 <tr><td style="padding:26px">
   ${eyebrow}
@@ -39,7 +45,7 @@ export function brandedEmail(bodyHtml: string, options: BrandedEmailOptions = {}
   ${action}
 </td></tr>
 <tr><td style="padding:16px 26px;border-top:1px solid ${emailPalette.line};font:400 11px/1.5 Helvetica,Arial,sans-serif;color:${emailPalette.inkSoft}">
-  This message came from the CQST Portal. Do not reply to it; use the portal at
+  This message came from the ${escape(org.shortName)} Portal. Do not reply to it; use the portal at
   <a href="${PORTAL_URL}" style="color:${emailPalette.inkMuted}">${PORTAL_URL}</a>.
 </td></tr>
 </table>

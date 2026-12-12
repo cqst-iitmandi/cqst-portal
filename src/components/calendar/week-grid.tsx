@@ -2,7 +2,7 @@ import Link from 'next/link'
 
 import { cn } from '@/lib/utils'
 
-import { CALENDAR_COPY } from './copy'
+import { expandItemDays } from './aggregate'
 import {
   GRID_BODY_HEIGHT,
   GRID_END_MINUTES,
@@ -13,13 +13,14 @@ import {
   dayLabel,
   gridHours,
   hourLabel,
-  istDateKey,
+  istMinutes,
   istTime,
   minutesToPx,
   startOfWeek,
   todayIst,
   weekdayShort,
 } from './format'
+import { CALENDAR_SOURCE_STYLES, sourceTag } from './sources'
 import type { CalendarItem } from './types'
 import { itemEndsAt } from './types'
 
@@ -37,7 +38,11 @@ export interface WeekGridProps {
   items: ReadonlyArray<CalendarItem>
   /** IST minutes since midnight, read once by the page. */
   nowMinutes: number
+  /** Agenda view anchored on a day, for the all-day overflow link. */
+  dayHref: (dayKey: string) => string
 }
+
+const MAX_ALL_DAY = 3
 
 function clampToGrid(
   item: CalendarItem,
@@ -114,12 +119,10 @@ function positionItems(items: ReadonlyArray<CalendarItem>, dayKey: string): Posi
 }
 
 function blockClass(item: CalendarItem): string {
-  return item.kind === 'event'
-    ? 'border-ink bg-ink text-paper hover:bg-ink-700'
-    : 'border-gold bg-gold-50 text-ink hover:border-gold-600'
+  return CALENDAR_SOURCE_STYLES[item.source].block
 }
 
-export function WeekGrid({ weekStartKey, items, nowMinutes }: WeekGridProps) {
+export function WeekGrid({ weekStartKey, items, nowMinutes, dayHref }: WeekGridProps) {
   const start = startOfWeek(weekStartKey)
   const days = Array.from({ length: 7 }, (_, index) => addDays(start, index))
   const today = todayIst()
@@ -129,9 +132,15 @@ export function WeekGrid({ weekStartKey, items, nowMinutes }: WeekGridProps) {
   const timed: CalendarItem[] = []
 
   for (const item of items) {
-    if (item.kind === 'event' && item.allDay) {
-      const key = istDateKey(item.startsAt)
-      if (days.includes(key)) {
+    // A deadline at 23:59 or a 07:00 event would fall outside the 08:00–21:00
+    // column and vanish; the header row keeps them visible.
+    const startMinutes = istMinutes(item.startsAt)
+    const insideGrid =
+      startMinutes >= GRID_START_MINUTES && startMinutes < GRID_END_MINUTES
+
+    if (item.allDay || !insideGrid) {
+      for (const key of expandItemDays(item)) {
+        if (!days.includes(key)) continue
         const bucket = allDayByDay.get(key) ?? []
         bucket.push(item)
         allDayByDay.set(key, bucket)
@@ -176,19 +185,40 @@ export function WeekGrid({ weekStartKey, items, nowMinutes }: WeekGridProps) {
 
               {allDay.length > 0 ? (
                 <div className="mt-1.5 space-y-0.5">
-                  {allDay.map((item) => (
+                  {allDay.slice(0, MAX_ALL_DAY).map((item) => {
+                    const tag = sourceTag(item.source)
+                    return (
+                      <Link
+                        key={`${item.source}-${item.id}`}
+                        href={item.href}
+                        title={item.title}
+                        className={cn(
+                          'block truncate rounded-xs border px-1 py-0.5 text-[9px] leading-tight',
+                          blockClass(item),
+                        )}
+                      >
+                        {tag ? (
+                          <span className="mr-1 font-mono text-[8px] tracking-wide uppercase opacity-80">
+                            {tag}
+                          </span>
+                        ) : null}
+                        {!item.allDay ? (
+                          <span className="tnum mr-1 font-mono text-[8px] opacity-80">
+                            {istTime(item.startsAt)}
+                          </span>
+                        ) : null}
+                        {item.title}
+                      </Link>
+                    )
+                  })}
+                  {allDay.length > MAX_ALL_DAY ? (
                     <Link
-                      key={item.id}
-                      href={item.href}
-                      title={item.title}
-                      className={cn(
-                        'block truncate rounded-xs border px-1 py-0.5 text-[9px] leading-tight',
-                        blockClass(item),
-                      )}
+                      href={dayHref(day)}
+                      className="block px-1 text-[9px] text-ink-500 hover:text-ink hover:underline hover:underline-offset-2"
                     >
-                      {item.title}
+                      +{allDay.length - MAX_ALL_DAY} more
                     </Link>
-                  ))}
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -245,9 +275,10 @@ export function WeekGrid({ weekStartKey, items, nowMinutes }: WeekGridProps) {
 
               {positioned.map(({ item, top, height, lane, lanes }) => {
                 const width = 100 / lanes
+                const tag = sourceTag(item.source)
                 return (
                   <Link
-                    key={`${item.kind}-${item.id}`}
+                    key={`${item.source}-${item.id}`}
                     href={item.href}
                     title={`${item.title} · ${istTime(item.startsAt)}`}
                     className={cn(
@@ -261,9 +292,9 @@ export function WeekGrid({ weekStartKey, items, nowMinutes }: WeekGridProps) {
                       width: `calc(${width}% - 2px)`,
                     }}
                   >
-                    {item.kind === 'meeting' ? (
-                      <span className="block font-mono text-[8px] tracking-wide uppercase text-gold-700">
-                        {CALENDAR_COPY.meetingTag}
+                    {tag ? (
+                      <span className="block truncate font-mono text-[8px] tracking-wide uppercase opacity-80">
+                        {tag}
                       </span>
                     ) : null}
                     <span className="block truncate font-medium">{item.title}</span>

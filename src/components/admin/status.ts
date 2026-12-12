@@ -20,6 +20,8 @@ export const ROLE_SHORT_LABELS: Record<RoleKey, string> = {
   joint_phd: 'Joint PhD',
   mtech: 'M.Tech',
   mtech_coursework: 'M.Tech (CW)',
+  btech: 'B.Tech',
+  msc: 'M.Sc.',
   postdoc: 'Postdoc',
   project_staff: 'Project staff',
   intern: 'Intern',

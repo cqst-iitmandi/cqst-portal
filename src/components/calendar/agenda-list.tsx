@@ -1,43 +1,22 @@
 import Link from 'next/link'
 import { CalendarDays } from 'lucide-react'
 
-import { eventKindLabel } from '@/components/events/copy'
 import { EmptyState } from '@/components/ui/empty-state'
 import { cn } from '@/lib/utils'
 
+import { groupByStartDay, itemWhenLabel } from './aggregate'
 import { CALENDAR_COPY } from './copy'
-import { dayLabel, istDateKey, istTime } from './format'
+import { dayLabel } from './format'
+import { CALENDAR_SOURCE_STYLES, sourceLabel, sourceTag } from './sources'
 import type { CalendarItem } from './types'
-import { itemPlace } from './types'
 
 export interface AgendaListProps {
   items: ReadonlyArray<CalendarItem>
+  /** First visible day; an item that began earlier is filed here. */
+  fromKey: string
 }
 
-interface DayGroup {
-  key: string
-  items: CalendarItem[]
-}
-
-function groupByDay(items: ReadonlyArray<CalendarItem>): DayGroup[] {
-  const groups: DayGroup[] = []
-
-  for (const item of items) {
-    const key = istDateKey(item.startsAt)
-    const last = groups[groups.length - 1]
-    if (last && last.key === key) last.items.push(item)
-    else groups.push({ key, items: [item] })
-  }
-
-  return groups
-}
-
-function labelOf(item: CalendarItem): string {
-  if (item.kind === 'meeting') return CALENDAR_COPY.meetingTag
-  return eventKindLabel(item.eventKind)
-}
-
-export function AgendaList({ items }: AgendaListProps) {
+export function AgendaList({ items, fromKey }: AgendaListProps) {
   if (items.length === 0) {
     return (
       <div className="overflow-hidden rounded-sm border border-line bg-surface">
@@ -50,7 +29,7 @@ export function AgendaList({ items }: AgendaListProps) {
     )
   }
 
-  const groups = groupByDay(items)
+  const groups = groupByStartDay(items, fromKey)
 
   return (
     <div className="space-y-6">
@@ -66,42 +45,39 @@ export function AgendaList({ items }: AgendaListProps) {
           <div className="mt-2 overflow-hidden rounded-sm border border-line bg-surface">
             <ul className="divide-y divide-line">
               {group.items.map((item) => {
-                const meeting = item.kind === 'meeting'
-                const place = itemPlace(item)
+                const tag = sourceTag(item.source)
 
                 return (
-                  <li key={`${item.kind}-${item.id}`}>
+                  <li key={`${item.source}-${item.id}`}>
                     <Link
                       href={item.href}
                       className={cn(
                         'flex gap-3 border-l-2 px-4 py-3.5 transition-colors duration-150 hover:bg-paper/70',
-                        meeting
-                          ? 'border-l-gold'
-                          : 'border-l-ink',
+                        CALENDAR_SOURCE_STYLES[item.source].rule,
                       )}
                     >
-                      <div className="w-12 shrink-0">
+                      <div className="w-20 shrink-0">
                         <p className="tnum font-mono text-[11px] leading-5 text-ink">
-                          {item.kind === 'event' && item.allDay
-                            ? 'All day'
-                            : istTime(item.startsAt)}
+                          {itemWhenLabel(item)}
                         </p>
                       </div>
 
                       <div className="min-w-0 flex-1">
                         <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                          {meeting ? (
-                            <span className="text-stamp text-gold-700">
-                              {CALENDAR_COPY.meetingTag}
-                            </span>
-                          ) : null}
+                          <span className="text-stamp text-ink-500">
+                            {tag ?? sourceLabel(item.source)}
+                          </span>
                           <span className="truncate text-[13px] font-medium text-ink">
                             {item.title}
                           </span>
+                          {item.private ? (
+                            <span className="text-stamp text-gold-700">
+                              Only you
+                            </span>
+                          ) : null}
                         </p>
                         <p className="mt-0.5 truncate text-[11px] text-ink-400">
-                          {labelOf(item)}
-                          {place ? ` · ${place}` : ''}
+                          {item.detail ?? sourceLabel(item.source)}
                         </p>
                       </div>
                     </Link>

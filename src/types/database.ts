@@ -35,6 +35,8 @@ export type RoleKey =
   | 'joint_phd'
   | 'mtech'
   | 'mtech_coursework'
+  | 'btech'
+  | 'msc'
   | 'postdoc'
   | 'project_staff'
   | 'intern'
@@ -1091,6 +1093,21 @@ export type ChatChannelMemberRow = {
   created_at: string
 }
 
+export type ChatReportStatus = 'open' | 'actioned' | 'dismissed'
+
+/** `public.chat_reports` — a message report for moderation (0044). */
+export type ChatReportRow = {
+  id: string
+  message_id: string
+  reporter_id: string
+  reason: string
+  status: ChatReportStatus
+  actioned_by: string | null
+  actioned_at: string | null
+  action: string | null
+  created_at: string
+}
+
 export type OnboardingStatus =
   | 'draft'
   | 'email_verification'
@@ -1197,6 +1214,16 @@ export type ScholarCommitteeMemberRow = {
   created_at: string
 }
 
+export type ProgressReportStatus = 'submitted' | 'approved' | 'returned'
+
+/** Committee disposition recorded against a report (0044). */
+export type ReviewOutcome =
+  | 'accepted'
+  | 'minor_revision'
+  | 'major_revision'
+  | 'rejected'
+  | 'deferred'
+
 export type ScholarProgressReportRow = {
   id: string
   scholar_id: string
@@ -1205,10 +1232,15 @@ export type ScholarProgressReportRow = {
   period_end: string | null
   summary: string
   file_path: string | null
-  status: 'submitted' | 'approved' | 'returned'
+  status: ProgressReportStatus
   guide_id: string | null
   guide_note: string | null
   approved_at: string | null
+  /** `public.review_cycles` this report answers (0044). */
+  review_cycle_id: string | null
+  /** `public.scholar_committees` that reviewed the report (0044). */
+  committee_id: string | null
+  review_outcome: ReviewOutcome | null
   created_at: string
   updated_at: string
 }
@@ -1222,6 +1254,99 @@ export type TaGuideHistoryRow = {
   changed_by: string | null
   reason: string | null
   created_at: string
+}
+
+/** `public.ta_incharge_assignments` — the TA incharge seat (0044). */
+export type TaInchargeAssignmentRow = {
+  id: string
+  holder_id: string
+  starts_on: string
+  ends_on: string | null
+  created_by: string | null
+  notes: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type TaDutyType = 'semester' | 'event'
+export type TaDutyStatus = 'proposed' | 'approved' | 'completed' | 'cancelled'
+
+/** `public.ta_duties` — one allocated TA duty (0044). */
+export type TaDutyRow = {
+  id: string
+  scholar_id: string
+  guide_id: string | null
+  /** The `ta_incharge_assignments` row the duty was approved under. */
+  incharge_id: string | null
+  duty_type: TaDutyType
+  title: string
+  event_id: string | null
+  starts_on: string
+  ends_on: string
+  hours: number
+  status: TaDutyStatus
+  approved_by: string | null
+  approved_at: string | null
+  notes: string | null
+  created_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+// =============================================================================
+//  SUBMISSION WINDOWS (0044)
+// =============================================================================
+
+export type WindowScopeType = 'individual' | 'group' | 'org'
+export type FreezeModule = 'leave' | 'claims' | 'reports'
+
+/** `public.freeze_windows` — a per-person, per-group or org-wide freeze. */
+export type FreezeWindowRow = {
+  id: string
+  scope_type: WindowScopeType
+  /** profiles.id, prof_groups.id, or NULL for the org. Polymorphic by design. */
+  scope_id: string | null
+  module: FreezeModule
+  starts_at: string
+  ends_at: string
+  grace_until: string | null
+  frozen_at: string | null
+  active: boolean
+  created_by: string | null
+  notes: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** `public.claim_cycles` — the yearly contingency-claim submission window. */
+export type ClaimCycleRow = {
+  id: string
+  year: number
+  opens_on: string
+  closes_on: string
+  grace_until: string | null
+  frozen_at: string | null
+  scope_type: WindowScopeType
+  scope_id: string | null
+  created_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type ReviewCycleKind = 'dc' | 'apc'
+
+/** `public.review_cycles` — the DC / APC report window. */
+export type ReviewCycleRow = {
+  id: string
+  year: number
+  kind: ReviewCycleKind
+  opens_on: string
+  closes_on: string
+  grace_until: string | null
+  frozen_at: string | null
+  created_by: string | null
+  created_at: string
+  updated_at: string
 }
 
 export type ServerProvisioningRow = {
@@ -1798,6 +1923,12 @@ export type Database = {
         Update: Partial<ChatChannelMemberRow>
         Relationships: []
       }
+      chat_reports: {
+        Row: ChatReportRow
+        Insert: InsertShape<ChatReportRow, 'message_id' | 'reporter_id' | 'reason'>
+        Update: Partial<ChatReportRow>
+        Relationships: []
+      }
       onboarding_applications: {
         Row: OnboardingApplicationRow
         Insert: InsertShape<
@@ -1836,6 +1967,42 @@ export type Database = {
         Row: TaGuideHistoryRow
         Insert: InsertShape<TaGuideHistoryRow, 'scholar_id' | 'ta_guide_id'>
         Update: Partial<TaGuideHistoryRow>
+        Relationships: []
+      }
+      ta_incharge_assignments: {
+        Row: TaInchargeAssignmentRow
+        Insert: InsertShape<TaInchargeAssignmentRow, 'holder_id'>
+        Update: Partial<TaInchargeAssignmentRow>
+        Relationships: []
+      }
+      ta_duties: {
+        Row: TaDutyRow
+        Insert: InsertShape<
+          TaDutyRow,
+          'scholar_id' | 'duty_type' | 'title' | 'starts_on' | 'ends_on'
+        >
+        Update: Partial<TaDutyRow>
+        Relationships: []
+      }
+      freeze_windows: {
+        Row: FreezeWindowRow
+        Insert: InsertShape<
+          FreezeWindowRow,
+          'scope_type' | 'module' | 'starts_at' | 'ends_at'
+        >
+        Update: Partial<FreezeWindowRow>
+        Relationships: []
+      }
+      claim_cycles: {
+        Row: ClaimCycleRow
+        Insert: InsertShape<ClaimCycleRow, 'year' | 'opens_on' | 'closes_on'>
+        Update: Partial<ClaimCycleRow>
+        Relationships: []
+      }
+      review_cycles: {
+        Row: ReviewCycleRow
+        Insert: InsertShape<ReviewCycleRow, 'year' | 'kind' | 'opens_on' | 'closes_on'>
+        Update: Partial<ReviewCycleRow>
         Relationships: []
       }
       server_provisioning: {
@@ -1878,6 +2045,14 @@ export type Database = {
         Args: { p_scholar: string; p_guide: string; p_reason: string | null }
         Returns: string
       }
+      can_manage_ta: {
+        Args: Record<string, never>
+        Returns: boolean
+      }
+      claim_window_open: {
+        Args: { p_user?: string | null }
+        Returns: boolean
+      }
       consume_rate_limit: {
         Args: {
           p_bucket: string
@@ -1891,6 +2066,14 @@ export type Database = {
         Args: { p_user?: string | null }
         Returns: Json
       }
+      is_frozen: {
+        Args: { p_module: string; p_user?: string | null }
+        Returns: boolean
+      }
+      is_ta_incharge: {
+        Args: { p_user?: string | null }
+        Returns: boolean
+      }
       leave_balance_for: {
         Args: { p_user?: string | null; p_year?: string | null }
         Returns: Json
@@ -1902,6 +2085,10 @@ export type Database = {
       leave_faculty_ids: {
         Args: { p_users: string[] }
         Returns: string[]
+      }
+      review_window_open: {
+        Args: { p_kind: string }
+        Returns: boolean
       }
       transfer_chair: {
         Args: { p_target: string; p_reason: string }

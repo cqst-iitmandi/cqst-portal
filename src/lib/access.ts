@@ -28,6 +28,8 @@ const EVERYONE: readonly RoleKey[] = [
   'joint_phd',
   'mtech',
   'mtech_coursework',
+  'btech',
+  'msc',
   'postdoc',
   'project_staff',
   'intern',

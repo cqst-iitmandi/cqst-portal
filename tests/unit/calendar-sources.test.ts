@@ -1,0 +1,228 @@
+import { describe, expect, it } from 'vitest'
+
+import { istDateKey } from '@/components/calendar/format'
+import {
+  academicToItem,
+  claimCycleToItem,
+  eventToItem,
+  isAcademicItemVisibleTo,
+  meetingToItem,
+  officeRequestToItem,
+  reviewCycleToItem,
+  taskSourceFor,
+  taskToItem,
+  type CalendarViewer,
+} from '@/components/calendar/mapping'
+
+const ist = (date: string, time = '10:00'): string =>
+  new Date(`${date}T${time}:00+05:30`).toISOString()
+
+function viewer(overrides: Partial<CalendarViewer> = {}): CalendarViewer {
+  return {
+    id: 'u1',
+    roles: ['phd'],
+    groupIds: new Set(['g1']),
+    projectIds: new Set(['p1']),
+    ...overrides,
+  }
+}
+
+describe('isAcademicItemVisibleTo', () => {
+  it('shows an untargeted item to everyone', () => {
+    expect(
+      isAcademicItemVisibleTo({ target_group_id: null, target_roles: [] }, viewer()),
+    ).toBe(true)
+  })
+
+  it('shows a group item only to that group', () => {
+    expect(
+      isAcademicItemVisibleTo({ target_group_id: 'g1', target_roles: [] }, viewer()),
+    ).toBe(true)
+    expect(
+      isAcademicItemVisibleTo({ target_group_id: 'g2', target_roles: [] }, viewer()),
+    ).toBe(false)
+  })
+
+  it('shows a role item only to that role', () => {
+    expect(
+      isAcademicItemVisibleTo({ target_group_id: null, target_roles: ['prof'] }, viewer()),
+    ).toBe(false)
+    expect(
+      isAcademicItemVisibleTo({ target_group_id: null, target_roles: ['phd'] }, viewer()),
+    ).toBe(true)
+  })
+
+  it('lets the group target win when both are set, matching the notify rule', () => {
+    expect(
+      isAcademicItemVisibleTo({ target_group_id: 'g1', target_roles: ['prof'] }, viewer()),
+    ).toBe(true)
+  })
+})
+
+describe('taskSourceFor', () => {
+  const base = {
+    group_id: null,
+    project_id: null,
+    assigned_to: null,
+    created_by: 'someone-else',
+  }
+
+  it('treats a task assigned to the viewer as personal', () => {
+    expect(taskSourceFor({ ...base, assigned_to: 'u1' }, viewer())).toBe('personal')
+  })
+
+  it('treats a task the viewer created as personal', () => {
+    expect(taskSourceFor({ ...base, created_by: 'u1' }, viewer())).toBe('personal')
+  })
+
+  it('hides another person’s unshared task, even from staff', () => {
+    expect(taskSourceFor(base, viewer({ roles: ['office'] }))).toBeNull()
+  })
+
+  it('shows a group task to a member', () => {
+    expect(taskSourceFor({ ...base, group_id: 'g1' }, viewer())).toBe('group')
+  })
+
+  it('shows a project task to a member', () => {
+    expect(taskSourceFor({ ...base, project_id: 'p1' }, viewer())).toBe('group')
+  })
+
+  it('does not turn a group task into a personal one when the viewer is outside it', () => {
+    expect(
+      taskSourceFor({ ...base, group_id: 'g2', assigned_to: 'u1' }, viewer()),
+    ).toBeNull()
+  })
+})
+
+describe('row to item mapping', () => {
+  it('places an all-day event at IST midnight and keeps a multi-day range', () => {
+    const mapped = eventToItem({
+      id: 'e1',
+      slug: 'winter-school',
+      title: 'Winter school',
+      kind: 'workshop',
+      starts_at: ist('2026-12-18', '00:00'),
+      ends_at: ist('2026-12-20', '23:59'),
+      all_day: true,
+      location: 'LT-1',
+    })
+
+    expect(mapped.source).toBe('event')
+    expect(mapped.allDay).toBe(true)
+    expect(istDateKey(mapped.startsAt)).toBe('2026-12-18')
+    expect(mapped.endsOnKey).toBe('2026-12-20')
+    expect(mapped.href).toBe('/calendar/winter-school')
+    expect(mapped.detail).toBe('Workshop · LT-1')
+  })
+
+  it('keeps a meeting’s room as its detail line', () => {
+    const mapped = meetingToItem(
+      {
+        id: 'm1',
+        title: 'Group review',
+        starts_at: ist('2026-12-18', '15:00'),
+        ends_at: ist('2026-12-18', '16:00'),
+      },
+      'Seminar room',
+      null,
+    )
+
+    expect(mapped.source).toBe('meeting')
+    expect(mapped.detail).toBe('Seminar room')
+  })
+
+  it('skips an office request that has no needed-by date', () => {
+    expect(
+      officeRequestToItem({
+        id: 'r1',
+        ref: 'CQST/REQ/2026/0001',
+        title: 'Projector',
+        category: 'procurement',
+        status: 'open',
+        needed_by: null,
+      }),
+    ).toBeNull()
+  })
+
+  it('skips a decided-away office request', () => {
+    expect(
+      officeRequestToItem({
+        id: 'r1',
+        ref: null,
+        title: 'Projector',
+        category: 'procurement',
+        status: 'cancelled',
+        needed_by: '2026-12-20',
+      }),
+    ).toBeNull()
+  })
+
+  it('puts a live office request on its needed-by day', () => {
+    const mapped = officeRequestToItem({
+      id: 'r1',
+      ref: 'CQST/REQ/2026/0001',
+      title: 'Projector',
+      category: 'procurement',
+      status: 'approved',
+      needed_by: '2026-12-20',
+    })
+
+    expect(mapped).not.toBeNull()
+    expect(mapped?.source).toBe('office')
+    expect(mapped?.allDay).toBe(true)
+    expect(istDateKey(mapped?.startsAt ?? '')).toBe('2026-12-20')
+    expect(mapped?.href).toBe('/requests/r1')
+  })
+
+  it('marks a personal task private and leaves a group task shared', () => {
+    const row = {
+      id: 't1',
+      title: 'Read chapter 3',
+      category: 'reading' as const,
+      priority: 'normal' as const,
+      due_at: ist('2026-12-18', '17:00'),
+    }
+
+    expect(taskToItem(row, 'personal', null)?.private).toBe(true)
+    expect(taskToItem(row, 'group', 'CQST-AI')?.private).toBe(false)
+    expect(taskToItem({ ...row, due_at: null }, 'personal', null)).toBeNull()
+  })
+
+  it('links an academic holiday to the academic calendar', () => {
+    const mapped = academicToItem({
+      id: 'a1',
+      item_type: 'holiday',
+      title: 'Winter break',
+      starts_on: '2026-12-19',
+      ends_on: '2026-12-28',
+    })
+
+    expect(mapped.source).toBe('holiday')
+    expect(mapped.endsOnKey).toBe('2026-12-28')
+    expect(mapped.href).toBe('/calendar/academic')
+  })
+
+  it('renders DC and APC review windows as office deadlines', () => {
+    const mapped = reviewCycleToItem({
+      id: 'c1',
+      year: 2026,
+      kind: 'dc',
+      closes_on: '2026-12-31',
+    })
+
+    expect(mapped.source).toBe('office')
+    expect(mapped.title).toContain('DC')
+    expect(mapped.href).toBe('/progress')
+  })
+
+  it('renders a claim window close as an office deadline', () => {
+    const mapped = claimCycleToItem({
+      id: 'c2',
+      year: 2026,
+      closes_on: '2027-01-15',
+    })
+
+    expect(mapped.source).toBe('office')
+    expect(mapped.href).toBe('/claims')
+  })
+})

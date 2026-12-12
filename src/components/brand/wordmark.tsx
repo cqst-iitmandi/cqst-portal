@@ -1,8 +1,6 @@
 import Image from 'next/image'
+import { orgBranding } from '@/lib/branding'
 import { cn } from '@/lib/utils'
-
-const LOGO_WIDTH = 681
-const LOGO_HEIGHT = 187
 
 export interface WordmarkProps {
   /**
@@ -11,6 +9,8 @@ export interface WordmarkProps {
    * wordmark (there is no separate square glyph), so both variants use it.
    */
   variant?: 'full' | 'mark'
+  /** Active org code; CQST when omitted. */
+  orgCode?: string | null
   className?: string
   priority?: boolean
 }
@@ -22,15 +22,17 @@ const heights: Record<NonNullable<WordmarkProps['variant']>, string> = {
 
 export function Wordmark({
   variant = 'full',
+  orgCode,
   className,
   priority = false,
 }: WordmarkProps) {
+  const org = orgBranding(orgCode)
   return (
     <Image
-      src="/brand/cqst-logo.png"
-      alt="CQST — Centre for Quantum Science and Technologies, IIT Mandi"
-      width={LOGO_WIDTH}
-      height={LOGO_HEIGHT}
+      src={org.logo.src}
+      alt={`${org.shortName} — ${org.name}`}
+      width={org.logo.width}
+      height={org.logo.height}
       priority={priority}
       sizes="(max-width: 640px) 180px, 260px"
       className={cn('block select-none', heights[variant], className)}

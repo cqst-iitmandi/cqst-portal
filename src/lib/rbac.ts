@@ -90,6 +90,20 @@ export const ROLES = {
     rank: 20,
     description: 'Coursework M.Tech or M.Sc. project student attached to a CQST guide.',
   },
+  btech: {
+    key: 'btech',
+    label: 'B.Tech Student',
+    rank: 20,
+    description:
+      'Course-based B.Tech student; no monthly stipend. Leave and claims are office/chair routed and entered by the office.',
+  },
+  msc: {
+    key: 'msc',
+    label: 'M.Sc. Student',
+    rank: 20,
+    description:
+      'Course-based M.Sc. student; no monthly stipend. Leave and claims are office/chair routed and entered by the office.',
+  },
   postdoc: {
     key: 'postdoc',
     label: 'Postdoctoral Fellow',
@@ -122,6 +136,8 @@ export const ROLE_KEYS = [
   'joint_phd',
   'mtech',
   'mtech_coursework',
+  'btech',
+  'msc',
   'postdoc',
   'project_staff',
   'intern',
@@ -483,6 +499,33 @@ export const ROLE_PERMISSIONS: Record<RoleKey, readonly PermissionKey[]> = {
     'events.register',
     'conferences.request',
     'reimbursements.submit',
+    'reports.export',
+    'tickets.create',
+    'compute.submit',
+  ],
+  // Course-based students: office/chair own their leave and claim route until
+  // open item A1 is decided, so they read their own records but do not raise a
+  // request themselves (the office enters it on their behalf).
+  btech: [
+    'profile.update',
+    'profile.view.directory',
+    'leave.view.own',
+    'email.view.thread',
+    'records.print',
+    'records.verify',
+    'events.register',
+    'reports.export',
+    'tickets.create',
+    'compute.submit',
+  ],
+  msc: [
+    'profile.update',
+    'profile.view.directory',
+    'leave.view.own',
+    'email.view.thread',
+    'records.print',
+    'records.verify',
+    'events.register',
     'reports.export',
     'tickets.create',
     'compute.submit',

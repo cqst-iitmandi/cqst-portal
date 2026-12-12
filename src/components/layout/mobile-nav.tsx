@@ -3,18 +3,22 @@
 import { useEffect, useRef, useState } from 'react'
 import { Menu, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { orgBranding } from '@/lib/branding'
 import { BrandHeader } from './brand-header'
 import { Sidebar } from './sidebar'
 
 export interface MobileNavProps {
   roles: readonly string[]
+  /** Active org code; CQST when omitted. */
+  orgCode?: string | null
   user: { fullName: string; roleLabel: string }
 }
 
-export function MobileNav({ roles, user }: MobileNavProps) {
+export function MobileNav({ roles, orgCode, user }: MobileNavProps) {
   const [open, setOpen] = useState(false)
   const closeRef = useRef<HTMLButtonElement>(null)
   const openerRef = useRef<HTMLButtonElement>(null)
+  const org = orgBranding(orgCode)
 
   useEffect(() => {
     if (!open) return
@@ -69,10 +73,10 @@ export function MobileNav({ roles, user }: MobileNavProps) {
           >
             <div className="flex shrink-0 items-start gap-2 border-b border-line px-3 py-3">
               <div className="min-w-0 flex-1">
-                <BrandHeader compact />
+                <BrandHeader compact orgCode={orgCode} />
               </div>
               <h2 id="mobile-navigation-title" className="sr-only">
-                Navigation
+                {org.shortName} portal navigation
               </h2>
               <button
                 ref={closeRef}
@@ -88,6 +92,7 @@ export function MobileNav({ roles, user }: MobileNavProps) {
             <div className="flex-1 overflow-y-auto px-2 py-6">
               <Sidebar
                 roles={roles}
+                orgCode={orgCode}
                 onNavigate={() => setOpen(false)}
               />
             </div>

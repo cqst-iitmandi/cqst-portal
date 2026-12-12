@@ -1,10 +1,6 @@
+import { orgBranding, orgDisplayName } from '@/lib/branding'
 import { renderReportPdf } from './pdf'
-import {
-  INSTITUTE,
-  type ReportDocument,
-  type ReportField,
-  type ReportSignature,
-} from './types'
+import type { ReportDocument, ReportField, ReportSignature } from './types'
 
 /**
  * Expense / contingency claim record.
@@ -73,6 +69,10 @@ export interface ClaimRecordInput {
   /** Amount approved by the office, when a decision exists. */
   sanctionedAmount?: number | null
   verifyUrl: string
+  /** Active org code for the letterhead and signatory lines; CQST when omitted. */
+  orgCode?: string | null
+  /** Printed org line override; derived from `orgCode` when not supplied. */
+  orgName?: string | null
   chainHead?: string | null
   proxy?: ClaimReportProxy | null
 }
@@ -202,6 +202,8 @@ function tone(status: ClaimReportStatus): ReportDocument['status']['tone'] {
 
 export function buildClaimRecordDocument(input: ClaimRecordInput): ReportDocument {
   const { claim, claimant, account, items } = input
+  const org = orgBranding(input.orgCode)
+  const orgName = input.orgName?.trim() || orgDisplayName(org.code)
   const sanctioned =
     typeof input.sanctionedAmount === 'number' ? input.sanctionedAmount : null
 
@@ -249,7 +251,7 @@ export function buildClaimRecordDocument(input: ClaimRecordInput): ReportDocumen
     },
     {
       title: 'Dealing Assistant',
-      name: 'CQST Office',
+      name: `${org.shortName} Office`,
       detail: 'Bills verified with receipts',
     },
     {
@@ -261,7 +263,7 @@ export function buildClaimRecordDocument(input: ClaimRecordInput): ReportDocumen
   ]
 
   const certification: string[] = [
-    'Certified that the bills listed above have been verified against the receipts held in the CQST Portal and that the expenditure was incurred for the stated purpose.',
+    `Certified that the bills listed above have been verified against the receipts held in the ${org.shortName} Portal and that the expenditure was incurred for the stated purpose.`,
     ...(effectiveSanctioned !== null
       ? [
           `Sanctioned amount: ${formatAmount(effectiveSanctioned)} (${amountInWords(effectiveSanctioned)}).`,
@@ -282,7 +284,8 @@ export function buildClaimRecordDocument(input: ClaimRecordInput): ReportDocumen
       claim.kind === 'contingency'
         ? 'Contingency / Expense Claim Form'
         : 'Reimbursement Bill Form',
-    subtitle: `${INSTITUTE.centre} — expense and contingency claim record`,
+    subtitle: `${orgName} — expense and contingency claim record`,
+    orgName,
     ordinance: 'SRIC / Institute financial rules — receipts required for every line',
     status: { label: claim.statusLabel, tone: tone(claim.status) },
     meta: [
@@ -389,11 +392,11 @@ export function buildClaimRecordDocument(input: ClaimRecordInput): ReportDocumen
       signatures: [
         {
           title: 'Dealing Assistant / Accounts',
-          name: 'CQST Office',
+          name: `${org.shortName} Office`,
           detail: 'Signature & date',
         },
         {
-          title: 'Chairperson, CQST',
+          title: `Chairperson, ${org.shortName}`,
           name: present(claim.decidedBy),
           detail: claim.decidedAt ?? 'Pending sanction',
         },

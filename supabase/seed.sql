@@ -34,6 +34,21 @@ on conflict (key) do update
       description = excluded.description,
       is_system   = excluded.is_system;
 
+-- Course-based students (migration 0044). Appended separately so re-seeding the
+-- historical list above never drops a role introduced by a later migration.
+insert into public.roles (key, label, rank, description, is_system) values
+  ('btech', 'B.Tech Student', 20,
+   'Course-based B.Tech student; no monthly stipend. Leave/claims are office/chair routed and entered by the office.',
+   true),
+  ('msc', 'M.Sc. Student', 20,
+   'Course-based M.Sc. student; no monthly stipend. Leave/claims are office/chair routed and entered by the office.',
+   true)
+on conflict (key) do update
+  set label       = excluded.label,
+      rank        = excluded.rank,
+      description = excluded.description,
+      is_system   = excluded.is_system;
+
 -- -----------------------------------------------------------------------------
 --  Leave types — IIT Mandi Academic & Leave Ordinance alignment (`4706-13`).
 --  Personal/Casual/Vacation/Special/Half Day count against the 30-day master

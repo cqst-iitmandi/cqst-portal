@@ -28,6 +28,8 @@ export const ONBOARDING_ROLE_OPTIONS = [
   { roleKey: 'joint_phd', label: 'Joint PhD Scholar' },
   { roleKey: 'mtech', label: 'M.Tech (Research)' },
   { roleKey: 'mtech_coursework', label: 'M.Tech (Coursework) / M.Sc. Project' },
+  { roleKey: 'btech', label: 'B.Tech Student' },
+  { roleKey: 'msc', label: 'M.Sc. Student' },
   { roleKey: 'project_staff', label: 'JRF / SRF / Project Associate' },
   { roleKey: 'intern', label: 'Research Intern / Visiting Student' },
 ] as const satisfies readonly { roleKey: RoleKey; label: string }[]

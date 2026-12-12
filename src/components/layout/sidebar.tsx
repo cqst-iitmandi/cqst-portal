@@ -2,22 +2,29 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
+import { orgBranding } from '@/lib/branding'
 import { cn } from '@/lib/utils'
 import { navForRoles } from './nav-config'
 
 export interface SidebarProps {
   roles: readonly string[]
   className?: string
+  /** Active org code; CQST when omitted. Labels the nav for assistive tech. */
+  orgCode?: string | null
   /** Called after a link activates, so the mobile drawer can close. */
   onNavigate?: () => void
 }
 
-export function Sidebar({ roles, className, onNavigate }: SidebarProps) {
+export function Sidebar({ roles, className, orgCode, onNavigate }: SidebarProps) {
   const pathname = usePathname()
   const sections = navForRoles(roles)
+  const org = orgBranding(orgCode)
 
   return (
-    <nav aria-label="Main" className={cn('flex flex-col gap-7', className)}>
+    <nav
+      aria-label={`${org.shortName} portal navigation`}
+      className={cn('flex flex-col gap-7', className)}
+    >
       {sections.map((section) => (
         <div key={section.id}>
           <p className="mb-2 px-3 text-stamp text-ink-300">{section.label}</p>

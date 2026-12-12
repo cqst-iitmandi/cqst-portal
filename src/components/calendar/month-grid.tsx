@@ -2,14 +2,9 @@ import Link from 'next/link'
 
 import { cn } from '@/lib/utils'
 
-import { CALENDAR_COPY } from './copy'
-import {
-  WEEKDAY_LABELS,
-  dayLabel,
-  istDateKey,
-  istTime,
-  type MonthDay,
-} from './format'
+import { itemWhenLabel } from './aggregate'
+import { WEEKDAY_LABELS, dayLabel, type MonthDay } from './format'
+import { CALENDAR_SOURCE_STYLES, sourceTag } from './sources'
 import type { CalendarItem } from './types'
 
 export interface MonthGridProps {
@@ -21,12 +16,6 @@ export interface MonthGridProps {
 
 const MAX_ITEMS = 2
 const MAX_DOTS = 4
-
-function blockClass(item: CalendarItem): string {
-  return item.kind === 'event'
-    ? 'bg-ink text-paper hover:bg-ink-700'
-    : 'border border-gold bg-gold-50 text-ink hover:border-gold-600'
-}
 
 export function MonthGrid({ weeks, itemsByDay, weekHref }: MonthGridProps) {
   return (
@@ -81,12 +70,12 @@ export function MonthGrid({ weeks, itemsByDay, weekHref }: MonthGridProps) {
                   <div className="mt-1 flex flex-wrap gap-0.5 sm:hidden">
                     {items.slice(0, MAX_DOTS).map((item) => (
                       <Link
-                        key={`${item.kind}-${item.id}`}
+                        key={`${item.source}-${item.id}`}
                         href={item.href}
-                        aria-label={`${item.kind === 'meeting' ? CALENDAR_COPY.meetingTag : 'Event'}: ${item.title}`}
+                        aria-label={`${sourceTag(item.source) ?? 'Calendar'}: ${item.title}`}
                         className={cn(
                           'size-2 rounded-full',
-                          item.kind === 'event' ? 'bg-ink' : 'border border-gold bg-gold',
+                          CALENDAR_SOURCE_STYLES[item.source].dot,
                         )}
                       />
                     ))}
@@ -96,27 +85,32 @@ export function MonthGrid({ weeks, itemsByDay, weekHref }: MonthGridProps) {
                   </div>
 
                   <div className="mt-1 hidden space-y-0.5 sm:block">
-                    {shown.map((item) => (
-                      <Link
-                        key={`${item.kind}-${item.id}`}
-                        href={item.href}
-                        title={item.title}
-                        className={cn(
-                          'block truncate rounded-xs px-1 py-0.5 text-[10px] leading-tight transition-colors duration-150',
-                          blockClass(item),
-                        )}
-                      >
-                        {item.kind === 'meeting' ? (
-                          <span className="mr-1 font-mono text-[8px] tracking-wide uppercase text-gold-700">
-                            {CALENDAR_COPY.meetingTag}
-                          </span>
-                        ) : null}
-                        <span className="tnum mr-1 font-mono text-[9px] opacity-80">
-                          {istTime(item.startsAt)}
-                        </span>
-                        {item.title}
-                      </Link>
-                    ))}
+                    {shown.map((item) => {
+                      const tag = sourceTag(item.source)
+                      return (
+                        <Link
+                          key={`${item.source}-${item.id}`}
+                          href={item.href}
+                          title={`${item.title}${item.detail ? ` · ${item.detail}` : ''}`}
+                          className={cn(
+                            'block truncate rounded-xs px-1 py-0.5 text-[10px] leading-tight transition-colors duration-150',
+                            CALENDAR_SOURCE_STYLES[item.source].block,
+                          )}
+                        >
+                          {tag ? (
+                            <span className="mr-1 font-mono text-[8px] tracking-wide uppercase opacity-80">
+                              {tag}
+                            </span>
+                          ) : null}
+                          {!item.allDay ? (
+                            <span className="tnum mr-1 font-mono text-[9px] opacity-80">
+                              {itemWhenLabel(item)}
+                            </span>
+                          ) : null}
+                          {item.title}
+                        </Link>
+                      )
+                    })}
 
                     {more > 0 ? (
                       <Link
@@ -135,24 +129,4 @@ export function MonthGrid({ weeks, itemsByDay, weekHref }: MonthGridProps) {
       </div>
     </div>
   )
-}
-
-/** Groups normalised items into IST day buckets. */
-export function groupItemsByDay(
-  items: ReadonlyArray<CalendarItem>,
-): Map<string, CalendarItem[]> {
-  const groups = new Map<string, CalendarItem[]>()
-
-  for (const item of items) {
-    const key = istDateKey(item.startsAt)
-    const bucket = groups.get(key)
-    if (bucket) bucket.push(item)
-    else groups.set(key, [item])
-  }
-
-  for (const bucket of groups.values()) {
-    bucket.sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt))
-  }
-
-  return groups
 }

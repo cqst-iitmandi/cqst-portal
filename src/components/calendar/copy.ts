@@ -4,11 +4,13 @@
  * different words.
  */
 
+import type { CalendarSource } from './types'
+
 export const CALENDAR_COPY = {
   eyebrow: 'Centre diary',
   title: 'Calendar',
   description:
-    'Talks, seminars and defences in navy; meetings called across the centre in gold. Every time is IST.',
+    'One view of centre life: talks and meetings, academic holidays and deadlines, office requests, group deadlines and your own tasks. Every time is IST.',
   newAction: 'New',
   newTitle: 'What are you adding?',
   newDescription:
@@ -21,10 +23,67 @@ export const CALENDAR_COPY = {
     'An internal meeting with invitees. Each guest answers accept, tentative or decline.',
   emptyTitle: 'Nothing in this period',
   emptyDescription: 'Move to another month, week or day to find what is scheduled.',
-  legendEvent: 'Event',
-  legendMeeting: 'Meeting',
-  meetingTag: 'Meeting',
+  allDay: 'All day',
 } as const
+
+/** Legend order: centre-wide first, personal last. */
+export const CALENDAR_SOURCE_ORDER: readonly CalendarSource[] = [
+  'event',
+  'meeting',
+  'holiday',
+  'academic',
+  'office',
+  'group',
+  'personal',
+]
+
+/**
+ * A short tag for grid cells. Events keep their kind in the detail line, so
+ * they need no tag; everything else is labelled so colour is never the only
+ * cue.
+ */
+export const CALENDAR_SOURCE_LABELS: Record<
+  CalendarSource,
+  { legend: string; tag: string | null }
+> = {
+  event: { legend: 'Event', tag: null },
+  meeting: { legend: 'Meeting', tag: 'Meeting' },
+  holiday: { legend: 'Holiday', tag: 'Holiday' },
+  academic: { legend: 'Academic deadline', tag: 'Academic' },
+  office: { legend: 'Office request', tag: 'Office' },
+  group: { legend: 'Group / project task', tag: 'Group' },
+  personal: { legend: 'My task', tag: 'Mine' },
+}
+
+export const ACADEMIC_TYPE_LABELS: Record<string, string> = {
+  holiday: 'Public holiday',
+  deadline: 'Academic deadline',
+  exam: 'Examination',
+  notice: 'Academic notice',
+}
+
+export const TASK_CATEGORY_LABELS: Record<string, string> = {
+  task: 'Task',
+  deadline: 'Deadline',
+  submission: 'Submission',
+  reading: 'Reading',
+  assignment: 'Assignment',
+}
+
+export const TASK_PRIORITY_LABELS: Record<string, string> = {
+  low: 'Low priority',
+  normal: 'Normal priority',
+  high: 'High priority',
+  urgent: 'Urgent',
+}
+
+export function taskCategoryLabel(category: string): string {
+  return TASK_CATEGORY_LABELS[category] ?? 'Task'
+}
+
+export function taskPriorityLabel(priority: string): string {
+  return TASK_PRIORITY_LABELS[priority] ?? priority
+}
 
 const CALENDAR_ERRORS: Record<string, string> = {
   'not-found': 'That item could not be found.',
