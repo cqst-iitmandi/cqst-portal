@@ -19,7 +19,7 @@ import { hasAccountActions } from './permissions'
 import { ReasonDialog } from './reason-dialog'
 import { RoleEditor } from './role-editor'
 
-type DialogState = 'hold' | 'block' | 'transfer' | 'roles' | null
+type DialogState = 'hold' | 'block' | 'suspend' | 'alumni' | 'transfer' | 'roles' | null
 
 export interface AccountActionsProps {
   accountId: string
@@ -57,6 +57,10 @@ export function AccountActions({
   // Credential mail stays with the same roles that may hold or block: the
   // action re-checks super_admin / chair / office on the server.
   const canManageCredentials = !isSelf && (capabilities.canBlock || capabilities.canHold)
+  // `alumni` is terminal, so it is offered only for a live account; the action
+  // and the database re-check the transition.
+  const canSuspend = capabilities.canSuspend && status !== 'suspended'
+  const canAlumni = capabilities.canAlumni && status === 'active'
   const buttonClass = isRow ? undefined : 'w-full justify-start'
 
   function open(next: DialogState) {
@@ -160,6 +164,34 @@ export function AccountActions({
             aria-label={`Hold ${accountName}`}
           >
             {adminCopy.actions.hold}
+          </Button>
+        ) : null}
+
+        {canSuspend ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={buttonClass}
+            disabled={busy !== null}
+            onClick={() => open('suspend')}
+            aria-label={`Suspend ${accountName}`}
+          >
+            {adminCopy.actions.suspend}
+          </Button>
+        ) : null}
+
+        {canAlumni ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={buttonClass}
+            disabled={busy !== null}
+            onClick={() => open('alumni')}
+            aria-label={`Mark ${accountName} as alumni`}
+          >
+            {adminCopy.actions.alumni}
           </Button>
         ) : null}
 
@@ -300,6 +332,36 @@ export function AccountActions({
           onCancel={close}
           onConfirm={(reason) =>
             run('block', () => setAccountStatus(accountId, 'blocked', reason))
+          }
+        />
+      ) : null}
+
+      {dialog === 'suspend' ? (
+        <ReasonDialog
+          title={adminCopy.actions.suspendTitle}
+          description={adminCopy.actions.suspendDescription}
+          confirmLabel={adminCopy.actions.confirmSuspend}
+          tone="danger"
+          busy={busy === 'suspend'}
+          serverError={error}
+          onCancel={close}
+          onConfirm={(reason) =>
+            run('suspend', () => setAccountStatus(accountId, 'suspended', reason))
+          }
+        />
+      ) : null}
+
+      {dialog === 'alumni' ? (
+        <ReasonDialog
+          title={adminCopy.actions.alumniTitle}
+          description={adminCopy.actions.alumniDescription}
+          confirmLabel={adminCopy.actions.confirmAlumni}
+          tone="danger"
+          busy={busy === 'alumni'}
+          serverError={error}
+          onCancel={close}
+          onConfirm={(reason) =>
+            run('alumni', () => setAccountStatus(accountId, 'alumni', reason))
           }
         />
       ) : null}

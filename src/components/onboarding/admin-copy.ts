@@ -154,6 +154,7 @@ export const onboardingAdminCopy = {
     notAccepted: 'Not accepted',
     emailVerified: 'Email verified',
     guideApproved: 'Guide approved',
+    guideLink: 'Guide link',
     guideNote: 'Guide note',
     officeDecision: 'Office decision',
     officeNote: 'Office note',
@@ -180,7 +181,8 @@ export const onboardingAdminCopy = {
     reject: 'Reject application',
     busy: 'Working…',
     finalised: 'This application has already been decided.',
-    notReady: 'The applicant has not verified their email or the guide has not approved yet.',
+    notReady:
+      'The applicant has not verified their email or the guide has not approved yet.',
   },
   script: {
     title: 'Provisioning script',
@@ -190,6 +192,14 @@ export const onboardingAdminCopy = {
     copy: 'Copy',
     copied: 'Copied',
     unavailable: 'No script was generated for this application.',
+  },
+  resend: {
+    title: 'Guide invitation',
+    description:
+      'Re-issue the invitation when the link was lost or has expired. The previous link stops working immediately. The guide can also decide from Approvals after signing in.',
+    button: 'Resend guide invitation',
+    busy: 'Sending…',
+    missingGuide: 'This application has no named guide.',
   },
   remove: {
     title: 'Delete application',

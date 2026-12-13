@@ -1,9 +1,10 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { ArrowLeft, ExternalLink, MapPin, Users, Video } from 'lucide-react'
+import { ArrowLeft, ExternalLink, MapPin, Pencil, Users, Video } from 'lucide-react'
 
 import { CancelMeetingButton } from '@/components/meetings/cancel-button'
+import { CompleteMeetingButton } from '@/components/meetings/complete-button'
 import { MinutesPanel } from '@/components/meetings/minutes-panel'
 import { meetingDay, meetingStamp, meetingTimeRange } from '@/components/meetings/format'
 import { RsvpButtons } from '@/components/meetings/rsvp-buttons'
@@ -14,6 +15,7 @@ import {
   responseStampVariant,
 } from '@/components/meetings/status'
 import { Avatar } from '@/components/ui/avatar'
+import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { StatusStamp } from '@/components/ui/stamp'
 import { createClient } from '@/lib/supabase/server'
@@ -108,10 +110,11 @@ export default async function MeetingDetailPage({
   }
 
   const joinHref = httpHref(meeting.join_url)
+  const hasEnded = Date.parse(meeting.ends_at) <= new Date().getTime()
+  const canManage =
+    meeting.called_by === session.id || hasAnyRole(session.roles, STAFF)
   const canRsvp = meeting.status === 'scheduled' && myInvite !== null
-  const canCancel =
-    meeting.status === 'scheduled' &&
-    (meeting.called_by === session.id || hasAnyRole(session.roles, STAFF))
+  const canCancel = meeting.status === 'scheduled' && canManage
 
   return (
     <div className="space-y-7">
@@ -141,6 +144,21 @@ export default async function MeetingDetailPage({
             {MEETING_STATUS_LABELS[meeting.status]}
           </StatusStamp>
         </div>
+
+        {canManage && meeting.status === 'scheduled' ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <Link
+              href={`/meetings/${meeting.id}/edit`}
+              className={buttonVariants({ variant: 'outline', size: 'sm' })}
+            >
+              <Pencil aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
+              Edit meeting
+            </Link>
+            <p className="text-[11px] text-ink-400">
+              Change the time, room or guest list without cancelling.
+            </p>
+          </div>
+        ) : null}
       </div>
 
       <Card>
@@ -351,6 +369,13 @@ export default async function MeetingDetailPage({
         </p>
       ) : null}
 
+      {meeting.status === 'completed' ? (
+        <p className="border-l-2 border-line bg-paper px-4 py-3 text-[12px] leading-relaxed text-ink-500">
+          This meeting has taken place and is closed. Its minutes stay below and can
+          still be filed or corrected.
+        </p>
+      ) : null}
+
       {canCancel ? (
         <div className="border-t border-line pt-5">
           <CancelMeetingButton id={meeting.id} />
@@ -360,20 +385,30 @@ export default async function MeetingDetailPage({
         </div>
       ) : null}
 
+      {canManage && meeting.status === 'scheduled' && hasEnded ? (
+        <div className="border-t border-line pt-5">
+          <CompleteMeetingButton id={meeting.id} />
+          <p className="mt-2 text-[11px] text-ink-400">
+            The meeting has ended. Marking it completed closes the record and its hall
+            hold; minutes can still be filed afterwards.
+          </p>
+        </div>
+      ) : null}
+
       <MinutesPanel
         meetingId={meeting.id}
         viewerId={session.id}
         canSubmit={
-          meeting.status === 'scheduled' &&
-          Date.parse(meeting.ends_at) <= new Date().getTime() &&
+          meeting.status !== 'cancelled' &&
+          hasEnded &&
           (Boolean(myInvite) ||
             meeting.called_by === session.id ||
             hasAnyRole(session.roles, ['prof', 'chair', 'office', 'super_admin']))
         }
         submitHint={
-          meeting.status !== 'scheduled'
+          meeting.status === 'cancelled'
             ? 'This meeting was cancelled; there are no minutes to file.'
-            : Date.parse(meeting.ends_at) > new Date().getTime()
+            : !hasEnded
               ? 'Minutes can be filed once the meeting has taken place.'
               : 'Only participants of this meeting can file its minutes.'
         }
@@ -386,7 +421,7 @@ export default async function MeetingDetailPage({
             await supabase
               .from('meeting_minutes')
               .select(
-                'id, summary, decisions, action_items, status, approval_note, submitted_by, version, created_at',
+                'id, summary, decisions, action_items, status, approval_note, submitted_by, version, revises_id, created_at',
               )
               .eq('meeting_id', meeting.id)
               .order('version', { ascending: false })

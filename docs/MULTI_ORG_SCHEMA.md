@@ -1,11 +1,13 @@
-# Multi-organisation schema (draft)
+# Multi-organisation schema
 
-Status: migration draft, not applied. The SQL lives in
-`supabase/migrations/0045_multi_org.sql`.
+Status: **shipped**. The model is created by `0045_multi_org.sql`; the tenant
+boundary, seat authority, request-time active org and the remaining second-org
+blockers were closed by `0046`–`0066`. The authoritative verification is
+`tests/rls/rls-suite.mjs` (see §9).
 
 This document is the contract for the org layer: what the tables mean, which
-RLS policies were scoped in this draft, and what is deliberately deferred before
-a second organisation can be activated.
+RLS policies are scoped, how the active org is resolved, and what still needs
+work before a second organisation is activated for real users.
 
 ---
 
@@ -29,6 +31,24 @@ Two ideas are separate on purpose:
 - **Home org** (`profiles.org_id`) is a denormalised default used for the
   directory, legacy fallback and a person's first row. It is not the source of
   truth for access.
+
+The request's **active org** (0061) is the write target:
+
+1. `app.request_org_id()` reads `request.headers ->> 'x-org-id'`, the header the
+   proxy stamps after re-resolving the member's pick against `org_memberships`.
+2. `app.active_org_id()` accepts that choice **only** when the caller holds a
+   live active membership in that org. A forged, stale or hand-written header
+   cannot move a write into another tenant.
+3. With no header (service role, cron, psql, a route outside the proxy
+   matcher) it falls back to the primary membership, then the most recent
+   active membership, then `super_admin` = `NULL`, then the profile home org /
+   CQST.
+
+Reads are unchanged: a member-scoped read unions every live membership
+(`app.is_org_member(org_id)`), which is what the org switcher intends. Only the
+write/default target follows the active org. The legacy global `office`/`chair`
+bridge is pinned to the caller's **primary** membership, so a CQST-era marker
+does not confer authority in every org the person merely joins.
 
 `super_admin` stays outside this plane:
 
@@ -139,20 +159,22 @@ exposed by PostgREST; only the server and RLS call them.
 | helper | returns | meaning |
 | --- | --- | --- |
 | `app.default_org_id()` | `uuid` | CQST row. Used only for a person with no membership rows at all. |
-| `app.active_org_id()` | `uuid` | Default for new rows: primary active membership, else oldest active membership, else profile home org, else CQST. `NULL` for a platform super admin with no membership, and `NULL` when membership rows exist but none is active. |
-| `app.my_org_ids()` | `uuid[]` | Active memberships only. Empty for a platform super admin. |
+| `app.request_org_id()` | `uuid` | The org named by `x-org-id`, or `NULL` when absent/malformed. A choice only; never an authorisation. |
+| `app.active_org_id()` | `uuid` | The write/default org: the validated request choice, else the primary active membership, else the oldest active membership, else the profile home org, else CQST. `NULL` for a platform super admin with no membership. |
+| `app.my_org_ids()` | `uuid[]` | Active memberships only. Empty for a platform super admin. This is the allow-list a service-role export must filter on. |
 | `app.is_org_member(uuid)` | `boolean` | `active`/`alumni` membership covering today. Legacy fallback only when the person has **no membership rows at all**. |
 | `app.has_org_role(uuid, text)` | `boolean` | Active membership plus a live office/chair seat covering today. |
-| `app.is_org_office(uuid)` | `boolean` | Live office seat, or — only when no live office seat exists — the legacy global `office` role in the caller's active org. |
-| `app.is_org_chair(uuid)` | `boolean` | Live chair seat, or — only when no live chair seat exists — the legacy global `chair` role in the caller's active org. |
+| `app.is_org_office(uuid)` | `boolean` | Live office seat, or — only when no live office seat exists — the legacy global `office` role while the caller is primary in that org. |
+| `app.is_org_chair(uuid)` | `boolean` | Live chair seat, or — only when no live chair seat exists — the legacy global `chair` role while the caller is primary in that org. |
+| `app.can_manage_org()` | `boolean` | `super_admin` or a live office/chair seat in the **active** org. |
 | `app.org_office_email(uuid)` | `citext` | `org_units.office_email`, or `NULL`. Never a personal address. |
 | `app.org_chair_email(uuid)` | `citext` | `org_units.chair_email`, or `NULL`. Never a personal address. |
 
 `app.is_org_office` / `app.is_org_chair` use a **seat-wins** bridge: once a live
 seat exists for that org and role, the global role no longer grants authority
 there. This is what lets `transfer_org_seat()` move authority without editing
-`user_roles`. The bridge is transitional and should be retired when a second org
-is activated (see §7).
+`user_roles`. The bridge is transitional and is retired by replacing the
+seat-only checks in §8.
 
 `app.is_org_member` counts `alumni` for read scoping. Seats require an `active`
 membership, so an alumnus cannot hold office/chair authority.
@@ -161,36 +183,41 @@ membership, so an alumnus cannot hold office/chair authority.
 
 ## 4. `org_id` on data tables
 
-`org_id uuid` is added to:
+`org_id uuid` is carried by **67 tables** today. The column arrived in waves:
 
-- `profiles`
-- `onboarding_applications`
-- `leave_requests`
-- `claims`
-- `hall_bookings`
-- `announcements`
-- `workspace_tasks`
-- `resources`
-- `tickets`
-- `office_requests`
-- `audit_log`
-- 0044 tables when present: `ta_duties`, `ta_incharge_assignments`,
-  `freeze_windows`, `claim_cycles`, `review_cycles`, `chat_reports`
+- `0045` (17 tables): `profiles`, `onboarding_applications`, `leave_requests`,
+  `claims`, `hall_bookings`, `announcements`, `workspace_tasks`, `resources`,
+  `tickets`, `office_requests`, `audit_log`, `ta_duties`,
+  `ta_incharge_assignments`, `freeze_windows`, `claim_cycles`, `review_cycles`,
+  `chat_reports`.
+- `0048` (`notifications`), `0057` (`email_suppressions`, `email_outbox`,
+  `email_events`), `0059` (`rooms`).
+- `0060` (the remaining 41): events and the academic calendar; projects and
+  rosters; meetings, invitees, minutes and booking invites; conference, travel
+  and reimbursements; committees, progress reports and TA guide history;
+  `digests`; chat channels/messages/members; the email ledger; `invitations`,
+  leave delegations/comments/balances/attachments, `claim_approvals`,
+  `server_provisioning`, `bug_reports`.
 
-Each addition is guarded by `to_regclass`, so the migration survives a database
-that has not applied 0044. Each column gets:
+Each addition is guarded by `to_regclass`, so a migration survives a database
+that has not applied an earlier one. Each column gets:
 
 - a default that lets existing TypeScript actions keep working without sending
   `org_id`:
   - data tables: `coalesce(app.active_org_id(), app.default_org_id())`. An
-    authenticated insert lands in the caller's active org; a service-role
-    insert with no `auth.uid()` (the public onboarding form) lands in CQST;
+    authenticated insert lands in the caller's active org (0061: the validated
+    request choice); a service-role insert with no `auth.uid()` (the public
+    onboarding form) lands in CQST;
   - `profiles`: `app.active_org_id()` only, so a new account is not silently
     placed in CQST; the office/invite flow assigns the home org;
-- a FK to `org_units(id) ON DELETE RESTRICT`;
-- an index on `org_id`;
+- a FK to `org_units(id) ON DELETE RESTRICT` (except where a NULL org is
+  meaningful, e.g. `notifications`);
+- an index on `org_id`, plus composite indexes for the predicates the policies
+  add (0060 §7);
 - a `BEFORE UPDATE` guard (`app.guard_org_id()`) that only lets
-  `super_admin`/`chair`/`office` move a row between orgs.
+  `super_admin`/`chair`/`office` move a row between orgs;
+- `ENABLE` + `FORCE ROW LEVEL SECURITY`, and from 0060 a **RESTRICTIVE**
+  `*_org_scope` policy (§5.1).
 
 Backfill:
 
@@ -207,9 +234,32 @@ org row and no mailbox.
 
 ---
 
-## 5. RLS coverage in this draft
+## 5. RLS coverage
 
-### 5.1 New tables
+### 5.1 The tenant boundary (0060)
+
+Every tenant table carries one **RESTRICTIVE** `*_org_scope` policy for `all`
+to `authenticated`. A restrictive policy is ANDed with every permissive rule and
+can only deny, so one policy per table makes the boundary hold regardless of
+which permissive branch matched:
+
+```text
+read:   app.has_role('super_admin') or (org_id is not null and app.is_org_member(org_id))
+write:  app.has_role('super_admin') or (app.is_member() and org_id = app.active_org_id())
+```
+
+`notifications` and `email_suppressions` keep a `NULL`-org escape because `NULL`
+is meaningful there (a platform notification, a global suppression). The 44
+tables in the 0060 list now hold this policy. The remaining tables with `org_id`
+carry the predicate inline in each permissive policy instead (0045/0048/0049
+pattern: `org_id IS NOT NULL AND app.is_org_member(org_id)` on read,
+`org_id = app.active_org_id()` on write) — `profiles`, `announcements`,
+`hall_bookings`, `office_requests`, `tickets`, `workspace_tasks`, `resources`,
+`onboarding_applications`, `rooms`, the cycle/freeze/TA tables, `mtp_students`,
+`internships`, `notification_preferences`, `org_memberships`, `org_role_seats`
+and `audit_log`.
+
+### 5.2 New tables
 
 | table | policies |
 | --- | --- |
@@ -221,7 +271,7 @@ All three have `ENABLE` + `FORCE ROW LEVEL SECURITY`. `authenticated` gets selec
 on all three; `org_units` and `org_memberships` also get insert/update/delete
 under their policies; `org_role_seats` deliberately gets select only.
 
-### 5.2 Core tables redefined
+### 5.3 Core tables redefined (0045)
 
 | table | policies redefined with an org predicate |
 | --- | --- |
@@ -237,20 +287,19 @@ under their policies; `org_role_seats` deliberately gets select only.
 | `office_requests` | `office_requests_read`, `office_requests_insert`, `office_requests_update` |
 | `audit_log` | `audit_log_select`, `audit_log_insert` |
 
-The original allow rules are preserved. The org predicate is one of:
-
-- read: `app.has_role('super_admin') OR (org_id IS NOT NULL AND app.is_org_member(org_id) AND <original rule>)`;
-- write: `org_id = app.active_org_id() AND <original rule>`.
-
-For office/chair authority, the global `has_any(['office','chair', ...])` is
-replaced by `app.is_org_office(org_id)` / `app.is_org_chair(org_id)` where the
-policy is about acting on an org's data.
+The original allow rules are preserved. For office/chair authority, the global
+`has_any(['office','chair', ...])` is replaced by `app.is_org_office(org_id)` /
+`app.is_org_chair(org_id)` where the policy is about acting on an org's data
+(0052/0054); where it is not, the restrictive boundary still limits the row to
+the caller's org.
 
 `audit_log_insert` also permits a platform super admin to append an
-`org_id IS NULL` row. `audit_log` remains append-only; update/delete are still
-revoked.
+`org_id IS NULL` row. Since 0060 `authenticated` cannot insert into `audit_log`
+at all: rows arrive through `SECURITY DEFINER` functions or
+`public.write_audit(...)`, which derives `actor_id = auth.uid()` and stamps the
+org. `audit_log` remains append-only; update/delete are revoked.
 
-### 5.3 Child policies scoped because they expose a core parent
+### 5.4 Child policies scoped because they expose a core parent
 
 | child table | policies |
 | --- | --- |
@@ -268,9 +317,7 @@ revoked.
 scoping through the redefined `app.can_view_leave()`. `announcement_targets_select`
 inherits through the redefined `app.can_view_announcement()`.
 
-### 5.4 0044 tables redefined
-
-When the tables exist:
+### 5.5 0044 tables redefined
 
 | table | policies |
 | --- | --- |
@@ -281,7 +328,7 @@ When the tables exist:
 | `review_cycles` | `review_cycles_read`, `review_cycles_insert`, `review_cycles_update` |
 | `chat_reports` | `chat_reports_read`, `chat_reports_insert`, `chat_reports_update` |
 
-### 5.5 Security-definer views
+### 5.6 Security-definer views
 
 `public.directory` and `public.hall_booking_directory` are declared with
 `security_invoker = false`, so table RLS does not apply inside them. Both are
@@ -289,6 +336,16 @@ recreated with an org predicate:
 
 - `directory`: `p.org_id IS NOT NULL AND app.is_org_member(p.org_id) AND app.is_member()`;
 - `hall_booking_directory`: `app.is_org_member(b.org_id) OR app.has_role('super_admin')`.
+
+### 5.7 Second-org unique keys (0060)
+
+Unique keys that omitted `org_id` made a second org impossible. Rebuilt with
+`org_id` first: `claim_cycles (org_id, year, scope_type, scope)`,
+`ta_incharge_assignments (org_id) where ends_on is null`,
+`digests (org_id, kind, period_start)`, `rooms (org_id, name)`,
+`mtp_students (org_id, student_id, term)`,
+`internships (org_id, person_id)`. The suite proves both orgs can hold the same
+business key and that a duplicate inside one org is still refused.
 
 ---
 
@@ -322,16 +379,32 @@ What it does:
 It does **not** create an account, change a password, create a mailbox, send
 email, or edit `user_roles`. The legacy global `chair`/`office` grant remains in
 `user_roles` for the audit trail, but `app.is_org_chair()` / `app.is_org_office()`
-ignore it once a live seat exists for that org and role.
+ignore it once a live seat exists for that org and role. Since 0054 the transfer
+also moves the single **CQST** global marker to the incoming holder (and gives an
+outgoing chair the `prof` rank), so a transferred-out holder loses the
+service-role-only powers that still test the global role. A transfer in any other
+org never edits the CQST marker.
+
+The bridge is pinned to the caller's **primary** membership (0061), so a legacy
+marker cannot confer office/chair authority in an org the person merely belongs
+to.
 
 Direct writes to `org_role_seats` are not granted to `authenticated`; the
 function is the supported path. The service role can still correct rows.
+
+`public.transfer_chair(target, reason, org)` is the chair-specific wrapper. It
+adds the academic rules (target active, holds `prof`, not already chair/super)
+and moves the chair seat plus the CQST marker. It currently also admits an
+office seat to start the transfer; `transfer_org_seat` is stricter (chair or
+super admin only) and is the path the RLS suite asserts.
 
 ---
 
 ## 7. Operational runbook for a second org
 
-Do not activate a second org until the deferred list in §8 is closed.
+The tenant boundary is in place. Read §8 before opening a second org to real
+users: the remaining work is seat-authority parity on five tables and a set of
+deliberately global keys, not the boundary itself.
 
 1. **Create the unit.** Insert one `org_units` row (`kind = 'school'` or
    `'centre'`, `parent_id = NULL` or the institute id). Leave `office_email` and
@@ -345,107 +418,110 @@ Do not activate a second org until the deferred list in §8 is closed.
 4. **Retire the bridge.** Replace `app.is_org_office()` and
    `app.is_org_chair()` with seat-only checks (drop the `not exists ... global
    role` fallback). This is a forward-only migration.
-5. **Close the remaining policies.** Scope the tables in §8 before opening the
-   second org to users. Until then, a global chair/office could read or act on
-   deferred rows across orgs.
+5. **Close the remaining authority gaps.** The tenant boundary already holds for
+   every table in §4; before opening the second org, fix the seat-only
+   ledger/provisioning rules in §8 so the new office can work in its own org.
 6. **Audit the backfill.** Confirm every active profile has a primary
    membership and every org has at most one live office/chair seat.
 
-A session-level active-org switch is not implemented. `app.active_org_id()` uses
-the primary active membership, then the oldest active membership. A future
-switch can be added as a server-set GUC; until then, a person with two orgs
-writes new rows into their primary org.
+A session-level active-org switch is implemented as a **request fact**, not a
+Postgres session variable: the switcher stores the chosen org id in `co_org`, the
+proxy re-validates that id against `org_memberships` and stamps `x-org-id` on the
+request, and `app.active_org_id()` (0061) accepts the header only inside a live
+active membership. Without a valid header it keeps the old order (primary, then
+oldest membership), so a service-role job, a cron request or a client that never
+sends the header behaves exactly as before. Reads are unchanged: member-scoped
+reads union every live membership, so a person in two orgs sees both orgs' rows
+while new rows land in the org they are looking at.
 
 ---
 
-## 8. Deferred work
+## 8. Remaining deliberate limits
 
-These tables still have policies that use global roles or no org predicate. They
-are intentionally out of scope for this draft. Do not activate a second org
-until they are migrated.
+The tenant *boundary* is complete: every table with `org_id` is readable and
+writable only inside that org (0060 + the inline predicates in the 0045-era
+tables), and the RLS suite proves it in both directions. Seat authority is also
+complete as of the 0068-0076 wave: the mail ledger, provisioning, bug reports,
+the whole policy inventory (0070), the app-layer helpers (0075) and
+`compute_jobs` (0076) all resolve the row's own org seat, and the suite asserts
+allow + cross-org deny + stale-global-role deny for each.
 
-**Identity and governance**
+**What is deliberately still global** (not a tenant leak):
 
-- `roles`, `user_roles`, `invitations`, `advisor_assignments`,
-  `auth_events`, `consent_records`
-- `leave_balances`, `leave_delegations`, `leave_comments`, `leave_attachments`
-  (these inherit the redefined `app.can_view_leave()` for reads, but the tables
-  themselves have no `org_id`)
-- `claim_approvals` (select/update policies; only insert was scoped)
-- `scholar_committees`, `scholar_committee_members`,
-  `scholar_progress_reports`, `ta_guide_history`
+- delivery identity: `email_messages.message_id`,
+  `email_outbox.idempotency_key`, `email_suppressions.email`,
+  `server_provisioning.linux_username` — provider/account identifiers, not
+  tenant data;
+- `leave_approvals` has no own `org_id`; isolation is the parent
+  `leave_requests.org_id` join;
+- human refs (`TKT-YYYY-NNNN`, `JOB-YYYY-NNNN`) are random rather than a
+  sequence; a collision is a failed insert, not a boundary issue.
 
-**Conference, travel and money**
+**Seat transfer is strict.** `transfer_chair` is chair/super-admin only (0071),
+`transfer_org_seat` requires a professor for the chair and staff/faculty
+membership for the office (0074), and both audit `org.seat.transfer` with the
+seat's org. CQST alone owns the legacy global marker.
 
-- `conference_requests`, `conference_approvals`,
-  `conference_budget_lines`, `travel_itineraries`, `reimbursements`
+**Other open items**
 
-**Events, rooms and meetings**
+- `org_units_select` exposes every active unit (and its nullable mailbox
+  columns) to every member. A member-facing view that hides the mailbox columns
+  is still the right fix.
+- `storage.objects` policies for `documents`/`receipts` scope by relationship,
+  not by the object path's org; `avatars` is a public bucket. The org plane does
+  not reach them yet.
+- `observability`: `audit_log` is chained globally but read per org (audit 07
+  M7), so an org's office sees gaps as `unverified`. Per-org chaining or a daily
+  checkpoint is still open.
+- `super_admin` write policy: queue writes are blocked and platform writes go
+  through the audited break-glass/super-admin paths; whether that remains the
+  rule for a second org is a product decision.
 
-- `events`, `event_occurrences`, `event_speakers`, `event_registrations`,
-  `event_reminders`, `calendar_subscriptions`
-- `rooms`, `room_blocks`, `meetings`, `meeting_minutes`, `meeting_invitees`,
-  `booking_invites`
+**Schema choices that are settled**
 
-**Projects and compute**
-
-- `projects`, `project_members`, `compute_jobs`, `server_provisioning`
-
-**Communication and storage**
-
-- `announcement_targets_select` (inherits `app.can_view_announcement()`, which
-  is now org-aware), `announcement_reads_insert`
-- `notifications`, `digests`, `digest_preferences`
-- `email_threads`, `email_messages`, `email_attachments`, `email_action_tokens`,
-  `email_triage`, `email_suppressions`, `email_outbox`
-- `chat_channels`, `chat_messages`
-- `push_subscriptions`, `academic_calendar_items`
-- `storage.objects` policies (`avatars`, `documents`, `leave`, `claims`,
-  `reports`, `resources`, etc.)
-
-**Helpers still org-agnostic**
-
-- `app.is_frozen`, `app.claim_window_open`, `app.review_window_open`,
-  `app.is_ta_incharge` read the 0044 tables without an `org_id` filter. With
-  only CQST this is harmless; with two orgs a freeze or incharge seat in one org
-  would affect the other.
-- `app.can_view_conference`, `app.can_view_event`, `app.can_view_email`,
-  `app.can_view_project` still rely on the parent tables that have no `org_id`
-  yet.
-- `app.can_approve_leave` is relationship- and role-based; the
-  `leave_requests_update_decision` and `leave_approvals_insert` policies add the
-  org check around it.
-- `app.is_chair_delegate` is global; the policy adds the org membership check.
-
-**Schema choices left open**
-
-- Whether `super_admin` should ever write org rows through the API, or only
-  through the service role. This draft blocks queue writes and keeps read
-  overrides.
-- Whether `alumni` should keep read access. This draft counts alumni as
-  members for reads and excludes them from seats.
-- A separate `org_seat_history` table. Not needed: `org_role_seats` keeps every
-  tenure.
-- Session-level active-org switching.
+- `alumni` keeps read access and is excluded from seats.
+- No separate `org_seat_history` table: `org_role_seats` keeps every tenure.
 - `ends_on` is exclusive for seats (unlike the inclusive date ranges used by
-  leave). This is documented in the table comment and in §2.3.
+  leave); documented on the table and in §2.3.
+- The active org is a validated request header (§1), not a Postgres session
+  variable.
 
 ---
 
 ## 9. Validation performed
 
-- `pglast` parsed the migration: 222 statements, about 84 KB. The parse covers
-  top-level DDL and the SQL inside `DO` blocks as strings.
-- `pglast` does **not** execute PL/pgSQL function bodies. The two `DO` blocks,
-  `app.*` bodies and `public.transfer_org_seat()` were reviewed manually against
-  the existing schema.
-- The migration was **not** applied to a database, and no Supabase stack was
-  started. This is a draft by instruction.
-- No TypeScript, `rbac`, `seed.sql`, action, or UI file was changed.
-
----
+- Every migration in the chain applies to an empty local database
+  (`npx supabase db reset`), and the chain was replayed forward onto a database
+  left at an earlier version.
+- `tests/rls/rls-suite.mjs` is the behaviour gate. It runs against a live
+  Postgres in one rolled-back transaction and asserts, for the second org, that:
+  - every table listed in §4 is readable **and** writable only inside its own
+    org, in both directions, with a foreign reader that the permissive rule
+    would otherwise admit;
+  - a defaulted `org_id` and the `x-org-id` header route a write into the
+    validated active org, while a forged or malformed header falls back to the
+    primary membership and an explicit foreign `org_id` is refused;
+  - seat transfer authority is org-local, and a second-org transfer never
+    creates or moves a legacy global marker;
+  - the per-org unique keys in §5.7 admit both orgs and still refuse a duplicate
+    inside one;
+  - a member cannot insert an `audit_log` row, `write_audit()` derives the actor
+    and stamps the org, and only a platform super admin can append an org-less
+    row;
+  - `app.my_org_ids()` is a member's export allow-list, a platform super admin
+    has none, and the service role sees every org (the reason the export must
+    filter).
+- Run it with `npm run test:rls` against `supabase start` + `supabase db reset`.
+  `node --check` and ESLint validate the script only, not the database.
+- The suite currently records one deliberate gap as a passing check (the
+  seat-only ledger/provisioning case in §8), so closing that gap fails the test
+  until the note is removed.
 
 ## 10. Files
 
-- `supabase/migrations/0045_multi_org.sql` — the migration.
+- `supabase/migrations/0045_multi_org.sql` — the org model.
+- `supabase/migrations/0046`–`0066` — authority, org completeness, request-time
+  active org and the remaining platform lifecycle.
+- `tests/rls/rls-suite.mjs` — the two-org fixture and every allow/deny case.
+- `tests/rls/README.md` — how to run it and what each fixture proves.
 - `docs/MULTI_ORG_SCHEMA.md` — this document.

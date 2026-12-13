@@ -1,10 +1,15 @@
 # Migration cleanup plan (0001 → 0047)
 
-Status: **plan only.** Nothing in this document has been applied. It changes no
-migration, no code, no type, no seed and no test.
+Status: **plan plus implementation.** The audit below is unchanged. Section 8
+records what shipped on `fix/deep-audit-p0` — the generator, the
+`supabase/baseline/` path, the static checks and this documentation — and what is
+still pending (the snapshot itself, which waits for a frozen head). No existing
+migration was edited, renamed, renumbered or deleted for this work.
 
 Branch audited: `feature/cqst-standalone`, head commit `25fe99d`
 (`feat: multi-org session, PI/guide authority, freeze enforcement, org admin fixes`).
+Head at audit time was `0047`; the chain has since moved on (§8.1). The applied
+history, not this document, remains the authority on what production has run.
 
 ---
 
@@ -812,6 +817,176 @@ npm run build
       §7.1.
 - [ ] A `--dry-run` (or a staging apply) of the chain applies **zero** new
       migrations to a database already at head.
+
+---
+
+## 8. Implementation: the generated-baseline path
+
+This section is the record of the work that followed the plan. It is the only
+part of this document that describes code in the tree.
+
+### 8.1 What shipped
+
+| Artefact | Purpose |
+| --- | --- |
+| `supabase/baseline/` | The snapshot path. `README.md` documents the workflow; `0001_schema.sql`, `0002_seed_reference.sql` and `MANIFEST.json` are generated into it. |
+| `scripts/build-baseline.mjs` | One script, three modes: `--check` (static, no database), `--dry-run` (checks plus the exact commands), `--generate` (builds the snapshot). |
+| `docs/MIGRATION_CLEANUP.md` | This section: commands, evidence, pending status and the drift rules. |
+
+No migration was touched. `supabase/migrations/` and `supabase/seed.sql` are
+byte-identical to the chain the plan audited apart from other work on the same
+branch.
+
+Head moved from `0047` (the audit) to `0067` (this implementation, at the time of
+writing), with `0004` and `0062` absent. Gaps are harmless — the CLI sorts by
+filename — and the baseline must not fill them. `--check` prints the live head.
+
+### 8.2 How the snapshot is produced
+
+`--generate` does **not** run `supabase db reset`: that destroys the developer's
+local database and cannot run in CI without wiping state. It instead:
+
+1. creates a throwaway database on the same cluster (`cqst_baseline_<timestamp>`);
+2. installs a minimal stand-in for the Supabase-managed `auth`/`storage` schemas
+   (the migrations use only `auth.uid()`, `auth.users`, `storage.buckets`,
+   `storage.objects`, `storage.foldername()`), so the script also runs against a
+   plain PostgreSQL service container;
+3. applies every migration in filename order, then `seed.sql`;
+4. asserts the fresh-install invariants in §8.3 against the live scratch database;
+5. runs `pg_dump --schema-only --schema=public --schema=app` and
+   `pg_dump --data-only` for the six reference tables;
+6. writes the two SQL files plus `MANIFEST.json`, and drops the scratch database.
+
+Two adjustments are made to the dump, both load-bearing:
+
+- **Extensions are restated.** `0001` creates `pgcrypto`, `citext`, `btree_gist`
+  and `pg_trgm` in `public`; `pg_dump --schema=public` omits `CREATE EXTENSION`,
+  so a baseline without them fails on the first `citext` column. The generator
+  prepends the four `create extension if not exists` statements.
+- **`CREATE SCHEMA public;` is removed.** A fresh Supabase database already owns
+  `public`, and the re-creation would abort the apply.
+
+The dump contains only `public` and `app`; the shim never reaches the artifact.
+
+### 8.3 Checks (requirement: a fresh install cannot be missing a seed)
+
+`--check` runs without a database. With a baseline present it validates the
+snapshot; while the baseline is pending it validates the sources, so the rule is
+enforced today rather than only after generation.
+
+| Check | Failure mode it prevents |
+| --- | --- |
+| CQST `org_units` row present | `app.default_org_id()` returns NULL and `0045` raises `CQST org row is missing` |
+| `Common Hall` and `Seminar Room` present | `rooms` is seeded only in `0010`; a fresh install would have zero rooms |
+| Every role key from `seed.sql` **and** the migration inserts present | a missing `postdoc`/`resources_manager`/`iphd`/`joint_phd`/`mtech_coursework`/`intern`/`btech`/`msc` breaks grants and eligibility |
+| `ENABLE` **and** `FORCE` RLS on every `public` table | a table without RLS is a silent breach (AGENTS.md “Database” row) |
+| `app.can_access_portal`, `app.is_member`, `app.has_role`, `app.default_org_id`, `app.active_org_id`, `app.is_org_member`, `app.is_frozen`, `public.transfer_chair` exist | every policy or server action calls these |
+| Retired objects absent: `guard_one_live_chair`, `one_live_chair`, `user_roles_one_chair`, `push_select_admin` | §3.2 B2 / Appendix B: the squash must not resurrect them |
+
+`public.my_guides` is deliberately **not** in the forbidden list. §3.2 B5
+proposed dropping it, but no migration drops it at `0067`, so the generated
+baseline carries it; retiring it requires a forward migration and therefore a
+product decision, not a baseline edit.
+
+### 8.4 Drift guard
+
+`MANIFEST.json` records the head, a 12-character SHA-256 fingerprint of every
+migration at or below the head, and the census. `--check` fails when:
+
+- a fingerprinted migration changed after generation — the applied-history rule
+  in §5.3;
+- a fingerprinted migration is missing from the tree;
+- the manifest head is newer than the chain head in this checkout.
+
+A chain that has only moved **forward** is a warning, not an error: those files
+are applied after the baseline, which is the documented install path. This is
+what makes a committed baseline durable while the branch keeps moving.
+
+### 8.5 Exact commands
+
+```bash
+node scripts/build-baseline.mjs --check        # static; safe in CI
+node scripts/build-baseline.mjs --dry-run      # checks + generate/install plan
+node scripts/build-baseline.mjs --generate     # needs Postgres superuser + pg_dump
+```
+
+Generate against the local stack when `pg_dump` exists:
+
+```bash
+node scripts/build-baseline.mjs --generate \
+  --db-url "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+```
+
+On a Docker-only host, `supabase/baseline/README.md` gives a `PG_DUMP` wrapper
+that runs `pg_dump` inside the running `supabase_db_*` container.
+
+Fresh install — apply the baseline **or** the chain, never both:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/baseline/0001_schema.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/baseline/0002_seed_reference.sql
+npx supabase migration repair --status applied 0001 ... <head> --db-url "$DATABASE_URL"
+npx supabase db push --db-url "$DATABASE_URL"
+```
+
+`supabase/config.toml` still seeds only `./seed.sql`, so `db reset` cannot run
+two competing schemas.
+
+### 8.6 Applied-history warning
+
+- The baseline is for **empty** databases. Applying it over a migrated database
+  re-creates every object and policy on live data.
+- Never edit, rename, delete or renumber an applied migration (§5.3). Superseded
+  files stay in history; the baseline is a new artefact beside them.
+- `supabase_migrations.schema_migrations` must remain a prefix of
+  `supabase/migrations/`. Record it before cutting a baseline:
+  `npx supabase migration list --linked`.
+- `migration repair` is only for a database that has just been built from the
+  baseline; it must never be used to hide a failed apply on an existing one.
+
+### 8.7 Generation is pending
+
+The snapshot is **not committed**, because the cut rule in §3.5 is not met: the
+head is not frozen. While this ran, `0045`, `0046` and `0061`–`0067` were still
+uncommitted, and `0058` changed between two runs — the fingerprint guard caught
+it. A snapshot cut from that state would describe a tree that no commit contains.
+
+The generator itself is verified. At head `0066` it produced a baseline that,
+applied to a **second** empty database, reproduced the chain exactly:
+
+| Measure | Chain | Baseline |
+| --- | --- | --- |
+| `public` tables | 94 | 94 |
+| policies | 316 | 316 |
+| `app` + `public` functions | 473 | 473 |
+| rooms | 2 | 2 |
+| `org_units` with `code = 'CQST'` | 1 | 1 |
+| roles / leave types / settings / flags | 15 / 10 / 30 / 10 | 15 / 10 / 30 / 10 |
+| tables without `ENABLE`+`FORCE` RLS | 0 | 0 |
+| retired objects (`guard_one_live_chair`, …) | 0 | 0 |
+
+To finish, once the head is committed:
+
+1. `npx supabase migration list --linked` and record the result (§5.3).
+2. `node scripts/build-baseline.mjs --generate`.
+3. `node scripts/build-baseline.mjs --check`.
+4. Apply the two files to a second empty database and compare the census (§7.5).
+5. Commit `0001_schema.sql`, `0002_seed_reference.sql` and `MANIFEST.json`
+   together, in the same change as any migration they cover.
+
+### 8.8 Chain defects found while building this
+
+Recorded because the baseline cannot be generated from a chain that does not
+apply. Both are fixed in the chain on this branch (not in the baseline), so a
+snapshot cut before those fixes could not be produced at all:
+
+| Defect | Symptom | Fix |
+| --- | --- | --- |
+| `0046_authority_freeze.sql` — `app.can_approve_leave` body ended with `$$;` and no `end;` | `db reset` stops at `0046`: `syntax error at end of input` | `end;` added before the closing `$$;` |
+| `0045_multi_org.sql` — `app.active_org_id()` read `profiles.org_id` before the column existed | `0045` fails on a clean database | `alter table public.profiles add column if not exists org_id uuid;` before the helper |
+
+This is the strongest argument for the §7.2 gate: run a clean apply first, then
+cut a baseline.
 
 ---
 

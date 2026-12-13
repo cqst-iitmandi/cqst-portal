@@ -96,6 +96,9 @@ export default async function CalendarPage({
     items = await loadCalendarItems({
       viewerId: session.id,
       roles: session.roles,
+      // Reference data (room and group names) is cached per org, so a month
+      // change does not re-read the same two tables.
+      orgId: session.orgId,
       window: {
         startKey: windowStartKey,
         endKey: windowEndKey,
@@ -180,9 +183,7 @@ export default async function CalendarPage({
               aria-current={view === tab.value ? 'page' : undefined}
               className={cn(
                 'rounded-xs px-3 py-1.5 text-[12px] font-medium transition-colors duration-150',
-                view === tab.value
-                  ? 'bg-ink text-paper'
-                  : 'text-ink-500 hover:text-ink',
+                view === tab.value ? 'bg-ink text-paper' : 'text-ink-500 hover:text-ink',
               )}
             >
               {tab.label}
@@ -224,10 +225,7 @@ export default async function CalendarPage({
           <span key={source} className="inline-flex items-center gap-1.5">
             <span
               aria-hidden="true"
-              className={cn(
-                'size-2.5 rounded-xs',
-                CALENDAR_SOURCE_STYLES[source].dot,
-              )}
+              className={cn('size-2.5 rounded-xs', CALENDAR_SOURCE_STYLES[source].dot)}
             />
             {CALENDAR_SOURCE_LABELS[source].legend}
           </span>
@@ -268,8 +266,8 @@ export default async function CalendarPage({
 
       {view === 'month' && !loadFailed ? (
         <p className="text-[11px] text-ink-400">
-          Tap a date to open its week. Cancelled events, closed meetings, decided
-          office requests and finished tasks are not shown.
+          Tap a date to open its week. Cancelled events, closed meetings, decided office
+          requests and finished tasks are not shown.
         </p>
       ) : null}
 

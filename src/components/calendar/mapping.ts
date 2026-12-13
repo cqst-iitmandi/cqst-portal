@@ -4,9 +4,11 @@ import type {
   AcademicCalendarItemRow,
   ClaimCycleRow,
   EventRow,
+  HallBookingDirectoryRow,
   MeetingRow,
   OfficeRequestRow,
   ReviewCycleRow,
+  RoomBlockRow,
   WorkspaceTaskRow,
 } from '@/types/database'
 
@@ -97,6 +99,90 @@ export function meetingToItem(
     endsOnKey: null,
     href: `/meetings/${row.id}`,
     detail: roomName ?? (joinUrl ? 'Online' : null),
+    private: false,
+  }
+}
+
+export type CalendarBookingRow = Pick<
+  HallBookingDirectoryRow,
+  'id' | 'requested_by' | 'title' | 'starts_at' | 'ends_at' | 'status'
+>
+
+/** The directory view's placeholder for a booking the viewer may not open. */
+const MASKED_BOOKING_TITLE = 'Booked'
+
+/** Roles whose members may read every booking in the org (mirrors 0043/0059). */
+const BOOKING_READERS: readonly string[] = ['office', 'chair', 'super_admin']
+
+/**
+ * A hall booking on the timeline.
+ *
+ * `hall_booking_directory` already masks another member's title and reference
+ * (0059), but the calendar must not rely on that alone: a masked row is also not
+ * a record the viewer may open, so it links to the hall instead of a detail page
+ * that would answer 404. The masked label is deliberately vague — that is the
+ * point: the centre sees *that* the hall is busy, not *why*.
+ */
+export function bookingToItem(
+  row: CalendarBookingRow,
+  roomName: string | null,
+  viewer: CalendarViewer,
+): CalendarItem {
+  const masked = row.title === MASKED_BOOKING_TITLE
+  // Both signals must agree: the directory masks a row the viewer may not read,
+  // so a masked row is not a record to link to even if the viewer's roles say
+  // they usually may.
+  const mayRead =
+    !masked &&
+    (row.requested_by === viewer.id ||
+      BOOKING_READERS.some((role) => viewer.roles.includes(role)))
+
+  const detail = [
+    roomName ?? 'Room',
+    row.status === 'requested' ? 'requested, awaiting the office' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+  return {
+    id: row.id,
+    source: 'booking',
+    title: mayRead ? row.title : 'Hall booked',
+    startsAt: row.starts_at,
+    endsAt: row.ends_at,
+    allDay: false,
+    endsOnKey: null,
+    href: mayRead ? `/bookings/${row.id}` : '/bookings',
+    detail,
+    private: false,
+  }
+}
+
+export type CalendarRoomBlockRow = Pick<
+  RoomBlockRow,
+  'id' | 'room_id' | 'starts_at' | 'ends_at' | 'reason'
+>
+
+/**
+ * A maintenance or institute hold. It is not a booking, so it gets its own
+ * source and a "Blocked" tag rather than looking like something a member asked
+ * for. The reason is already readable through `room_blocks_read` (0059), so
+ * naming it leaks nothing new.
+ */
+export function hallBlockToItem(
+  row: CalendarRoomBlockRow,
+  roomName: string | null,
+): CalendarItem {
+  return {
+    id: `block-${row.id}`,
+    source: 'hall-blocked',
+    title: `Hall blocked — ${roomName ?? 'a room'}`,
+    startsAt: row.starts_at,
+    endsAt: row.ends_at,
+    allDay: false,
+    endsOnKey: null,
+    href: '/bookings',
+    detail: row.reason,
     private: false,
   }
 }

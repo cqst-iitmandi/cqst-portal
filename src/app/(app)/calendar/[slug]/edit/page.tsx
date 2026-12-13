@@ -47,13 +47,20 @@ export default async function EditEventPage({
   const { slug } = await params
 
   const supabase = await createClient()
-  const { data: event } = await supabase
+  // Slugs are unique per org (0069); resolve inside the active org so an edit
+  // link cannot open a same-slug event from another org. With no active org (a
+  // platform super admin) only an unambiguous slug resolves.
+  const baseQuery = supabase
     .from('events')
     .select(
       'id, slug, title, summary, description_md, kind, audience, audience_role, location, join_url, starts_at, ends_at, all_day, status, created_by',
     )
     .eq('slug', slug)
-    .maybeSingle()
+
+  const { data: event } = await (session.orgId
+    ? baseQuery.eq('org_id', session.orgId)
+    : baseQuery
+  ).maybeSingle()
 
   if (!event) notFound()
 

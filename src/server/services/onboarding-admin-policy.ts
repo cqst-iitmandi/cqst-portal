@@ -104,6 +104,39 @@ export function otpAttemptMessage(outcome: OtpAttemptOutcome): string {
   return `That code is not correct. ${remaining} attempt${remaining === 1 ? '' : 's'} left before it is cancelled.`
 }
 
+// ── Guide invitation window (M3/M7) ────────────────────────────────────────
+
+/**
+ * How long an emailed guide link stays usable. The applicant's row may sit in
+ * `guide_pending` for a while, but a forwarded mail must not be a permanent
+ * read of the photograph and personal detail page. The office resend action
+ * mints a fresh token, and a guide can decide from the portal after the link
+ * expires, so the window never strands an application.
+ */
+export const GUIDE_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000
+
+/** The expiry instant written with a new guide token. */
+export function guideTokenExpiry(now: number = Date.now()): string {
+  return new Date(now + GUIDE_TOKEN_TTL_MS).toISOString()
+}
+
+/**
+ * Whether a token-bearing application may still be shown or decided. A null
+ * expiry is refused: every current writer sets one, and an old row without it
+ * was migrated to a fresh window by 0065.
+ */
+export function guideTokenOpen(input: {
+  status: string
+  guideApprovedAt: string | null
+  expiresAt: string | null
+  now: number
+}): boolean {
+  if (input.status !== 'guide_pending' || input.guideApprovedAt !== null) return false
+  if (!input.expiresAt) return false
+  const expiry = Date.parse(input.expiresAt)
+  return Number.isFinite(expiry) && expiry > input.now
+}
+
 // ── Application state machine (M4) ─────────────────────────────────────────
 
 /**

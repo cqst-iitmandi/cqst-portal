@@ -8,6 +8,7 @@ import { GUIDE_COPY } from '@/components/onboarding/copy'
 import { GuideDecision } from '@/components/onboarding/guide-decision'
 import { affiliationLabel, roleLabel } from '@/lib/onboarding'
 import { createAdminClient } from '@/lib/supabase/server'
+import { guideTokenOpen } from '@/server/services/onboarding-admin-policy'
 
 export const dynamic = 'force-dynamic'
 
@@ -18,6 +19,24 @@ export const metadata: Metadata = {
 
 /** 24 random bytes rendered as hex by `decideOnboardingGuideAction`. */
 const GUIDE_TOKEN = /^[0-9a-f]{48}$/
+
+/**
+ * Whether the token row may still show the applicant. Kept outside the render
+ * body so the component itself stays a pure function of its props (the lint
+ * rule is right: a `Date.now()` in JSX can differ between renders).
+ */
+function tokenIsLive(application: {
+  status: string
+  guide_approved_at: string | null
+  guide_token_expires_at: string | null
+}): boolean {
+  return guideTokenOpen({
+    status: application.status,
+    guideApprovedAt: application.guide_approved_at,
+    expiresAt: application.guide_token_expires_at,
+    now: Date.now(),
+  })
+}
 
 function formatDate(value: string | null): string {
   if (!value) return '—'
@@ -52,12 +71,16 @@ export default async function GuideDecisionPage({
   const { data: application } = await admin
     .from('onboarding_applications')
     .select(
-      'id, ref, status, full_name, role_key, affiliation, joined_on, tenure_end, guide_id, project_id, photo_path, guide_approved_at',
+      'id, ref, status, full_name, role_key, affiliation, joined_on, tenure_end, guide_id, project_id, photo_path, guide_approved_at, guide_token_expires_at',
     )
     .eq('guide_token', value)
     .maybeSingle()
 
-  if (!application) notFound()
+  // No applicant detail after a decision or after the link expired. A forwarded
+  // mail kept showing the photograph and dates for ever (audit 04 M7).
+  if (!application || !tokenIsLive(application)) {
+    notFound()
+  }
 
   const [{ data: guide }, { data: project }] = await Promise.all([
     application.guide_id
@@ -97,8 +120,8 @@ export default async function GuideDecisionPage({
             {GUIDE_COPY.title}
           </h1>
           <p className="mt-2 text-[13px] leading-relaxed text-ink-500">
-            You have been named as the guide for this application. Approving it sends
-            the application to the CQST office; rejecting it closes the application.
+            You have been named as the guide for this application. Approving it sends the
+            application to the CQST office; rejecting it closes the application.
           </p>
 
           <div className="mt-8 rounded-sm border border-line bg-surface p-5 sm:p-6">
@@ -124,18 +147,25 @@ export default async function GuideDecisionPage({
                 <h2 className="font-display text-2xl leading-snug text-ink">
                   {application.full_name}
                 </h2>
-                <p className="mt-1 text-[13px] text-ink-600">{roleLabel(application.role_key)}</p>
+                <p className="mt-1 text-[13px] text-ink-600">
+                  {roleLabel(application.role_key)}
+                </p>
                 <p className="text-[12px] text-ink-400">
                   {affiliationLabel(application.affiliation)}
                 </p>
-                <p className="mt-2 font-mono text-[11px] text-ink-400">{application.ref}</p>
+                <p className="mt-2 font-mono text-[11px] text-ink-400">
+                  {application.ref}
+                </p>
               </div>
             </div>
 
             <dl className="mt-6 divide-y divide-line rounded-xs border border-line text-[13px]">
               <SummaryRow label="Guide" value={guide?.full_name ?? '—'} />
               <SummaryRow label="Joined on" value={formatDate(application.joined_on)} />
-              <SummaryRow label="Position ends on" value={formatDate(application.tenure_end)} />
+              <SummaryRow
+                label="Position ends on"
+                value={formatDate(application.tenure_end)}
+              />
               <SummaryRow
                 label="Project"
                 value={project ? `${project.code} · ${project.title}` : '—'}

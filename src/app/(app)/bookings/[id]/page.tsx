@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
 
 import { CancelBookingButton } from '@/components/bookings/cancel-button'
+import { CompleteBookingButton } from '@/components/bookings/complete-button'
 import { BookingDecisionPanel } from '@/components/bookings/decision-panel'
 import { OutsiderInvitePanel } from '@/components/bookings/outsider-invite-panel'
 import { bookingDay, bookingStamp, bookingTimeRange } from '@/components/bookings/format'
@@ -102,6 +103,13 @@ export default async function BookingDetailPage({
 
   const meetingIsLive = linkedMeeting?.status === 'scheduled'
   const autoConfirmed = booking.decided_by === booking.requested_by
+  const windowPassed = Date.parse(booking.ends_at) <= new Date().getTime()
+  const canComplete =
+    isActive &&
+    booking.status === 'confirmed' &&
+    windowPassed &&
+    !meetingIsLive &&
+    (isRequester || isDecider)
 
   return (
     <div className="space-y-7">
@@ -274,6 +282,16 @@ export default async function BookingDetailPage({
           confirms first holds the room; the other approval becomes moot. A pending
           request already blocks the slot.
         </p>
+      ) : null}
+
+      {canComplete ? (
+        <div className="border-t border-line pt-5">
+          <CompleteBookingButton id={booking.id} />
+          <p className="mt-2 text-[11px] text-ink-400">
+            The slot has passed. Marking it completed keeps an honest record of the hall;
+            it no longer occupies the room.
+          </p>
+        </div>
       ) : null}
 
       {booking.status === 'confirmed' &&

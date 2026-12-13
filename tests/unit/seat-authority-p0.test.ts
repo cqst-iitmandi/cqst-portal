@@ -181,14 +181,22 @@ function stripLineComments(source: string): string {
 
 describe('0054 — seat authority helpers', () => {
   it('makes the grant/invite/leave/claim helpers seat-aware', () => {
-    expect(migration).toContain('create or replace function app.can_grant_role(p_role text)')
-    expect(migration).toContain("app.is_org_chair(app.active_org_id())")
-    expect(migration).toContain('create or replace function app.can_invite_role(p_role text)')
-    expect(migration).toContain("app.is_org_office(app.active_org_id())")
-    expect(migration).toContain('create or replace function app.can_approve_leave(p_request uuid)')
+    expect(migration).toContain(
+      'create or replace function app.can_grant_role(p_role text)',
+    )
+    expect(migration).toContain('app.is_org_chair(app.active_org_id())')
+    expect(migration).toContain(
+      'create or replace function app.can_invite_role(p_role text)',
+    )
+    expect(migration).toContain('app.is_org_office(app.active_org_id())')
+    expect(migration).toContain(
+      'create or replace function app.can_approve_leave(p_request uuid)',
+    )
     expect(migration).toContain('app.is_org_office(v_org)')
     expect(migration).toContain('app.is_org_chair(v_org)')
-    expect(migration).toContain('create or replace function app.can_view_leave(p_request uuid)')
+    expect(migration).toContain(
+      'create or replace function app.can_view_leave(p_request uuid)',
+    )
     expect(migration).toContain('app.is_org_office(r.org_id)')
     expect(migration).toContain('app.is_org_office(old.org_id)')
     expect(migration).toContain('app.is_org_chair(old.org_id)')
@@ -208,19 +216,25 @@ describe('0054 — seat authority helpers', () => {
       "perform app.sync_legacy_seat_marker(v_org, 'chair', p_target, v_uid, v_outgoing);",
     )
     expect(migration).toContain(
-      "perform app.sync_legacy_seat_marker(p_org, p_role, p_holder, v_uid, v_outgoing);",
+      'perform app.sync_legacy_seat_marker(p_org, p_role, p_holder, v_uid, v_outgoing);',
     )
   })
 
   it('accepts an org-less super-admin audit row', () => {
-    expect(migration).toContain('drop policy if exists audit_log_insert on public.audit_log')
+    expect(migration).toContain(
+      'drop policy if exists audit_log_insert on public.audit_log',
+    )
     expect(migration).toContain('audit_log.org_id is null')
     expect(migration).toContain("app.has_role('super_admin')")
   })
 
   it('gates platform reads behind an audited, time-bounded break-glass grant', () => {
-    expect(migration).toContain('create or replace function app.platform_break_glass_active()')
-    expect(migration).toContain('create or replace function public.request_platform_break_glass(')
+    expect(migration).toContain(
+      'create or replace function app.platform_break_glass_active()',
+    )
+    expect(migration).toContain(
+      'create or replace function public.request_platform_break_glass(',
+    )
     expect(migration).toContain("a.action = 'platform.break_glass.start'")
     expect(migration).toContain('as restrictive')
     expect(migration).toContain('public.leave_requests')
@@ -251,7 +265,7 @@ describe('actions — seat authority, membership and AAL2', () => {
   it('gates every account action on the live seat, not ADMIN_ROLES', () => {
     expect(accounts).toContain('canManageOrg(session)')
     expect(accounts).not.toContain('ADMIN_ROLES')
-    expect(accounts).not.toContain("session.roles.some((role) => ADMIN_ROLES")
+    expect(accounts).not.toContain('session.roles.some((role) => ADMIN_ROLES')
   })
 
   it('records the org membership and the profile home org', () => {
@@ -266,9 +280,11 @@ describe('actions — seat authority, membership and AAL2', () => {
     expect(orgSeat).toContain('AAL2_DENIAL')
   })
 
-  it('writes the platform audit row as org-less and rolls back on failure', () => {
+  it('writes the platform audit row as an org-less row through write_audit', () => {
     expect(platform).toContain('writePlatformAudit')
-    expect(platform).toContain('org_id: null')
+    expect(platform).toContain('writeAuditRow(')
+    expect(platform).toContain('orgId: null')
+    expect(platform).not.toContain(".from('audit_log')")
     expect(platform).toContain("action: 'platform.flag.update'")
     expect(platform).toContain("action: 'platform.changelog.publish'")
     // The platform role no longer carries a second AAL implementation.
@@ -288,11 +304,15 @@ describe('actions — seat authority, membership and AAL2', () => {
   })
 
   it('uses compare-and-set when it writes a status', () => {
-    expect(admin).toContain(".eq('status', target.status)")
+    // 0066 moved the lifecycle write into `set_account_status()`, which applies
+    // the guard and the audit row in one transaction; the compare-and-set is
+    // the expected status it refuses to overwrite.
+    expect(admin).toContain('set_account_status')
+    expect(admin).toContain('p_expected_status: target.status')
   })
 
   it('revokes only global grants and reports scoped ones left in place', () => {
-    expect(admin).toContain("filter((row) => isEmptyScope(row.scope))")
+    expect(admin).toContain('filter((row) => isEmptyScope(row.scope))')
     expect(admin).toContain('scoped grant')
   })
 })

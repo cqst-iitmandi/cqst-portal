@@ -30,20 +30,25 @@ organisation seat. There is no Dean/above console and no institute-wide administ
 | Settings (`/admin/settings`)             |                        Yes                         |           No            |     No      |     No      |            No            |          No          |
 | Platform console (`/admin/platform`)     |                        Yes                         |           No            |     No      |     No      |            No            |          No          |
 | Read audit                               |                        All                         |       CQST scope        | Own actions | Own actions |            No            |          No          |
-| Raise an office request                  |            Yes, with a CQST membership             |           Yes           |     Yes     |     Yes     |           Yes            | Yes, while assigned  |
-| Support an office request                |            Yes, with a CQST membership             |           Yes           |     Yes     |     Yes     |           Yes            | Yes, while assigned  |
+| Raise an office request                  |           Action only                              |           Yes           |     Yes     |     Yes     |           Yes            | Yes, while assigned  |
+| Support an office request                |           Action only                              |           Yes           |     Yes     |     Yes     |           Yes            | Yes, while assigned  |
 | Decide an office request                 |                        Yes                         |           Yes           |     No      |     Yes     |            No            |          No          |
-| Report a bug                             |                        Yes                         |           Yes           |     Yes     |     Yes     |           Yes            | Yes, while assigned  |
+| Report a bug                             |           Action only                              |           Yes           |     Yes     |     Yes     |           Yes            | Yes, while assigned  |
 | Triage a bug                             |                        Yes                         |           Yes           |     No      |     Yes     |            No            |          No          |
-| Create/triage a ticket                   | Everyone can create; office/chair/super can triage |                         |             |             |                          |                      |
+| Create/triage a ticket                   | Member roles create; office/chair/super triage via `/admin` |              |             |             |                          |                      |
 | Manage resources                         |                        Yes                         | Yes (permission matrix) |     No      |     No      |            No            |          No          |
-| Submit a compute job                     |                        Yes                         |           Yes           |     Yes     |     Yes     |           Yes            |         Yes          |
-| Schedule compute                         |           resources_manager, super_admin           |                         |             |             |                          |                      |
-| Chat                                     |            Everyone, membership-scoped             |                         |             |             |                          |                      |
-| Reference guide and install pages        |                      Everyone                      |        Everyone         |  Everyone   |  Everyone   |         Everyone         |       Everyone       |
+| Submit a compute job                     |                    Action only                     |           Yes           |     Yes     |     Yes     |           Yes            |         Yes          |
+| Schedule compute                         |        resources_manager; platform action only     |                         |             |             |                          |                      |
+| Chat                                     |            Member roles, membership-scoped         |                         |             |             |                          |                      |
+| Reference guide and install pages        |               `/install` only                      |        Everyone         |  Everyone   |  Everyone   |         Everyone         |       Everyone       |
 
 `resources_manager` is a secondary role: it can manage/approve resources and schedule compute,
 but it is not a staff console role and does not open `/admin`.
+
+"Action only" means the server action/database accepts the platform role but the member-only
+route (`/requests`, `/bugs`, `/compute`, `/chat`, `/resources`) does not admit it; the platform
+account administers those queues from `/admin` instead. `/install` is outside the route table and
+is open to it; `/guide` is member-only.
 
 ## 3. End-to-end flows and states
 
@@ -120,7 +125,10 @@ still deny, and an audit row.
   the previous `ta_incharge_assignments` tenure. `app.is_ta_incharge()` uses the date range.
 - `allocateTaDutyAction`: office/chair creates a `proposed` duty under the live incharge, for a
   scholar and optional event.
-- `decideTaDutyAction`: only the live incharge signs off/cancels.
+- `decideTaDutyAction`: the action requires the live incharge to sign off/cancel. **Known RLS
+  mismatch:** `ta_duties_update` is still `app.can_manage_ta()` (office/chair) only, so an
+  incharge who is not also office/chair is refused by the policy at write time. It is tracked as
+  G2 in [USE_CASES.md](../USE_CASES.md), not presented as working.
 - `completeTaDutyAction`: office/chair closes an approved duty as completed.
 - Audit actions: `ta.incharge.assign`, `ta.duty.allocate`, `ta.duty.approve/cancel`,
   `ta.duty.complete`.
@@ -135,7 +143,8 @@ not an editable screen.
 ### 3.6 Platform console (super-admin only)
 
 `/admin/platform` (`src/app/(app)/admin/platform/page.tsx`, `src/server/actions/platform.ts`) has
-three tabs:
+four tabs: Organizations, Flags, Changelog and Access. The first three are below; Access is the
+break-glass panel.
 
 **Organizations**
 
@@ -146,23 +155,45 @@ three tabs:
   account, password or mailbox; both holders must already be active profiles, the chair must hold
   `prof`, and one person cannot hold both seats.
 - Duplicate setup of the same code is refused; the RPC writes `org.setup`.
+- Each row has an Activate/Deactivate control (`setOrgActiveAction` → `set_org_active`): a reason is
+  required, the home organisation (CQST) cannot be deactivated, and `org.activate` /
+  `org.deactivate` is audited. Seats are left as history; no account, password or mailbox is
+  touched.
+- CQST predates the wizard; 0066 backfills its `setup_completed_at`, so it no longer reads as
+  "not through the wizard".
 
 **Flags**
 
 - Allowlist: `module.leave`, `module.events`, `module.announcements`, `module.directory`,
   `module.conferences`, `module.projects`, `module.digests`, `module.email_inbound`,
   `policy.mfa_required`, `onboarding.enabled`.
-- `setFeatureFlagAction` updates the flag and audits `platform.flag.update`; a failed audit is
-  reported to the actor.
+- `setFeatureFlagAction` updates the flag and audits `platform.flag.update`; a failed audit rolls the
+  flag back and is reported to the actor. Only a super-admin may write (`0051`); office and chair
+  cannot.
 
 **Changelog**
 
 - `publishPlatformChangelogAction` writes an `announcements` row with `kind = 'changelog'`,
   `org_id = NULL`, and a `changelog-<version>` slug.
 - It fans out in-app notifications to active members in chunks of 500 through
-  `createNotificationsForRecipients`, and enqueues digest mail only for people who explicitly opted
-  into the announcement digest.
-- Write is super-admin-only; a published changelog is readable by any member.
+  `createNotificationsForRecipients`, using the stable event key `platform.changelog.<id>`; the
+  helper's `(org_id, user_id, event_key)` upsert (0072; the platform row has a null org) makes a
+  retry idempotent. It enqueues digest mail only for
+  people who explicitly opted into the announcement digest.
+- Write is super-admin-only; a published changelog is readable by any member, and the console lists
+  recent entries with author and publish time.
+
+**Break-glass**
+
+- The Access tab requests `public.request_platform_break_glass(reason, minutes)`: reason ≥ 10
+  characters, duration 5–120 minutes. The grant is an org-less `platform.break_glass.start` audit
+  row, so it is time-bounded, hash-chained and visible.
+- While a grant is live, the platform console shows a banner with the expiry and an early-end
+  control (`endBreakGlassAction` → `end_platform_break_glass`, audited as
+  `platform.break_glass.end`). The banner is on `/admin/platform`, not on every portal page. The
+  grant expires by clock; no background job is needed.
+- The academic queues are denied to the platform role unless a grant is live (`0054` restrictive
+  policies), and the console exposes no data queue or export for them.
 
 ### 3.7 Office requests
 
@@ -311,9 +342,10 @@ RLS and helpers:
 
 All of this goes through `sendPortalEmail` / `queueAndSendEmail`; event classes and caps are in
 [notifications-and-email.md](./notifications-and-email.md). Recipients are resolved through the
-shared seat-aware resolver, and a send above five recipients is BCC-only. CC roles are still policy
-data and are not applied. Bug-report mail goes to the platform owner; chat stays mail-free and uses
-web push plus in-app.
+shared seat-aware resolver, and a send above five recipients is BCC-only. The accountable
+office/chair seat is resolved into CC by `src/server/email/cc.ts` for every plan that names a seat
+slot, deduplicated against `To`. Bug-report mail goes to the platform owner; chat stays mail-free
+and uses web push plus in-app.
 
 ## 7. Errors, freeze/window rules and edge cases
 
@@ -347,15 +379,21 @@ There is no admin-wide freeze. Each module has its own freeze/cycle as described
   some planning documents is not present.
 - **`setReportFreezeAction` has no UI.** The Operations screen exposes leave freezes, claim cycles
   and review cycles; a separate reports-freeze action exists only as a server action.
+- **TA incharge sign-off is blocked by RLS.** The action and the UI offer it to the live incharge,
+  but `ta_duties_update` still requires `can_manage_ta()` (office/chair). An incharge who is not
+  also office/chair cannot save the decision; see USE_CASES G2.
 - **No mail-ledger or triage UI.** The `email_triage` and `email_messages` tables have no screen.
-- **Break-glass has no UI.** `public.request_platform_break_glass(reason, minutes)` and the audited
-  grant exist in 0054; a super-admin must call the RPC directly to read org data outside an org.
+- **Break-glass lives only in the platform console.** The Access tab requests, displays and ends the
+  audited grant; there is no per-module break-glass prompt, and the RPC can still be called directly
+  by an operator.
 - **Bug-report mail carries the full report.** The recipient is now the platform owner, but the
   body still includes the free-text description and browser string.
 - **No data-erasure or retention console.**
-- **No organisation edit/retire UI.** The platform console can set up an org; changing its name,
-  logo, active flag or seats beyond transfer is a database operation.
-- **Only CQST is seeded.** Multi-org helpers are present but unexercised.
+- **No organisation rename/logo/mailbox edit.** Setup, activate/deactivate and seat transfer are in
+  the console; changing name, logo, timezone or the mailbox columns is still a database operation.
+- **Only CQST is seeded.** The console can create a second organisation, but a live deployment
+  starts with one. The two-org fixture in `tests/rls/rls-suite.mjs` exercises the boundary, the
+  seat rules and the per-org keys; no second org, account or mailbox is seeded by a migration.
 - **`resources_manager` is not an admin-console role.** It has resource/compute capabilities, not
   `/admin`.
 - **No background job dashboard.** Cron/outbox health is visible through `/api/health` and logs,
@@ -390,7 +428,9 @@ There is no admin-wide freeze. Each module has its own freeze/cycle as described
 7. **Review cycle.** Set an APC/DC cycle that is open, then freeze it. A scholar's progress
    submission must be refused with the window message; reopen and confirm it works.
 8. **TA chain.** Assign a TA incharge, allocate a proposed duty to a scholar, sign it off as the
-   incharge, then complete it as office. A non-incharge must not see the sign-off action.
+   incharge, then complete it as office. A non-incharge must not see the sign-off action. If the
+   incharge is only an incharge (not office/chair), the write is currently refused by
+   `ta_duties_update` (G2 in USE_CASES); confirm that failure rather than assuming success.
 9. **Feature flag.** As super-admin toggle `onboarding.enabled` and `policy.mfa_required`. The
    `/join` form and the MFA gate must change accordingly; each toggle must appear in the audit log.
 10. **Platform org setup.** As super-admin run setup for a second org. The org, two seats and two
@@ -410,3 +450,13 @@ There is no admin-wide freeze. Each module has its own freeze/cycle as described
     in the channel list or be able to read its messages.
 17. **Health.** Call `/api/health` anonymously: only `{ ok }` and status. Call with the cron secret:
     the detailed checks map. Confirm database, storage, mail and signing reflect the environment.
+18. **Break-glass.** As super-admin open `/admin/platform?tab=access` and request 15 minutes with a
+    reason. The banner appears on every tab; the audit log has `platform.break_glass.start`. End it
+    early: `platform.break_glass.end` appears and the banner disappears. An office request is
+    refused, and a 3-minute duration is refused.
+19. **Organisation lifecycle.** Activate/deactivate a second org with a reason: the status stamp and
+    audit row change, and no account, password or mailbox row is created. Deactivating CQST is
+    refused. CQST shows "Setup complete".
+20. **Account lifecycle.** As office, hold and block a scholar (reason required); a stale second
+    attempt reports a reload. Suspend is not offered; as super-admin it is. Marking an active scholar
+    alumni succeeds and the status/membership become terminal; the office cannot block the chair.

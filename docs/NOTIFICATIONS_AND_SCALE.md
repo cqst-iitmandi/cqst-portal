@@ -1,9 +1,9 @@
 # Notification, mail and platform-scale contract
 
 Status: **contract, partially implemented.** The policy engine, seat-aware recipient resolver,
-BCC/chunking, per-transition dedupe, suppression and the digest are live (commit `3fcdab6`); CC
-routing, one-click unsubscribe, delivery webhooks and the multi-org mail identity are not. §12
-lists every still-open item, and
+BCC/chunking, per-transition dedupe, suppression, the digest, CC routing, `List-Unsubscribe` and
+one-click unsubscribe are live (migration `0064`); delivery webhooks and the multi-org mail identity
+are not. §12 lists every still-open item, and
 [features/notifications-and-email.md](./features/notifications-and-email.md) describes the runtime
 in detail. No mail account is created by this document.
 
@@ -66,8 +66,9 @@ Three channels, in this order:
   discarded.
 - Deduplication: one email per (event, recipient, **record transition**) even if the
   action is retried.
-- Every non-statutory email has a preference link. Statutory and
-  security mail cannot be unsubscribed.
+- Every non-statutory email has `List-Unsubscribe` and `List-Unsubscribe-Post`
+  (one-click, no login) plus a preference link. Statutory, security and decision
+  mail cannot be unsubscribed.
 - Bulk mail > 5 recipients **is sent with the audience in BCC**; the recipient list is
   never exposed in `To`.
 - No email body contains a balance, diagnosis, bank detail, attachment or
@@ -110,9 +111,15 @@ Rules:
 - External DC members are BCC; they never see the scholar's address list.
 
 **Runtime note.** The resolver in `src/server/email/recipients.ts` implements the seat half (live
-seat → legacy bridge → vacancy notice). The BCC half is decided by recipient count: a send above
-five recipients uses the platform identity in `To` and 40-address `Bcc` chunks. The `CC` column is
-not applied and `recipientPlanFor()` has no runtime caller.
+seat → legacy bridge → vacancy notice). The CC half is `src/server/email/cc.ts`: for an event whose
+plan names `office_seat`/`chair_seat`, the seat holder is added to `CC` and deduplicated against
+`To`. A guide, applicant, invitee or audience is only known to the call site and is not guessed by
+the runtime, so those role slots stay in the plan for the caller. Two conditional copies are left
+to the caller on purpose (`meeting.invite` → chair for an org meeting; `system.bug-report` → office
+for a school-impacting incident). The BCC half is decided by recipient count: a send above five
+recipients uses the platform identity in `To` and 40-address `Bcc` chunks. A message that carries
+an unsubscribe link is sent per recipient, because each person needs their own signed one-click
+URL.
 
 ---
 
@@ -143,7 +150,9 @@ not applied and `recipientPlanFor()` has no runtime caller.
 ### Deliverability
 
 - SPF, DKIM, DMARC for every sending domain: **deployment concern**, not application code.
-- `List-Unsubscribe` and `List-Unsubscribe-Post` for non-statutory mail: **not implemented**.
+- `List-Unsubscribe` and `List-Unsubscribe-Post` for non-statutory mail: **implemented** (0064,
+  `src/server/email/unsubscribe.ts`). The one-click endpoint works without a session; the durable
+  opt-out is `email_unsubscribes` and it never blocks decision/security/statutory mail.
 - Bounce/complaint handling: **implemented for a synchronous permanent provider failure** — the
   address is suppressed, in-app delivery continues and the office gets an in-app alert. Soft
   failures retry up to five attempts. There is no delivered/complained webhook.
@@ -174,6 +183,7 @@ Every event has:
 - `email_outbox` (leased worker, attempts, status, schedule; idempotency per record transition).
 - `email_events` (sent, failed, bounced, suppressed, deferred) — implemented in 0057.
 - `email_suppressions` (org, reason, source, timestamp) — enforced as a pre-send gate.
+- `email_unsubscribes` (durable routine opt-out from the one-click link; read as a gate).
 - `notification_digest_queue` (daily/weekly batch and quiet-hours deferral).
 
 ### Fan-out
@@ -277,13 +287,14 @@ Status at `3fcdab6`:
 1. **Notification centre + preferences** — done; one preference table is rendered.
 2. **Email policy engine** (email_allowed, caps, quiet hours, dedupe, digest) — done.
 3. **Seat-aware recipient resolver** — done for every workflow caller.
-4. **CC/BCC composer + suppression/bounce handling** — BCC and suppression done; CC routing open.
+4. **CC/BCC composer + suppression/bounce handling** — done. BCC, the office/chair CC line,
+   suppression and the one-click unsubscribe path are live.
 5. **Org mail identity + sender resolver** — open; the CQST platform identity sends everything.
 6. **Inbound ingestion opt-in** — open; the inbound route is a connectivity probe.
-7. **Resource optimization** (outbox batching, indexes, pagination, caching) — chunking and the
-   due index are done; notification pagination and digest batching remain open.
-8. **Observability + load/failure tests + runbooks** — runbooks exist; metrics and load/failure
-   tests are open.
+7. **Resource optimization** (outbox batching, indexes, pagination, caching) — chunking, the due
+   index and notification keyset pagination are done; digest batching remains open.
+8. **Observability + load/failure tests + runbooks** — runbooks exist; aggregate delivery metrics
+   exist on `/notifications` for office/chair/platform-owner; load/failure tests are open.
 
 ## 10. Acceptance tests
 
@@ -295,11 +306,13 @@ Status at `3fcdab6`; an item is a target unless marked **passing**.
   office; a seat transfer keeps the same address and moves workflow mail.
 - **Passing:** every non-statutory email has a footer preference link (authenticated settings
   page), and decision/security mail cannot be turned off.
-- **Open:** a scholar's leave decision goes to the scholar, **CC guide**, BCC office; the CC half is
-  not executed.
+- **Passing:** no routine mail goes out without a signed one-click unsubscribe header, and the link
+  works without a session. The opt-out survives a preference reset, while a later explicit
+  re-enable in settings restores routine mail.
+- **Passing:** an office/chair seat change moves the CC line of a leave/claim message exactly as it
+  moves the addressees.
 - **Open:** a super-admin data access is impossible without a recorded break-glass (the RLS policy
   exists, but no UI requests the grant).
-- **Open:** an unsubscribe link works without a login, and `List-Unsubscribe` is present.
 
 ---
 
@@ -317,16 +330,14 @@ Status at `3fcdab6`; an item is a target unless marked **passing**.
 
 ## 12. Known limitations (open)
 
-- **CC routing is not executed**, and `To` is chosen by recipient count, not by role.
-- **No `List-Unsubscribe` header or unauthenticated one-click unsubscribe.**
+- **The CC line carries the seat slots only.** A guide/applicant/invitee copy is left to the call
+  site because the runtime has no record context; the office/chair seats are applied automatically.
 - **No delivered/complained webhook**; bounce is inferred from a synchronous permanent failure.
-- **Onboarding acknowledgement and office-review mail are dead code** because their policy class is
-  `never`.
 - **Free-text approver notes travel in mail** and are stored in the outbox payload, whose select
   policy is not org-scoped.
-- **The mail probe fails open on an empty allowlist**; its throttle is per process.
-- **No backlog/bounce metrics**; the dispatcher runs every two minutes.
-- **No notification pagination control**; the bell polls every 60 seconds per tab.
+- **The dispatcher runs every two minutes**; metrics are aggregate counts, not a live queue-age
+  histogram.
+- **The bell polls every 60 seconds per tab.**
 - **Org mail identity and inbound ingestion are not built**; CQST is hard-coded in the digest
   subject and no per-centre mailbox exists.
 - **The email ledger (`email_messages`/`threads`/`attachments`/`triage`) has no runtime or UI.**

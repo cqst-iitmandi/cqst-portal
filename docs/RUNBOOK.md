@@ -10,10 +10,41 @@ Table and column names below follow [PLAN.md](./PLAN.md) §4 and §8. If a migra
 one, fix this document in the same pull request. Deployment specifics and the health-check
 contract live in [DEPLOYMENT.md](./DEPLOYMENT.md).
 
+## Local gate before any deploy
+
+Run the gates in this order against a **fresh, disposable** local database. The order matters:
+the RLS suite assumes the seed a reset produces, and the E2E seed writes `E2E ` rows that a later
+RLS assertion should not see.
+
+```bash
+supabase start
+supabase db reset              # every migration + seed.sql
+npm run test:rls               # live allow/deny suite (DATABASE_URL below)
+npm run test:e2e               # Playwright against a seeded local app
+npm test                       # Vitest unit suite
+npm run typecheck
+npm run lint
+npm run build
+```
+
+- The RLS suite uses `DATABASE_URL` (default
+  `postgresql://postgres:postgres@127.0.0.1:54322/postgres`) and runs in one transaction with
+  savepoints; it mutates nothing but must see a clean fixture.
+- E2E needs the local Supabase URL, the local secret key in `E2E_SUPABASE_SECRET_KEY`, and a
+  browser. It must run with **no real mail transport**:
+  `EMAIL_PROVIDER=smtp` with `SMTP_HOST` unset. `SmtpProvider` then returns
+  `SMTP is not configured (...)`, the outbox row stays queued, and no message leaves the machine.
+  Never point E2E at the production app or the production database (`E2E_ALLOW_REMOTE_SEED` is
+  only for a dedicated test stack).
+- `npm run test:e2e:list` is the no-server compile check used by CI.
+- CI runs typecheck, lint, unit, `test:e2e:list` and build in the `quality` job, and the RLS suite
+  in its own job after `supabase db reset`. The E2E job is opt-in and must target a disposable
+  stack.
+
 ## Deploy
 
-1. **Pre-flight, locally:** `npm run typecheck`, `npm run lint`, `npm test`,
-   `npm run build`. CI must be green on the commit.
+1. **Pre-flight, locally:** the gate in [Local gate before any deploy](#local-gate-before-any-deploy)
+   — reset, RLS, E2E, unit, typecheck, lint, build. CI must be green on the commit.
 2. **Migrations first, when the change needs one.** Apply with the repository's helper and
    stop if it fails — never run the build against a half-applied schema:
    `DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres node scripts/apply-sql.mjs supabase/migrations/00NN_name.sql`.
@@ -108,24 +139,26 @@ Outbound sending and inbound polling both stop until this is complete.
 
 ## Rotate `APP_SIGNING_SECRET`
 
-**Consequence:** every outstanding email action link signed with the retired secret stops
-working. Approvers must open the portal instead. Do this during working hours, and tell the
-chair and office beforehand.
+**Consequence:** the secret signs the one-click **unsubscribe** token (one-year life). Outstanding
+unsubscribe links signed with the retired secret stop working; the recipient can still switch
+routine mail off from `/settings#notifications`. Approval mail contains no signed action token in
+this build, so no decision link is affected. Do this during working hours and tell the office
+beforehand.
 
 1. Generate a new value: `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`.
 2. Update `APP_SIGNING_SECRET` (and `APP_SIGNING_SECRET_PREVIOUS` for the overlap window)
    in `.env.production`, keeping `root:cqstapp 0640`.
-3. `sudo systemctl restart cqst-portal`. New links are signed with the new secret; live
+3. `sudo systemctl restart cqst-portal`. New unsubscribe links are signed with the new secret;
    links signed with the previous secret still verify during the overlap.
-4. After the token lifetime (7 days), remove the previous secret. From then on, any link
+4. Keep the previous secret while mail signed with it is still in inboxes (unsubscribe tokens live
+   a year). Remove it once the office is satisfied older mail can be ignored; from then on, a link
    signed with it is invalid by design.
-5. Confirm the action-token unit/integration tests pass and that a fresh email link works
-   end to end.
+5. Confirm the unsubscribe token unit tests pass and that a fresh routine message carries a working
+   `List-Unsubscribe` header, then open it in a private window: GET describes, POST opts out.
 6. Log the rotation date and the reason (routine or incident) in the operations record.
 
-If rotation is incident-driven (suspected leak), skip the overlap: rotate, remove the old
-secret immediately, and expect outstanding links to fail. Issue fresh decisions from the
-portal where needed.
+If rotation is incident-driven (suspected leak), skip the overlap: rotate, remove the old secret
+immediately, and expect outstanding unsubscribe links to fail. The settings page is the fallback.
 
 ## Rotate the Supabase service-role key
 
@@ -189,8 +222,10 @@ A bounce must never silently stall a decision.
    portal.
 6. The approver still sees the item in the in-app approval inbox. Point them there if email
    cannot be restored quickly.
-7. If an approval email has failed three times, the approver's inbox shows a banner by
-   design. Confirm the banner is visible and the record notes the delivery failure.
+7. There is no per-approval delivery banner. Watch the aggregate panel on `/notifications`
+   (office/chair/platform owner: live queued backlog plus sent/failed/bounced/suppressed for
+   seven days) and the dispatcher log. A failed message is visible as a count, not attached to the
+   record; the in-app approval item is the operational fallback.
 
 ## Handle a stuck outbox or cron job
 
@@ -291,13 +326,16 @@ WHERE a.request_id = '<request-uuid>'
 ORDER BY a.stage, a.attempt;
 ```
 
-Feed each row through the same canonicalisation used by the app (`src/lib/hash-chain.ts`
-once it exists) — do not re-implement the serialiser in SQL if it differs; comparing two
-different serialisations produces false alarms.
+Feed each row through the same canonicalisation used by the app (`src/lib/hash-chain.ts`) — do not
+re-implement the serialiser in SQL if it differs; comparing two different serialisations produces
+false alarms. The public `/verify/[token]` page recomputes the same chain and is the quickest
+independent check.
 
 ## Retention purge
 
-Scheduled by `pg_cron`; never run ad hoc in production without a dry run.
+**No purge job is scheduled in this repository.** The table below is the retention contract; the
+purge is an operator procedure, and `pg_cron` is not wired by any migration. Never run it ad hoc in
+production without a dry run, and record the run as described below.
 
 | Data                                   | Retention          |
 | -------------------------------------- | ------------------ |

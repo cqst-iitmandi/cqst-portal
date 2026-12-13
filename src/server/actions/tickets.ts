@@ -5,7 +5,8 @@ import { z } from 'zod'
 
 import { hasAnyRole } from '@/lib/rbac'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
-import { getSession } from '@/server/auth/session'
+import { canManageOrg } from '@/server/auth/authority'
+import { getSession, type SessionUser } from '@/server/auth/session'
 import { profileRecipient, sendPortalEmail } from '@/server/email/notify'
 import { queueAndSendEmail } from '@/server/email/queue'
 import { notifyUsersPush } from '@/server/push/send'
@@ -13,7 +14,109 @@ import { env } from '@/lib/env'
 import { escapeHtml } from '@/lib/escape-html'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const MANAGERS = ['office', 'chair', 'resources_manager', 'super_admin'] as const
+
+/** Rows one org's queue scan may page through; a centre's staff is far smaller. */
+const ORG_MEMBER_SCAN = 500
+
+interface StaffRecipient {
+  id: string
+  email: string
+  name: string
+}
+
+/**
+ * Triage authority: a live office/chair **seat** in the active org, the platform
+ * super admin, or the global `resources_manager` secondary role. Mirrors
+ * `tickets_update` (0070).
+ */
+function canTriageTickets(session: SessionUser): boolean {
+  return canManageOrg(session) || hasAnyRole(session.roles, ['resources_manager'])
+}
+
+/**
+ * The staff who work one org's ticket queue.
+ *
+ * The live `office` seat holder wins; while the org has no live office seat the
+ * legacy `office` grant applies, but only to a member of that org (0045 §4).
+ * `resources_manager` is a global secondary role, so membership of the org is
+ * what scopes it. Reading `user_roles` alone mailed every tenant's office every
+ * other tenant's complaint (audit 09 F2).
+ */
+async function ticketStaffForOrg(orgId: string | null): Promise<StaffRecipient[]> {
+  if (!orgId) return []
+
+  const admin = createAdminClient()
+  const today = new Date().toISOString().slice(0, 10)
+
+  const [{ data: seats }, { data: members }] = await Promise.all([
+    admin
+      .from('org_role_seats')
+      .select('holder_id, starts_on, ends_on')
+      .eq('org_id', orgId)
+      .eq('role_key', 'office'),
+    admin
+      .from('org_memberships')
+      .select('user_id')
+      .eq('org_id', orgId)
+      .eq('status', 'active')
+      .limit(ORG_MEMBER_SCAN),
+  ])
+
+  const memberIds = new Set((members ?? []).map((row) => row.user_id))
+  if (memberIds.size === 0) return []
+
+  const seatHolders = new Set(
+    (seats ?? [])
+      .filter((seat) => seat.starts_on <= today && (seat.ends_on === null || seat.ends_on > today))
+      .map((seat) => seat.holder_id)
+      .filter((id): id is string => id !== null),
+  )
+
+  const ids = new Set<string>(seatHolders)
+
+  const { data: grants } = await admin
+    .from('user_roles')
+    .select('user_id, role_key, expires_at')
+    .in('role_key', ['office', 'resources_manager'])
+    .limit(ORG_MEMBER_SCAN * 4)
+
+  const now = Date.now()
+  for (const grant of grants ?? []) {
+    if (grant.expires_at !== null && Date.parse(grant.expires_at) <= now) continue
+    if (!memberIds.has(grant.user_id)) continue
+    if (grant.role_key === 'office' && seatHolders.size > 0) continue
+    ids.add(grant.user_id)
+  }
+
+  if (ids.size === 0) return []
+
+  const { data: profiles } = await admin
+    .from('profiles')
+    .select('id, email, full_name')
+    .in('id', [...ids])
+    .eq('status', 'active')
+
+  return (profiles ?? []).map((profile) => ({
+    id: profile.id,
+    email: profile.email,
+    name: profile.full_name,
+  }))
+}
+
+/** The org a ticket row belongs to; `org_id` is not in the generated row type. */
+async function ticketOrgId(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  ticketId: string,
+): Promise<string | null> {
+  const { data } = await supabase
+    .from('tickets')
+    .select('id, org_id')
+    .eq('id', ticketId)
+    .limit(1)
+    .overrideTypes<{ id: string; org_id: string | null }[], { merge: false }>()
+
+  return data?.[0]?.org_id ?? null
+}
 
 export type TicketActionResult =
   | { ok: true; id: string }
@@ -69,46 +172,34 @@ export async function createTicketAction(input: unknown): Promise<TicketActionRe
     .single()
 
   if (error || !ticket) {
-    return { ok: false, message: error?.message ?? 'Could not create the ticket.' }
+    if (error) console.error('ticket insert failed:', error.code ?? 'unknown', error.message)
+    return { ok: false, message: 'Could not create the ticket. Please try again.' }
   }
 
-  // Notify office & resources_manager
+  // Notify the ticket's own office and resources managers, not every tenant's.
   try {
-    const admin = createAdminClient()
-    const { data: staffRoles } = await admin
-      .from('user_roles')
-      .select('user_id')
-      .in('role_key', ['office', 'resources_manager'])
+    const staff = await ticketStaffForOrg(
+      (await ticketOrgId(supabase, ticket.id)) ?? session.orgId,
+    )
 
-    const staffIds = [...new Set((staffRoles ?? []).map((r) => r.user_id))]
-    if (staffIds.length > 0) {
-      const { data: staffProfiles } = await admin
-        .from('profiles')
-        .select('id, email, full_name')
-        .in('id', staffIds)
-        .eq('status', 'active')
-
-      const recipients = (staffProfiles ?? []).map((p) => ({
-        email: p.email,
-        name: p.full_name,
-      }))
-
-      if (recipients.length > 0) {
-        await queueAndSendEmail({
-          to: recipients,
-          subject: `[CQST/${ticket.ref ?? ref}] New ${parsed.data.category} ticket: ${parsed.data.subject}`,
-          template: 'ticket-created',
-          entityType: 'ticket',
-          entityId: ticket.id,
-          text: `${session.fullName} raised a ${parsed.data.priority} priority ${parsed.data.category} ticket.\n\n${parsed.data.description}\n\nOpen: ${env.appUrl}/tickets/${ticket.id}`,
-          html: `<p><strong>${escapeHtml(session.fullName)}</strong> raised a <strong>${escapeHtml(parsed.data.priority)}</strong> priority <strong>${escapeHtml(parsed.data.category)}</strong> ticket.</p><p>${escapeHtml(parsed.data.description)}</p><p><a href="${env.appUrl}/tickets/${ticket.id}">View ticket</a></p>`,
-        })
-      }
-      await notifyUsersPush(staffIds, {
-        title: `New ticket: ${parsed.data.subject}`,
-        body: `${parsed.data.category} (${parsed.data.priority})`,
-        url: `/tickets/${ticket.id}`,
+    if (staff.length > 0) {
+      await queueAndSendEmail({
+        to: staff.map((person) => ({ email: person.email, name: person.name })),
+        subject: `[CQST/${ticket.ref ?? ref}] New ${parsed.data.category} ticket: ${parsed.data.subject}`,
+        template: 'ticket-created',
+        entityType: 'ticket',
+        entityId: ticket.id,
+        text: `${session.fullName} raised a ${parsed.data.priority} priority ${parsed.data.category} ticket.\n\n${parsed.data.description}\n\nOpen: ${env.appUrl}/tickets/${ticket.id}`,
+        html: `<p><strong>${escapeHtml(session.fullName)}</strong> raised a <strong>${escapeHtml(parsed.data.priority)}</strong> priority <strong>${escapeHtml(parsed.data.category)}</strong> ticket.</p><p>${escapeHtml(parsed.data.description)}</p><p><a href="${env.appUrl}/tickets/${ticket.id}">View ticket</a></p>`,
       })
+      await notifyUsersPush(
+        staff.map((person) => person.id),
+        {
+          title: `New ticket: ${parsed.data.subject}`,
+          body: `${parsed.data.category} (${parsed.data.priority})`,
+          url: `/tickets/${ticket.id}`,
+        },
+      )
     }
 
     const requester = await profileRecipient(session.id)
@@ -147,9 +238,22 @@ export async function updateTicketStatusAction(
     return { ok: false, message: parsed.error.issues[0]?.message ?? 'Invalid input.' }
   }
 
-  const isManager = hasAnyRole(session.roles, MANAGERS)
-  if (!isManager && parsed.data.status !== 'closed') {
-    return { ok: false, message: 'Only office or managers can update ticket progress.' }
+  const isManager = canTriageTickets(session)
+  if (!isManager) {
+    if (parsed.data.status !== 'closed') {
+      return { ok: false, message: 'Only office or managers can update ticket progress.' }
+    }
+    // Closing your own ticket must not let you write the office's assignment or
+    // resolution note on it (audit 09 F8).
+    if (
+      parsed.data.assignedTo !== undefined ||
+      (parsed.data.resolutionNote?.length ?? 0) > 0
+    ) {
+      return {
+        ok: false,
+        message: 'Only the office or a manager can assign a ticket or record a resolution.',
+      }
+    }
   }
 
   const supabase = await createClient()
@@ -160,6 +264,34 @@ export async function updateTicketStatusAction(
     .maybeSingle()
 
   if (!ticket) return { ok: false, message: 'That ticket could not be found.' }
+
+  if (
+    !isManager &&
+    ticket.created_by !== session.id &&
+    ticket.assigned_to !== session.id
+  ) {
+    return { ok: false, message: 'You can only close a ticket you raised or were assigned.' }
+  }
+
+  // An assignee in another tenant would be mailed the ticket and then fail to
+  // open it; keep the assignment inside the ticket's own org (audit 09 F9).
+  if (isManager && parsed.data.assignedTo) {
+    const orgId = await ticketOrgId(supabase, ticket.id)
+    if (orgId) {
+      const admin = createAdminClient()
+      const { data: membership } = await admin
+        .from('org_memberships')
+        .select('user_id')
+        .eq('org_id', orgId)
+        .eq('user_id', parsed.data.assignedTo)
+        .eq('status', 'active')
+        .maybeSingle()
+
+      if (!membership) {
+        return { ok: false, message: "Choose an assignee from the ticket's organisation." }
+      }
+    }
+  }
 
   const { error } = await supabase
     .from('tickets')
@@ -175,7 +307,10 @@ export async function updateTicketStatusAction(
     })
     .eq('id', parsed.data.ticketId)
 
-  if (error) return { ok: false, message: error.message }
+  if (error) {
+    console.error('ticket update failed:', error.code ?? 'unknown', error.message)
+    return { ok: false, message: 'The ticket could not be updated. Reload and try again.' }
+  }
 
   // The creator hears every progress change; a new assignee hears it is theirs.
   try {
@@ -248,7 +383,7 @@ export async function addTicketCommentAction(
     return { ok: false, message: parsed.error.issues[0]?.message ?? 'Invalid comment.' }
   }
 
-  const isManager = hasAnyRole(session.roles, MANAGERS)
+  const isManager = canTriageTickets(session)
   const supabase = await createClient()
 
   const { data: ticket } = await supabase
@@ -266,7 +401,10 @@ export async function addTicketCommentAction(
     is_internal: isManager ? parsed.data.isInternal : false,
   })
 
-  if (error) return { ok: false, message: error.message }
+  if (error) {
+    console.error('ticket comment failed:', error.code ?? 'unknown', error.message)
+    return { ok: false, message: 'The comment could not be saved. Reload and try again.' }
+  }
 
   // The creator hears staff replies; staff hear the creator's replies. An
   // internal note never leaves the staff side.

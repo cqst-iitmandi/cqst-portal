@@ -1,87 +1,25 @@
 import 'server-only'
 
-import {
-  buildChangelogNotificationRows,
-  changelogEventKey,
-  nextDigestSlot,
-} from '@/lib/notification-policy'
+import { changelogEventKey, nextDigestSlot } from '@/lib/notification-policy'
 import { createAdminClient } from '@/lib/supabase/server'
 import type { Json } from '@/types/database'
 
-import { insertNotifications } from './recipient-policy'
-
 /**
- * Platform changelog fan-out (`announcements.kind = 'changelog'`,
+ * Platform changelog digest fan-out (`announcements.kind = 'changelog'`,
  * audience = all).
  *
- * In-app only, for every active account, one row per person per changelog.
- * Email happens only when the person has an **explicit** announcement-digest
- * preference: the default `digest = true` is a sensible default for routine
- * notices, not consent for platform mail (policy §2.1).
+ * In-app rows are written by the publisher (`src/server/actions/platform.ts`)
+ * so the console owns its own copy and link. This module owns the one piece the
+ * publisher must not forget: email happens only when the person has an
+ * **explicit** announcement-digest preference. The default `digest = true` is a
+ * sensible default for routine notices, not consent for platform mail
+ * (policy §2.1).
  *
  * Idempotent by `event_key = announcement.changelog:<announcement id>`: the
- * `(user_id, event_key)` unique constraint makes a retry a no-op, and the
  * digest queue has its own per-(user, event, channel) uniqueness.
  */
 
-export const CHANGELOG_KIND = 'changelog'
-
-const PAGE = 1000
 const CHUNK = 100
-
-export interface ChangelogNotificationInput {
-  announcementId: string
-  title: string
-  body?: string | null
-  orgId?: string | null
-  /** Optional in-app path; defaults to the announcement page. */
-  deepLink?: string
-}
-
-export async function notifyChangelogPublished(
-  input: ChangelogNotificationInput,
-): Promise<{ notified: number; digested: number }> {
-  const admin = createAdminClient()
-
-  // Every active account, paged: a platform changelog is not capped at 500.
-  const userIds: string[] = []
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await admin
-      .from('profiles')
-      .select('id')
-      .eq('status', 'active')
-      .order('created_at', { ascending: true })
-      .range(from, from + PAGE - 1)
-
-    if (error || !data || data.length === 0) break
-    userIds.push(...data.map((row) => row.id))
-    if (data.length < PAGE) break
-  }
-
-  if (userIds.length === 0) return { notified: 0, digested: 0 }
-
-  const rows = buildChangelogNotificationRows({
-    announcementId: input.announcementId,
-    orgId: input.orgId ?? null,
-    title: input.title,
-    body: input.body ?? null,
-    ...(input.deepLink ? { deepLink: input.deepLink } : {}),
-    userIds,
-  })
-
-  await insertNotifications(rows)
-
-  const digested = await enqueueChangelogDigests({
-    eventKey: changelogEventKey(input.announcementId),
-    userIds,
-    title: input.title,
-    body: input.body ?? null,
-    deepLink: input.deepLink ?? `/announcements/${input.announcementId}`,
-    orgId: input.orgId ?? null,
-  })
-
-  return { notified: rows.length, digested }
-}
 
 /**
  * Queue the next digest for the people who explicitly opted into announcement
@@ -127,6 +65,12 @@ export async function enqueueChangelogDigests(input: {
       .eq('status', 'active')
 
     for (const profile of profiles ?? []) {
+      // A digest row is the *person's* row, so it belongs to their org. An org
+      // changelog must not queue mail for a member of another org, and a
+      // platform changelog (orgId null) must not force every recipient into the
+      // publisher's org (0060 §3 makes the boundary restrictive).
+      if (input.orgId && profile.org_id && profile.org_id !== input.orgId) continue
+
       const payload: Json = {
         title: input.title.slice(0, 160),
         body: input.body?.slice(0, 500) ?? null,
@@ -138,7 +82,7 @@ export async function enqueueChangelogDigests(input: {
 
       const { error } = await admin.from('notification_digest_queue').insert({
         user_id: profile.id,
-        org_id: input.orgId ?? profile.org_id,
+        org_id: profile.org_id ?? input.orgId ?? null,
         event_key: input.eventKey,
         channel: 'digest',
         payload,
@@ -151,3 +95,6 @@ export async function enqueueChangelogDigests(input: {
 
   return digested
 }
+
+/** The stable key for a published changelog, re-exported for callers. */
+export { changelogEventKey }

@@ -39,11 +39,11 @@ export const adminCopy = {
     rulesTitle: 'Rules in force',
     rules: [
       'Nobody may change their own role or status.',
-      'The office manages accounts below super administrator (create, hold, block, reactivate, transfer chair); it cannot grant or revoke roles.',
+      'The office manages accounts below super administrator (create, hold, block, reactivate, alumni, transfer chair); it cannot grant or revoke roles or act on the chair.',
       'The chair may hold or release a non-admin account, and grant or revoke roles strictly below chair.',
       'The chair role moves only through a reasoned transfer, never a second grant.',
-      'A reason is required to hold, block or transfer the chair role.',
-      'The last active super administrator cannot be demoted, held or blocked.',
+      'A reason is required to hold, block, suspend, graduate or transfer the chair role.',
+      'Only a platform super administrator may suspend an account, and the last active super administrator is never held.',
     ],
   },
   users: {
@@ -123,6 +123,8 @@ export const adminCopy = {
     activate: 'Activate',
     hold: 'Hold',
     block: 'Block',
+    suspend: 'Suspend',
+    alumni: 'Mark alumni',
     roles: 'Roles',
     transferChair: 'Transfer chair',
     activateTitle: 'Activate this account?',
@@ -132,6 +134,12 @@ export const adminCopy = {
       'The person can sign in but is treated as not active. Give the reason.',
     blockTitle: 'Block this account',
     blockDescription: 'The person is signed out of the portal. Give the reason.',
+    suspendTitle: 'Suspend this account',
+    suspendDescription:
+      'A platform-only state: the person is signed out until a super administrator reactivates the account. Give the reason.',
+    alumniTitle: 'Mark this account as alumni',
+    alumniDescription:
+      'Alumni is terminal: the person keeps their record and read access but can never be reactivated. Only an active account can graduate, and a seat must be handed over first. Give the reason.',
     transferTitle: 'Transfer the chair role',
     transferDescription:
       'The incoming chair receives the single chair grant; every current holder loses it. Give the reason.',
@@ -140,10 +148,14 @@ export const adminCopy = {
     reasonRequired: 'Give a reason of at least 5 characters.',
     confirmHold: 'Place on hold',
     confirmBlock: 'Block account',
+    confirmSuspend: 'Suspend account',
+    confirmAlumni: 'Mark alumni',
     confirmTransfer: 'Transfer chair',
     selfProtected: 'You cannot change your own role or status.',
     superAdminProtected: 'Only a super administrator may act on this account.',
     chairProtected: 'The chair may only hold a non-admin account.',
+    statusProtected:
+      'Only a super administrator may change the chair or a super administrator.',
     roleEditorTitle: 'Manage roles',
     roleEditorDescription:
       'Grant or revoke a role. The chair role moves through a transfer.',
@@ -153,5 +165,7 @@ export const adminCopy = {
     noRolesAvailable: 'No role changes are available for this account.',
     busy: 'Working…',
     auditWarning: 'Saved, but the audit entry could not be recorded.',
+    banWarning:
+      'Status saved, but the sign-in ban could not be applied. Review the account before relying on the change.',
   },
 } as const

@@ -1162,6 +1162,11 @@ begin
     )
   );
 
+  -- Do not leave the workflow flag set: it is transaction-local, and a later
+  -- direct write in the same transaction (a batch job or a test harness) must
+  -- still be refused by the guard above.
+  perform set_config('app.leave_rpc', '', true);
+
   return jsonb_build_object(
     'id', r.id,
     'ref', r.ref,
@@ -1391,6 +1396,8 @@ begin
     p_ua_hash
   );
 
+  perform set_config('app.leave_rpc', '', true);
+
   return jsonb_build_object(
     'id', r.id,
     'ref', r.ref,
@@ -1472,6 +1479,8 @@ begin
     jsonb_build_object('status', r.status, 'current_stage', r.current_stage),
     jsonb_build_object('status', 'withdrawn', 'reason', v_reason)
   );
+
+  perform set_config('app.leave_rpc', '', true);
 
   return jsonb_build_object('id', r.id, 'status', 'withdrawn');
 end;
@@ -1578,6 +1587,8 @@ begin
       'reopened_stage', 1
     )
   );
+
+  perform set_config('app.leave_rpc', '', true);
 
   return jsonb_build_object(
     'id', r.id,
@@ -1709,6 +1720,8 @@ begin
     null,
     jsonb_build_object('kind', p_kind, 'decision', p_decision, 'source', v_source)
   );
+
+  perform set_config('app.leave_rpc', '', true);
 
   return jsonb_build_object(
     'id', r.id,

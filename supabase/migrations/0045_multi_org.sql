@@ -222,6 +222,11 @@ $$;
 comment on function app.default_org_id() is
   'Legacy/fallback org (CQST). Used only when a person has no membership rows at all.';
 
+-- `profiles.org_id` must exist before `app.active_org_id()` reads it. The
+-- backfill/index/FK block below adds the constraint and default, but the column
+-- itself is created here so the helper can be defined in dependency order.
+alter table public.profiles add column if not exists org_id uuid;
+
 -- The org a new row should belong to. A person with memberships gets their
 -- primary active membership, else the oldest active membership. A person with
 -- no membership rows at all falls back to their profile home org, then CQST.

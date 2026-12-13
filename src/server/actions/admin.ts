@@ -17,6 +17,7 @@ import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { hasRequiredAal } from '@/server/auth/authority'
 import { getSession, type SessionUser } from '@/server/auth/session'
 import { loadOrgsForUsers } from '@/server/queries/org-context'
+import { writeAuditRow, type AuditClient } from '@/server/services/audit-writer'
 import type { Json, ProfileStatus } from '@/types/database'
 
 /**
@@ -36,7 +37,7 @@ import type { Json, ProfileStatus } from '@/types/database'
 
 const statusSchema = z.object({
   userId: z.string().uuid(),
-  status: z.enum(['active', 'on_hold', 'blocked']),
+  status: z.enum(['active', 'on_hold', 'blocked', 'suspended', 'alumni']),
   reason: z.string().trim().max(500).optional(),
 })
 
@@ -58,6 +59,8 @@ interface TargetAccount {
   fullName: string
   status: ProfileStatus
   roles: RoleKey[]
+  /** True when the target holds a live chair seat, even without the global role. */
+  isChairHolder: boolean
   /** Active org memberships; `undefined` when the org layer is unavailable. */
   orgIds?: readonly string[]
   primaryOrgId: string | null
@@ -97,9 +100,25 @@ function databaseMessage(error: { message: string }): string {
   return adminCopy.common.actionFailed
 }
 
-type ActorLoadResult =
-  | { ok: true; actor: SessionUser }
-  | { ok: false; message: string }
+/**
+ * The lifecycle RPC raises plain-English refusals (no table, policy or
+ * constraint names) for the states the console advertises, so those are safe to
+ * show. Anything else is logged and replaced with the generic message.
+ */
+function statusDatabaseMessage(error: { code?: string; message: string }): string {
+  if (error.code === '40001' || error.message.includes('changed while')) {
+    return 'This account changed while you were editing it. Reload and try again.'
+  }
+
+  if (error.code === '42501' || error.code === '22023' || error.code === '55000') {
+    return error.message
+  }
+
+  console.error('account status change failed:', error.code, error.message)
+  return adminCopy.common.actionFailed
+}
+
+type ActorLoadResult = { ok: true; actor: SessionUser } | { ok: false; message: string }
 
 async function loadActor(): Promise<ActorLoadResult> {
   const session = await getSession()
@@ -165,6 +184,19 @@ async function loadTarget(
     if (!roles.includes(row.role_key)) roles.push(row.role_key)
   }
 
+  // A seat-only chair carries no global `chair` role, so the office must be
+  // told about the live seat explicitly. One read of the history is enough.
+  const today = new Date().toISOString().slice(0, 10)
+  const { data: chairSeats } = await createAdminClient()
+    .from('org_role_seats')
+    .select('starts_on, ends_on')
+    .eq('holder_id', userId)
+    .eq('role_key', 'chair')
+
+  const isChairHolder = (chairSeats ?? []).some(
+    (seat) => seat.starts_on <= today && (seat.ends_on === null || seat.ends_on > today),
+  )
+
   // Org membership decides which console actions may touch this account. A
   // `null` map means the org layer is unreachable, so the legacy single-org
   // rules apply (`orgIds` stays undefined).
@@ -177,6 +209,7 @@ async function loadTarget(
     fullName: profile.full_name,
     status: profile.status,
     roles,
+    isChairHolder,
     orgIds: targetOrgs?.orgIds,
     primaryOrgId: targetOrgs?.primaryOrgId ?? null,
   }
@@ -214,18 +247,9 @@ function targetShape(target: TargetAccount) {
     id: target.id,
     status: target.status,
     roles: target.roles,
+    isChairHolder: target.isChairHolder,
     orgIds: target.orgIds,
   }
-}
-
-async function writableClient(actor: SessionUser) {
-  // The office writes `profiles.status` through the service role because
-  // `profiles_update_admin` excludes it; everybody else stays under RLS. The
-  // decision is made from the live seat, never the stale global grant.
-  if (actor.isSuperAdmin || actor.isOrgChair) {
-    return createClient()
-  }
-  return createAdminClient()
 }
 
 async function countOtherActiveSuperAdmins(excludeUserId: string): Promise<number> {
@@ -272,37 +296,46 @@ interface AuditEntry {
   entityId: string
   before: Json
   after: Json
+  /** The target's org: a profile audit row follows the record it describes. */
+  orgId: string | null
 }
 
+/**
+ * Append the console's audit row through `public.write_audit` (0060 §6).
+ *
+ * The RPC derives `actor_id` from the request and validates the actor's
+ * membership of `orgId`, so this can no longer be forged from the browser and
+ * the row lands in the target's org rather than the actor's default. Only a
+ * database without the RPC falls back to the legacy insert inside
+ * `writeAuditRow`; a policy denial is reported, not worked around.
+ */
 async function writeAudit(entry: AuditEntry): Promise<boolean> {
-  const row = {
-    actor_id: entry.actor.id,
-    actor_role: entry.actor.primaryRole,
-    action: entry.action,
-    entity_type: 'profile',
-    entity_id: entry.entityId,
-    before: entry.before,
-    after: entry.after,
-  }
-
   try {
-    const supabase = await createClient()
-    const { error } = await supabase.from('audit_log').insert(row)
-    if (!error) return true
+    const user = (await createClient()) as unknown as AuditClient
+    const admin = createAdminClient() as unknown as AuditClient
 
-    // The insert policy requires actor_id = auth.uid(); in practice the user
-    // client succeeds. The service role is only a fallback for an audit write
-    // the caller cannot forge (the hash chain still covers it).
-    const admin = createAdminClient()
-    const { error: adminError } = await admin.from('audit_log').insert(row)
-    if (!adminError) return true
-
-    console.error('admin audit write failed:', error.message, adminError.message)
-    return false
+    return await writeAuditRow(
+      {
+        actorId: entry.actor.id,
+        actorRole: entry.actor.primaryRole,
+        action: entry.action,
+        entityType: 'profile',
+        entityId: entry.entityId,
+        before: entry.before,
+        after: entry.after,
+        orgId: entry.orgId ?? undefined,
+      },
+      { user, admin },
+    )
   } catch (error) {
     console.error('admin audit write failed:', error)
     return false
   }
+}
+
+/** The org a target's audit row belongs to: their primary org, then the actor's. */
+function auditOrgFor(actor: SessionUser, target: TargetAccount): string | null {
+  return target.primaryOrgId ?? actor.orgId
 }
 
 function revalidateAccount(userId: string): void {
@@ -343,58 +376,54 @@ export async function setAccountStatus(
   }
 
   if (parsed.data.status !== 'active' && (await isLastActiveSuperAdmin(target))) {
-    return fail('The last active super administrator cannot be held or blocked.')
+    return fail(
+      'The last active super administrator cannot be held, blocked or suspended.',
+    )
   }
 
-  const supabase = await writableClient(actor)
+  const supabase = await createClient()
 
-  // Compare-and-set: two staff members acting at once must not overwrite each
-  // other or record an audit `before` that never existed.
-  const { data: updated, error } = await supabase
-    .from('profiles')
-    .update({ status: parsed.data.status })
-    .eq('id', target.id)
-    .eq('status', target.status)
-    .select('id')
+  // `public.set_account_status()` (0066) is the only writer of the lifecycle.
+  // It applies the office/chair rules, the chair protection and the
+  // last-super-admin guard, and writes the audit row in the same transaction.
+  // The expected status makes this a compare-and-set: two staff members acting
+  // at once cannot overwrite each other or record a `before` that never existed.
+  const { error } = await supabase.rpc('set_account_status', {
+    p_user: target.id,
+    p_status: parsed.data.status,
+    p_reason: trimmedReason.length > 0 ? trimmedReason : null,
+    p_expected_status: target.status,
+  })
 
-  if (error) return fail(databaseMessage(error))
-  if (!updated || updated.length === 0) {
-    return fail('This account changed while you were editing it. Reload and try again.')
-  }
+  if (error) return fail(statusDatabaseMessage(error))
 
   // Session revocation uses the ban flag: `auth.admin.signOut` takes a JWT, not
   // a user id, and silently returned `{error}` for every account id.
   const admin = createAdminClient()
-  try {
-    if (parsed.data.status === 'blocked') {
+  const requiresBan =
+    parsed.data.status === 'blocked' ||
+    parsed.data.status === 'suspended' ||
+    parsed.data.status === 'alumni'
+
+  if (requiresBan || parsed.data.status === 'active') {
+    try {
       const { error: banError } = await admin.auth.admin.updateUserById(target.id, {
-        ban_duration: '876000h',
+        ban_duration: requiresBan ? '876000h' : 'none',
       })
-      if (banError) console.error('ban after block failed:', banError.message)
-    } else if (parsed.data.status === 'active') {
-      const { error: unbanError } = await admin.auth.admin.updateUserById(target.id, {
-        ban_duration: 'none',
-      })
-      if (unbanError) console.error('unban on activation failed:', unbanError.message)
+      if (banError) {
+        console.error('auth ban update failed:', banError.message)
+        revalidateAccount(target.id)
+        return { ok: true, message: adminCopy.actions.banWarning }
+      }
+    } catch (authError) {
+      console.error('auth ban update failed:', authError)
+      revalidateAccount(target.id)
+      return { ok: true, message: adminCopy.actions.banWarning }
     }
-  } catch (authError) {
-    console.error('auth ban update failed:', authError)
   }
 
-  const audited = await writeAudit({
-    actor,
-    action: 'account.status.change',
-    entityId: target.id,
-    before: { status: target.status },
-    after: {
-      status: parsed.data.status,
-      reason: trimmedReason.length > 0 ? trimmedReason : null,
-      target_email: target.email,
-    },
-  })
-
   revalidateAccount(target.id)
-  return saved(audited)
+  return { ok: true }
 }
 
 export async function grantRole(
@@ -478,6 +507,7 @@ export async function grantRole(
     actor,
     action: 'account.role.grant',
     entityId: target.id,
+    orgId: auditOrgFor(actor, target),
     before: { roles: sortedRoles(target.roles) },
     after: {
       roles: sortedRoles([...target.roles, role]),
@@ -563,6 +593,7 @@ export async function revokeRole(
     actor,
     action: 'account.role.revoke',
     entityId: target.id,
+    orgId: auditOrgFor(actor, target),
     before: { roles: sortedRoles(target.roles) },
     after: {
       roles: sortedRoles(target.roles.filter((held) => held !== role)),

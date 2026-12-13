@@ -59,7 +59,26 @@ export interface SetupHolders {
   chair: HolderOption[]
 }
 
-function namesById(rows: ReadonlyArray<{ id: string; full_name: string }>): Map<string, string> {
+export interface BreakGlassState {
+  active: boolean
+  reason: string | null
+  startedAt: string | null
+  expiresAt: string | null
+  minutes: number | null
+}
+
+export interface BreakGlassHistoryEntry {
+  id: number
+  action: 'start' | 'end'
+  reason: string | null
+  minutes: number | null
+  createdAt: string
+  expiresAt: string | null
+}
+
+function namesById(
+  rows: ReadonlyArray<{ id: string; full_name: string }>,
+): Map<string, string> {
   return new Map(rows.map((row) => [row.id, row.full_name]))
 }
 
@@ -216,9 +235,7 @@ export async function listSetupHolders(): Promise<SetupHolders> {
   const now = Date.now()
   const chairIds = new Set(
     (roleRows ?? [])
-      .filter(
-        (row) => row.expires_at === null || Date.parse(row.expires_at) > now,
-      )
+      .filter((row) => row.expires_at === null || Date.parse(row.expires_at) > now)
       .map((row) => row.user_id),
   )
 
@@ -232,4 +249,121 @@ export async function listSetupHolders(): Promise<SetupHolders> {
     .map((person) => ({ id: person.id, label: `${person.full_name} · ${person.email}` }))
 
   return { office, chair }
+}
+
+// ── Break-glass ─────────────────────────────────────────────────────────────
+
+interface BreakGlassRow {
+  id: number
+  action: string
+  after: unknown
+  created_at: string
+}
+
+type JsonRecord = Record<string, unknown>
+
+function jsonRecord(value: unknown): JsonRecord | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  return value as JsonRecord
+}
+
+function numberField(record: JsonRecord | null, key: string): number | null {
+  const value = record?.[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function stringField(record: JsonRecord | null, key: string): string | null {
+  const value = record?.[key]
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+/**
+ * The caller's current break-glass grant.
+ *
+ * The grant is an audit row (`platform.break_glass.start` with `minutes` in
+ * `after`); a later `platform.break_glass.end` row ends it early. The expiry is
+ * computed here for the banner and re-checked in Postgres by
+ * `app.platform_break_glass_active()` before any policy relies on it.
+ */
+export async function readBreakGlassState(actorId: string): Promise<BreakGlassState> {
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from('audit_log')
+    .select('id, action, after, created_at')
+    .eq('actor_id', actorId)
+    .in('action', ['platform.break_glass.start', 'platform.break_glass.end'])
+    .order('created_at', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(20)
+
+  if (error || !data || data.length === 0) {
+    return {
+      active: false,
+      reason: null,
+      startedAt: null,
+      expiresAt: null,
+      minutes: null,
+    }
+  }
+
+  const latest = data[0] as BreakGlassRow
+  if (latest.action === 'platform.break_glass.end') {
+    return {
+      active: false,
+      reason: null,
+      startedAt: null,
+      expiresAt: null,
+      minutes: null,
+    }
+  }
+
+  const after = jsonRecord(latest.after)
+  const minutes = numberField(after, 'minutes')
+  const startedAt = latest.created_at
+  const expiresAt =
+    minutes === null
+      ? null
+      : new Date(Date.parse(startedAt) + minutes * 60_000).toISOString()
+
+  return {
+    active: expiresAt !== null && Date.parse(expiresAt) > Date.now(),
+    reason: stringField(after, 'reason'),
+    startedAt,
+    expiresAt,
+    minutes,
+  }
+}
+
+/** The most recent start/end rows, newest first, for the console's history. */
+export async function listBreakGlassHistory(
+  actorId: string,
+  limit = 8,
+): Promise<BreakGlassHistoryEntry[]> {
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from('audit_log')
+    .select('id, action, after, created_at')
+    .eq('actor_id', actorId)
+    .in('action', ['platform.break_glass.start', 'platform.break_glass.end'])
+    .order('created_at', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(limit)
+
+  if (error || !data) return []
+
+  return (data as BreakGlassRow[]).map((row) => {
+    const after = jsonRecord(row.after)
+    const minutes = numberField(after, 'minutes')
+    return {
+      id: row.id,
+      action: row.action === 'platform.break_glass.end' ? 'end' : 'start',
+      reason: stringField(after, 'reason'),
+      minutes,
+      createdAt: row.created_at,
+      expiresAt:
+        minutes === null
+          ? null
+          : new Date(Date.parse(row.created_at) + minutes * 60_000).toISOString(),
+    }
+  })
 }

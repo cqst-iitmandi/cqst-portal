@@ -316,7 +316,11 @@ export const EVENT_POLICY = {
     label: 'Onboarding form received',
     category: 'approval',
     urgency: 'immediate',
-    email: 'never',
+    // The acknowledgement goes to the applicant's personal address and may be
+    // their only proof that the form arrived; it is account-recovery-shaped,
+    // not a routine notice, so it is never dropped and never capped
+    // (audit 06 M5).
+    email: 'transactional',
     coalesceMinutes: 5,
   },
   'onboarding.guide-invite': {
@@ -330,7 +334,10 @@ export const EVENT_POLICY = {
     label: 'Onboarding awaiting office review',
     category: 'approval',
     urgency: 'immediate',
-    email: 'never',
+    // A formal queue item for the office seat: workflow mail, not in-app only.
+    // Without this the office never learns an application is ready (audit 06
+    // M5).
+    email: 'workflow',
     coalesceMinutes: 5,
   },
   'onboarding.decision': {
@@ -462,7 +469,7 @@ export const TEMPLATE_EVENT_KEYS: Readonly<Record<string, NotificationEventKey>>
   'event-cancelled': 'announcement.event-cancelled',
   'academic-calendar': 'announcement.calendar',
   'announcement-changelog': 'announcement.changelog',
-  'changelog': 'announcement.changelog',
+  changelog: 'announcement.changelog',
   'minutes-submitted': 'minutes.submitted',
   'minutes-decision': 'minutes.decision',
   'onboarding-received': 'onboarding.received',
@@ -612,9 +619,7 @@ export function nextDigestSlot(date: Date): Date {
  */
 export function nextCapResetSlot(date: Date): Date {
   const dayStart = startOfIstDay(date)
-  return new Date(
-    dayStart.getTime() + 24 * 60 * 60_000 + QUIET_HOURS_END * 60 * 60_000,
-  )
+  return new Date(dayStart.getTime() + 24 * 60 * 60_000 + QUIET_HOURS_END * 60 * 60_000)
 }
 
 // =============================================================================
@@ -689,10 +694,7 @@ const EXEMPT_CLASSES: readonly EmailPolicyClass[] = [
 ]
 
 /** Classes whose email may be switched off by the person. */
-const UNSUBSCRIBABLE_CLASSES: readonly EmailPolicyClass[] = [
-  'workflow',
-  'digest',
-]
+const UNSUBSCRIBABLE_CLASSES: readonly EmailPolicyClass[] = ['workflow', 'digest']
 
 export function isExemptClass(emailClass: EmailPolicyClass): boolean {
   return EXEMPT_CLASSES.includes(emailClass)
@@ -708,10 +710,7 @@ export function isUnsubscribable(emailClass: EmailPolicyClass): boolean {
  * and whether the mail goes now, waits for 08:00, folds into a digest or is
  * skipped.
  */
-export function planDelivery(
-  eventKey: string,
-  context: DeliveryContext,
-): DeliveryPlan {
+export function planDelivery(eventKey: string, context: DeliveryContext): DeliveryPlan {
   const policy = resolveEventPolicy(eventKey)
   const pref = context.preference ?? DEFAULT_PREFERENCE
   const exempt = isExemptClass(policy.email)
@@ -721,9 +720,7 @@ export function planDelivery(
   // In-app is the default for every event; a person can turn it off for
   // routine categories, never for decisions or security.
   const inApp =
-    policy.category === 'decision' || policy.category === 'security'
-      ? true
-      : pref.in_app
+    policy.category === 'decision' || policy.category === 'security' ? true : pref.in_app
 
   // Push is for time-sensitive action only (§2). A routine immediate event
   // waits for the morning rather than vibrating at 23:40; a security/freeze
@@ -757,9 +754,32 @@ export function planDelivery(
   if (context.external) {
     // An external party has no notification centre; email is the only channel.
     // A digest-only, opt-in event has no way to opt in externally, so it is
-    // skipped rather than sent.
+    // skipped rather than sent. An address that explicitly unsubscribed from
+    // routine mail stays off even if it no longer maps to a profile.
     channels.push('email')
     if (policy.email === 'digest') channels.push('digest')
+
+    if (
+      isUnsubscribable(policy.email) &&
+      context.hasPreference === true &&
+      pref.email === false
+    ) {
+      return {
+        eventKey,
+        label: policy.label,
+        category: policy.category,
+        urgency: policy.urgency,
+        emailClass: policy.email,
+        channels: [],
+        inApp: false,
+        push: false,
+        email: 'skip',
+        scheduledFor: null,
+        reason: 'unsubscribed',
+        unsubscribable,
+      }
+    }
+
     return {
       eventKey,
       label: policy.label,
@@ -782,10 +802,7 @@ export function planDelivery(
   }
 
   if (policy.email === 'digest') {
-    if (
-      !pref.digest ||
-      (policy.emailOptInRequired && !context.hasPreference)
-    ) {
+    if (!pref.digest || (policy.emailOptInRequired && !context.hasPreference)) {
       return {
         eventKey,
         label: policy.label,
@@ -938,6 +955,21 @@ export function planDelivery(
 // =============================================================================
 
 /**
+ * The in-app ledger's unique key (0072).
+ *
+ * `notifications` is keyed `(org_id, user_id, event_key)`: a dual-org member
+ * gets one dedupe namespace per org, so the same event in two orgs is two rows
+ * while a retried action stays a no-op inside one org. Both writers
+ * (`actions/notifications.ts`, `email/recipient-policy.ts`) name this exact
+ * target — a mismatch is a runtime error, not a silent miss — so the string
+ * lives here once and the unit test pins it to the migration's constraint.
+ *
+ * A platform row with a NULL `org_id` is not deduped: PostgreSQL treats NULLs
+ * as distinct, which is the intended org-less namespace (0060 §3).
+ */
+export const NOTIFICATION_ON_CONFLICT = 'org_id,user_id,event_key' as const
+
+/**
  * One message per (event, recipient, decision). It is stored as the outbox
  * `idempotency_key`, so a retried server action cannot send twice.
  */
@@ -991,8 +1023,7 @@ export function isWithinCoalesceWindow(
   minutes: number = COALESCE_MINUTES,
 ): boolean {
   if (!lastSentAt) return false
-  const last =
-    typeof lastSentAt === 'string' ? new Date(lastSentAt) : lastSentAt
+  const last = typeof lastSentAt === 'string' ? new Date(lastSentAt) : lastSentAt
   if (Number.isNaN(last.getTime())) return false
   const windowMs = Math.max(minutes, 0) * 60_000
   return now.getTime() - last.getTime() < windowMs
@@ -1100,6 +1131,34 @@ const EMPTY_PLAN: RecipientPlan = { to: [], cc: [], bcc: [] }
 /** The To/CC/BCC plan for an event, as role slots rather than addresses. */
 export function recipientPlanFor(eventKey: string): RecipientPlan {
   return RECIPIENT_PLANS[eventKey] ?? EMPTY_PLAN
+}
+
+/**
+ * The CC slots the runtime can resolve without the record context: the office
+ * and chair seats. A guide, an applicant, an invitee or an audience is only
+ * known to the call site, so those slots stay in the plan and are left to the
+ * caller rather than guessed here (audit 06 H1/G4).
+ */
+const RESOLVABLE_CC_ROLES: ReadonlySet<RecipientRoleKey> = new Set([
+  'office_seat',
+  'chair_seat',
+])
+
+/**
+ * Events whose CC is conditional on record context the runtime does not have:
+ * the chair is copied to an *org* meeting only, and the office to a
+ * *school-impacting* incident only. Guessing would copy the chair into every
+ * student meeting and the office into every bug report, so the call site keeps
+ * those decisions.
+ */
+const CONTEXT_ONLY_CC: ReadonlySet<string> = new Set([
+  'meeting.invite',
+  'system.bug-report',
+])
+
+export function resolvableCcRoles(eventKey: string): RecipientRoleKey[] {
+  if (CONTEXT_ONLY_CC.has(eventKey)) return []
+  return recipientPlanFor(eventKey).cc.filter((role) => RESOLVABLE_CC_ROLES.has(role))
 }
 
 /**

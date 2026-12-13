@@ -66,10 +66,12 @@ A change is done when all of these pass locally and in CI:
 - [ ] `npm test` — unit suite green, new behaviour covered.
 - [ ] RLS test — allow **and** deny cases for the affected tables/roles.
 - [ ] `npm run build` — production build succeeds with placeholder env.
+- [ ] `npm run test:e2e:list` — the Playwright specs compile with no server or database.
+- [ ] If a critical flow changed, `npm run test:e2e` against a seeded local stack ([docs/E2E.md](./docs/E2E.md)).
 - [ ] No secret, token, raw `.eml` or personal data added to the repository or to an email body.
 - [ ] Docs updated if behaviour, env vars, scripts or schema changed.
 
-E2E is not wired yet: there is no Playwright config or `tests/e2e/` directory. Do not claim an E2E gate until one exists.
+The E2E harness is wired: `playwright.config.ts` and `tests/e2e/` cover the eight critical flows. Do not treat the E2E gate as green without an actual run against a seeded stack; `--list` only proves the specs load.
 
 ## Local quality loop
 
@@ -77,7 +79,8 @@ E2E is not wired yet: there is no Playwright config or `tests/e2e/` directory. D
 npm run typecheck
 npm run lint
 npm test
-npm run test:e2e        # not available yet — no Playwright config in this repo
+npm run test:e2e:list   # no server needed
+npm run test:e2e        # needs `supabase start` + `supabase db reset`
 ```
 
 <!-- BEGIN:nextjs-agent-rules -->

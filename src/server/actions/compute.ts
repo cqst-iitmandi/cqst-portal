@@ -5,16 +5,89 @@ import { z } from 'zod'
 
 import { istStamp, parseIstLocalInput } from '@/lib/datetime'
 import { hasAnyRole } from '@/lib/rbac'
-import { createClient } from '@/lib/supabase/server'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { hasStrictAal2, AAL2_DENIAL } from '@/lib/authority'
 import { getSession } from '@/server/auth/session'
 import {
-  computeManagerRecipients,
   profileRecipient,
+  roleRecipients,
   sendPortalEmail,
 } from '@/server/email/notify'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const COMPUTE_MANAGERS = ['resources_manager', 'super_admin'] as const
+
+/** Rows one org's team scan may page through. */
+const ORG_MEMBER_SCAN = 500
+
+interface ManagerRecipient {
+  id: string
+  email: string
+  name: string
+}
+
+/**
+ * The compute managers who work one org's queue.
+ *
+ * `resources_manager` is a global secondary role, so membership of the org is
+ * what scopes it; the platform super admin is kept because the compute policies
+ * grant it global visibility (and it owns the workstation). Reading the role
+ * table alone mailed every tenant's managers (audit 09 F2).
+ */
+async function computeManagersForOrg(orgId: string | null): Promise<ManagerRecipient[]> {
+  const recipients = new Map<string, ManagerRecipient>()
+
+  for (const person of await roleRecipients(['super_admin'])) {
+    recipients.set(person.id, person)
+  }
+
+  if (!orgId) return [...recipients.values()]
+
+  const admin = createAdminClient()
+  const { data: members } = await admin
+    .from('org_memberships')
+    .select('user_id')
+    .eq('org_id', orgId)
+    .eq('status', 'active')
+    .limit(ORG_MEMBER_SCAN)
+
+  const memberIds = new Set((members ?? []).map((row) => row.user_id))
+  if (memberIds.size === 0) return [...recipients.values()]
+
+  const { data: grants } = await admin
+    .from('user_roles')
+    .select('user_id, expires_at')
+    .eq('role_key', 'resources_manager')
+    .limit(ORG_MEMBER_SCAN * 4)
+
+  const now = Date.now()
+  const managerIds = [
+    ...new Set(
+      (grants ?? [])
+        .filter((grant) => grant.expires_at === null || Date.parse(grant.expires_at) > now)
+        .map((grant) => grant.user_id)
+        .filter((id) => memberIds.has(id)),
+    ),
+  ]
+
+  if (managerIds.length === 0) return [...recipients.values()]
+
+  const { data: profiles } = await admin
+    .from('profiles')
+    .select('id, email, full_name')
+    .in('id', managerIds)
+    .eq('status', 'active')
+
+  for (const profile of profiles ?? []) {
+    recipients.set(profile.id, {
+      id: profile.id,
+      email: profile.email,
+      name: profile.full_name,
+    })
+  }
+
+  return [...recipients.values()]
+}
 
 // Enforces the CQST Workstation 75% fair-use ceiling (128 threads -> 96, 30 GB RAM -> 22 GB, 1x RTX A1000 8 GB)
 const submitJobSchema = z.object({
@@ -78,6 +151,21 @@ export async function submitComputeJobAction(
   const supabase = await createClient()
   const ref = `JOB-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`
 
+  // A named resource must be one the submitter can actually see: `resource_id`
+  // is a free UUID in the body and nothing in the insert policy ties it to the
+  // caller's org (audit 09 F12).
+  if (parsed.data.resourceId) {
+    const { data: resource } = await supabase
+      .from('resources')
+      .select('id, active')
+      .eq('id', parsed.data.resourceId)
+      .maybeSingle()
+
+    if (!resource || !resource.active) {
+      return { ok: false, message: 'That resource is not available to you.' }
+    }
+  }
+
   const { data, error } = await supabase
     .from('compute_jobs')
     .insert({
@@ -97,12 +185,15 @@ export async function submitComputeJobAction(
     .single()
 
   if (error || !data) {
-    return { ok: false, message: error?.message ?? 'Could not submit computation job.' }
+    if (error) {
+      console.error('compute job insert failed:', error.code ?? 'unknown', error.message)
+    }
+    return { ok: false, message: 'Could not submit the computation job. Please try again.' }
   }
 
   // The compute managers schedule the workstation; they need the queue.
   try {
-    const managers = await computeManagerRecipients()
+    const managers = await computeManagersForOrg(session.orgId)
     const submitter = await profileRecipient(session.id)
     await sendPortalEmail({
       to: managers
@@ -154,6 +245,14 @@ export async function updateComputeJobAction(
     }
   }
 
+  // Scheduling or starting a job executes the submitter's command on the
+  // workstation. `resources_manager` is not a "privileged" role for
+  // `mfaRequired`, so an AAL1 password-only session would otherwise be enough
+  // (audit 09 F6).
+  if (isManager && !hasStrictAal2(session)) {
+    return { ok: false, message: AAL2_DENIAL }
+  }
+
   const supabase = await createClient()
   const nowIso = new Date().toISOString()
   const scheduledStartIso = parsed.data.scheduledStart
@@ -165,13 +264,18 @@ export async function updateComputeJobAction(
 
   const { data: job } = await supabase
     .from('compute_jobs')
-    .select('id, ref, title, submitted_by, status')
+    .select('id, ref, title, submitted_by, status, org_id')
     .eq('id', parsed.data.jobId)
     .maybeSingle()
 
   if (!job) return { ok: false, message: 'That compute job could not be found.' }
   if (!isManager && job.submitted_by !== session.id) {
     return { ok: false, message: 'You can only change your own compute job.' }
+  }
+  if (isManager && job.submitted_by !== session.id) {
+    if (!job.org_id || !session.orgs.some((org) => org.id === job.org_id)) {
+      return { ok: false, message: 'That job belongs to another organisation.' }
+    }
   }
 
   const { data: changed, error } = await supabase
@@ -192,7 +296,10 @@ export async function updateComputeJobAction(
     .eq('id', parsed.data.jobId)
     .select('id')
 
-  if (error) return { ok: false, message: error.message }
+  if (error) {
+    console.error('compute job update failed:', error.code ?? 'unknown', error.message)
+    return { ok: false, message: 'The job could not be updated. Reload and try again.' }
+  }
   if (!changed || changed.length === 0) {
     return { ok: false, message: 'The job could not be updated. Reload and retry.' }
   }
@@ -294,7 +401,7 @@ export async function cancelComputeJobAction(
   const supabase = await createClient()
   const { data: job } = await supabase
     .from('compute_jobs')
-    .select('id, ref, submitted_by, status, runner_account')
+    .select('id, ref, submitted_by, status, runner_account, org_id')
     .eq('id', jobId)
     .maybeSingle()
 
@@ -303,13 +410,25 @@ export async function cancelComputeJobAction(
   if (job.submitted_by !== session.id && !isManager) {
     return { ok: false, message: 'You can only cancel your own jobs.' }
   }
+  if (isManager && job.submitted_by !== session.id) {
+    // Stopping somebody else's job kills a running process on the workstation.
+    if (!hasStrictAal2(session)) {
+      return { ok: false, message: AAL2_DENIAL }
+    }
+    if (!job.org_id || !session.orgs.some((org) => org.id === job.org_id)) {
+      return { ok: false, message: 'That job belongs to another organisation.' }
+    }
+  }
 
   const { error } = await supabase
     .from('compute_jobs')
     .update({ status: 'cancelled', updated_at: new Date().toISOString() })
     .eq('id', job.id)
 
-  if (error) return { ok: false, message: error.message }
+  if (error) {
+    console.error('compute job cancel failed:', error.code ?? 'unknown', error.message)
+    return { ok: false, message: 'The job could not be cancelled. Reload and try again.' }
+  }
 
   if (job.ref) {
     const { killPueueTask, runnerAccountForRoles } =
@@ -361,7 +480,7 @@ export async function readComputeJobLogAction(
   const supabase = await createClient()
   const { data: job } = await supabase
     .from('compute_jobs')
-    .select('id, ref, manager_note, submitted_by, runner_account')
+    .select('id, ref, manager_note, submitted_by, runner_account, org_id')
     .eq('id', jobId)
     .maybeSingle()
 
@@ -370,6 +489,16 @@ export async function readComputeJobLogAction(
   const isManager = hasAnyRole(session.roles, COMPUTE_MANAGERS)
   if (job.submitted_by !== session.id && !isManager) {
     return { ok: false, message: 'You can only read the log of your own job.' }
+  }
+  if (isManager && job.submitted_by !== session.id) {
+    // A job log is the submitter's output; a manager reading it is a privileged
+    // read of somebody else's work.
+    if (!hasStrictAal2(session)) {
+      return { ok: false, message: AAL2_DENIAL }
+    }
+    if (!job.org_id || !session.orgs.some((org) => org.id === job.org_id)) {
+      return { ok: false, message: 'That job belongs to another organisation.' }
+    }
   }
 
   const { readPueueLog, runnerAccountForRoles } =

@@ -92,16 +92,20 @@ export default async function DashboardPage({
   const currentAy = currentAcademicYearKey()
   const now = new Date().toISOString()
 
+  // The ledger is per org (0072). A member of two orgs has one row per org, so
+  // the dashboard shows the active org's; an org-less platform admin has no
+  // row and falls through to the default below.
+  const balanceQuery = supabase
+    .from('leave_balances')
+    .select('entitled_days, used_days, pending_days, carry_forward_days, academic_year')
+    .eq('user_id', session.id)
+    .eq('academic_year', currentAy)
+
   const [balanceRes, mineRes, queueRes, eventsRes, bookingsRes, announcementsRes] =
     await Promise.all([
-      supabase
-        .from('leave_balances')
-        .select(
-          'entitled_days, used_days, pending_days, carry_forward_days, academic_year',
-        )
-        .eq('user_id', session.id)
-        .eq('academic_year', currentAy)
-        .maybeSingle(),
+      session.orgId
+        ? balanceQuery.eq('org_id', session.orgId).maybeSingle()
+        : Promise.resolve({ data: null }),
       supabase
         .from('leave_requests')
         .select('id, ref, leave_type, starts_on, ends_on, total_days, status')

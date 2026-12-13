@@ -43,6 +43,11 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   compress: true,
+  // The Playwright suite (and some LAN testing) opens the dev server on
+  // 127.0.0.1. Without this, Next blocks its own dev/HMR resources as a
+  // cross-origin request and client components never hydrate. Production is
+  // unaffected.
+  allowedDevOrigins: ['127.0.0.1', 'localhost'],
   // Public profile photos live in the Supabase `avatars` bucket and are rendered
   // through next/image. The host is derived at build time so the LAN IP and the
   // local stack both work without hard-coding a hostname.

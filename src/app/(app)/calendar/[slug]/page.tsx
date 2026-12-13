@@ -44,13 +44,21 @@ export default async function EventDetailPage({
   const [{ slug }, { error }] = await Promise.all([params, searchParams])
 
   const supabase = await createClient()
-  const { data: event } = await supabase
+  // Slugs are unique per org (0069). Resolve the slug inside the org the person
+  // is looking at, so a person who belongs to two orgs cannot land on the other
+  // org's event that happens to use the same slug. A platform super admin has
+  // no active org and resolves only an unambiguous slug.
+  const baseQuery = supabase
     .from('events')
     .select(
       'id, slug, title, summary, description_md, kind, audience, audience_role, location, join_url, starts_at, ends_at, all_day, status, capacity, registration_required, created_by',
     )
     .eq('slug', slug)
-    .maybeSingle()
+
+  const { data: event } = await (session.orgId
+    ? baseQuery.eq('org_id', session.orgId)
+    : baseQuery
+  ).maybeSingle()
 
   if (!event) notFound()
 
@@ -305,7 +313,7 @@ export default async function EventDetailPage({
             await supabase
               .from('meeting_minutes')
               .select(
-                'id, summary, decisions, action_items, status, approval_note, submitted_by, version, created_at',
+                'id, summary, decisions, action_items, status, approval_note, submitted_by, version, revises_id, created_at',
               )
               .eq('event_id', event.id)
               .order('version', { ascending: false })

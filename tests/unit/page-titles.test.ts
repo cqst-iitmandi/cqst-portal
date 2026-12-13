@@ -16,6 +16,7 @@ describe('pageTitleForPath', () => {
     expect(pageTitleForPath('/claims/new')?.label).toBe('Submit a claim')
     expect(pageTitleForPath('/leave/new')?.label).toBe('New leave request')
     expect(pageTitleForPath('/meetings/8f1c0b6e')?.label).toBe('Meeting')
+    expect(pageTitleForPath('/meetings/8f1c0b6e/edit')?.label).toBe('Edit meeting')
     expect(pageTitleForPath('/tickets/8f1c0b6e')?.label).toBe('Ticket')
     expect(pageTitleForPath('/calendar/annual-day')?.label).toBe('Event')
     expect(pageTitleForPath('/announcements/8f1c0b6e')?.label).toBe('Announcement')

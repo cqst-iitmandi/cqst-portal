@@ -4,38 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { LeaveChairReviewEmail } from '@/emails/leave-chair-review'
 import { LeaveDecisionEmail } from '@/emails/leave-decision'
 import { LeaveRequestEmail, preview as leavePreview } from '@/emails/leave-request'
-import {
-  buildAdvisorApprovedEmail,
-  buildChairApprovedEmail,
-  buildLeaveSubmittedEmail,
-  buildReplyAddress,
-  type LeaveEmailContext,
-} from '@/server/email/compose'
 import { htmlToText, renderEmail } from '@/server/email/render'
-
-function sampleContext(overrides: Partial<LeaveEmailContext> = {}): LeaveEmailContext {
-  return {
-    ref: 'CQST/LV/2026/0042',
-    applicantName: 'Ananya Sharma',
-    applicantEmail: 'ananya@iitmandi.ac.in',
-    advisorName: 'Prof. R. Venkatesan',
-    advisorEmail: 'advisor@iitmandi.ac.in',
-    chairName: 'Prof. Meera Iyer',
-    chairEmail: 'chair@iitmandi.ac.in',
-    leaveType: 'Personal Leave',
-    startsOn: '2027-01-12',
-    endsOn: '2027-01-14',
-    totalDays: 3,
-    reason: 'Family function.',
-    sanctioningAuthority: 'chair',
-    leavingStation: true,
-    taDutyHeld: false,
-    balance: { entitled: 30, used: 9, pending: 3, available: 18 },
-    actionUrl: 'https://portal.example.edu/api/action?t=token',
-    portalUrl: 'https://portal.example.edu/leave/CQST-LV-2026-0042',
-    ...overrides,
-  }
-}
 
 describe('htmlToText', () => {
   it('strips tags and decodes entities', () => {
@@ -140,61 +109,12 @@ describe('renderEmail', () => {
         portalUrl: 'https://portal.example.edu/leave/CQST-LV-2026-0099',
       }),
     )
-    expect(decision.html).toContain('Endorsed by Chairperson, CQST (for Dean (Academics) sanction)')
-    expect(decision.html).toContain('https://portal.example.edu/leave/CQST-LV-2026-0099/record')
+    expect(decision.html).toContain(
+      'Endorsed by Chairperson, CQST (for Dean (Academics) sanction)',
+    )
+    expect(decision.html).toContain(
+      'https://portal.example.edu/leave/CQST-LV-2026-0099/record',
+    )
     expect(decision.text).toContain('View official decision record')
-  })
-})
-
-describe('buildLeaveSubmittedEmail', () => {
-  it('addresses the advisor, copies the applicant and tags the subject', () => {
-    const ctx = sampleContext()
-    const message = buildLeaveSubmittedEmail(ctx)
-
-    expect(message.to).toEqual([
-      { email: 'advisor@iitmandi.ac.in', name: 'Prof. R. Venkatesan' },
-    ])
-    expect(message.cc).toEqual([
-      { email: 'ananya@iitmandi.ac.in', name: 'Ananya Sharma' },
-    ])
-    expect(message.subject).toContain('[CQST/LV/2026/0042]')
-    expect(message.headers?.['X-CQST-Stage']).toBe('advisor')
-    expect(message.headers?.['Auto-Submitted']).toBe('auto-generated')
-    expect(message.attachments).toEqual([])
-    expect(message.html).toContain(ctx.actionUrl)
-    expect(message.html).toContain('12 Jan 2027')
-    expect(message.text).toContain('Review and decide')
-  })
-
-  it('sets the plus-addressed Reply-To when the caller supplies one', () => {
-    const replyTo = buildReplyAddress({ user: 'cqst.internal@gmail.com', token: 'corr-123' })
-    const message = buildLeaveSubmittedEmail(sampleContext({ replyTo }))
-
-    expect(message.replyTo).toEqual({
-      email: 'cqst.internal+corr-123@gmail.com',
-      name: 'CQST Portal',
-    })
-  })
-
-  it('passes ordinance indicators and recordUrl cleanly through chair & approval builders without leaking sensitive PII', () => {
-    const ctx = sampleContext({
-      leaveType: 'Medical Leave',
-      sanctioningAuthority: 'dean_academics',
-      leavingStation: true,
-      taDutyHeld: true,
-      reason: undefined,
-      recordUrl: 'https://portal.example.edu/leave/CQST-LV-2026-0042/record',
-    })
-
-    const chairMsg = buildAdvisorApprovedEmail(ctx)
-    expect(chairMsg.html).toContain('Dean (Academics)')
-    expect(chairMsg.html).toContain('Leaving station (details in portal)')
-    expect(chairMsg.html).toContain('Held — alternate arrangement in portal')
-
-    const approvedMsg = buildChairApprovedEmail(ctx)
-    expect(approvedMsg.html).toContain('https://portal.example.edu/leave/CQST-LV-2026-0042/record')
-    expect(approvedMsg.html).toContain('Endorsed by Chairperson, CQST (for Dean (Academics) sanction)')
-    expect(approvedMsg.text).not.toContain('+91')
-    expect(approvedMsg.text).not.toContain('diagnosis')
   })
 })

@@ -22,7 +22,12 @@ export default async function PublicEventPage({
   const { slug } = await params
   const admin = createAdminClient()
 
-  const { data: event } = await admin
+  // Slugs are unique per org (0069), but a public visitor has no org context:
+  // the URL carries only the slug. Two orgs may publish a public event under
+  // the same slug, and the URL then names no single row. Resolve only an
+  // unambiguous match and 404 on a collision instead of guessing an org (which
+  // would show one org's event for the other's link).
+  const { data: matches } = await admin
     .from('events')
     .select(
       'id, slug, title, summary, description_md, kind, audience, location, join_url, starts_at, ends_at, status',
@@ -30,8 +35,12 @@ export default async function PublicEventPage({
     .eq('slug', slug)
     .eq('status', 'published')
     .eq('audience', 'public')
-    .maybeSingle()
+    .order('created_at', { ascending: true })
+    .limit(2)
 
+  if (!matches || matches.length !== 1) notFound()
+
+  const event = matches[0]
   if (!event) notFound()
 
   const gcalUrl = googleCalendarUrl({

@@ -56,16 +56,19 @@ The database role keys, labels and ranks are in `src/lib/rbac.ts`; the full rout
    to `/mfa` (API gets `403` JSON).
 
 Account lifecycle states are `profiles.status`: `active`, `on_hold`, `blocked`, `suspended`,
-`alumni` (`0001_schema.sql` plus `0008_profile_states.sql`). The admin UI can set `active`,
-`on_hold` and `blocked`; `suspended` and `alumni` exist in the enum and are honoured by guards,
-but no current screen sets them.
+`alumni` (`0001_schema.sql` plus `0008_profile_states.sql`). All five are reachable from the admin
+console since 0066: `public.set_account_status()` is the single writer, applies the transition
+matrix, the last-super-admin guard, the "office may not act on the chair" rule and the GoTrue
+sign-in ban, and writes `account.status.change` in the same transaction (see
+[onboarding-and-accounts.md](./onboarding-and-accounts.md) §3.5a). `alumni` is terminal.
 
 ### 3.2 TOTP MFA
 
 - Required when `feature_flags['policy.mfa_required'].enabled` is true (the default) **and** the
-  person holds `super_admin`, `chair`, `prof` or `office`, or when the person has enrolled a TOTP
-  factor (`session.mfaRequired` in `src/server/auth/session.ts` and the same rule in
-  `src/lib/supabase/middleware.ts`).
+  person holds `super_admin`, `chair`, `prof` or `office`, holds a live office/chair **seat**, or
+  has enrolled a TOTP factor (`requiresMfa()` in `src/lib/authority.ts`; the same rule is applied
+  in `src/server/auth/session.ts` and at the proxy boundary in `src/lib/supabase/middleware.ts`).
+  A seat-only office holder is therefore gated even when the portal role list is not privileged.
 - `/mfa` lists factors. With no verified TOTP factor it enrols one, shows the QR and secret, and
   verifies the six-digit code; with a verified factor it challenges it. The client calls
   `supabase.auth.mfa.challengeAndVerify` (`src/components/auth/mfa-form.tsx`).
@@ -94,8 +97,11 @@ call `src/server/actions/accounts.ts` and `src/server/actions/admin.ts`:
   role grant, audit row, then a welcome recovery link. A super-admin creating another super-admin
   must tick an explicit confirmation. Office/chair authority is the live seat; a transferred-out
   holder keeps the legacy role row for the audit trail but cannot act.
-- **Status** (`setAccountStatus`): `active` / `on_hold` / `blocked`, a mandatory reason for
-  anything other than activation, an audit row, and a **global sign-out** when blocking.
+- **Status** (`setAccountStatus`): calls `public.set_account_status()` (0066) with the five states
+  `active`, `on_hold`, `blocked`, `suspended` and `alumni`; a mandatory reason for anything other
+  than activation, a compare-and-set on the state the actor saw, the transition/authority guards,
+  and one audit row in the same transaction. `blocked`, `suspended` and `alumni` apply the GoTrue
+  sign-in ban; `active` lifts it.
 - **Grant / revoke** (`grantRole`, `revokeRole`): chairs grant only the chair-grantable set to
   non-admin targets; super-admin grants any role except `chair`; nobody grants themselves.
 - **Transfer chair** (`transferChair`): one atomic RPC (`transfer_chair`) ends the old tenure,
@@ -116,11 +122,20 @@ call `src/server/actions/accounts.ts` and `src/server/actions/admin.ts`:
   older digest card is gone. See [notifications-and-email.md](./notifications-and-email.md) §3–4.
 - `/directory` reads the `directory` view, not `profiles`: name, display name, role title,
   department, email and avatar only; it excludes phone, roll number and status
-  (`0049_student_access.sql`). Search strips PostgREST metacharacters before building the filter.
+  (`0049_student_access.sql`). Since 0067 the view exposes **active people only**: `on_hold`,
+  `blocked` and `alumni` profiles are not in the institutional lookup. Search strips PostgREST
+  metacharacters before building the filter.
 - The org switcher in the shell calls `setActiveOrgAction` (`src/server/actions/org.ts`). The
   cookie carries an org **code**, never an id or a grant, and `getActiveOrg()` re-resolves it
   against live `org_memberships` (`src/lib/org.ts`). With only CQST seeded the switcher hides for
   a single-org member.
+- The active org is also a **request fact**. The proxy discards any inbound `x-org-id`, re-resolves
+  the member's pick and stamps the validated id on the request; `app.active_org_id()` (0061)
+  accepts it only when the caller holds a live active membership in that org. The header is a
+  choice, never a grant: a forged or stale value falls back to the primary membership. Reads still
+  union every live membership, while writes and `org_id` defaults follow the active org, and the
+  legacy global `office`/`chair` bridge is pinned to the **primary** membership so a CQST-era
+  marker cannot confer power in every additional org.
 
 ## 4. UI routes and server actions
 
@@ -218,11 +233,9 @@ a mandatory reason for hold/block.
 - **No external-domain exception on the account form.** `createAccount` allows only
   `ALLOWED_EMAIL_DOMAINS`; the one external-address path is the Student access external-intern
   flow, which creates an `intern` identity plus its dated assignment.
-- **Break-glass has no UI.** A super-admin reads org records only through the audited,
-  time-bounded `request_platform_break_glass(reason, minutes)` RPC (0054); there is no screen or
-  approval step for it.
-- **No UI for `suspended` or `alumni`.** The states are enforced if present, but the admin screen
-  offers only active/on-hold/blocked.
+- **Break-glass needs no approval step.** A super-admin requests it from `/admin/platform` with a
+  reason and a 5–120 minute window; the audited grant is hash-chained, shown as a banner, and can
+  be ended early. It is a time-boxed read grant, not a second role (0066).
 - **No account deletion / data erasure screen.** The service-role auth delete is used only to roll
   back a failed creation. A subject-erasure request is an operational procedure, not a feature.
 - **No SSO, passkeys or hardware keys.** TOTP only.

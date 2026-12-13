@@ -27,7 +27,10 @@ export interface OrgSwitcherProps {
  *
  * Renders nothing for a member of one org (CQST today), so the single-org build
  * looks exactly as it did. The list arrives from the server as data; switching
- * only records a preference, and Postgres still scopes every read and write.
+ * records the choice against an org the person is an active member of, and the
+ * next request carries it as `x-org-id` so Postgres scopes writes and defaulted
+ * `org_id`s to the same org the chrome is showing (0061). A refused switch
+ * refreshes instead, which restores the server's answer in the control.
  */
 export function OrgSwitcher({
   orgs,
@@ -52,8 +55,10 @@ export function OrgSwitcher({
           const code = event.currentTarget.value
           if (code === activeCode) return
           startTransition(async () => {
-            const result = await action(code)
-            if (result.ok) router.refresh()
+            await action(code)
+            // Refresh either way: success repaints every server surface for the
+            // new org, a refusal restores the value the server still holds.
+            router.refresh()
           })
         }}
       >

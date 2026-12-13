@@ -21,8 +21,7 @@ export const JOIN_COPY = {
     role: {
       number: '02',
       title: 'Role and affiliation',
-      description:
-        'The branch below is chosen by these two answers, so pick them first.',
+      description: 'The branch below is chosen by these two answers, so pick them first.',
     },
     faculty: {
       number: '03',
@@ -77,8 +76,7 @@ export const JOIN_COPY = {
     closedTitle: 'Applications are closed',
     closedBody:
       'The CQST onboarding form is not accepting applications right now. Contact the CQST office if you believe this is a mistake.',
-    duplicate:
-      'An application with this institute email is already in progress.',
+    duplicate: 'An application with this institute email is already in progress.',
   },
 } as const
 
@@ -107,4 +105,23 @@ export const GUIDE_COPY = {
   rejected: 'Rejected. The applicant has been told.',
   closed:
     'This link is no longer active. The application has already been decided or withdrawn.',
+} as const
+
+export const GUIDE_QUEUE_COPY = {
+  title: 'Onboarding applications awaiting you',
+  description:
+    'Applicants who named you as their guide. The same decision is available from the link in your email until it expires.',
+  empty: 'No application is waiting for your guide decision.',
+  approve: 'Approve for the office',
+  reject: 'Reject',
+  noteLabel: 'Note to the office',
+  noteHint:
+    'Required when rejecting, optional when approving. The applicant sees the note if the application is rejected.',
+  rejectRequired: 'Add a note of at least 5 characters before rejecting.',
+  approved: 'Approved. The application is now with the CQST office.',
+  rejected: 'Rejected. The applicant has been told.',
+  reference: 'Application',
+  position: 'Position',
+  dates: 'Dates',
+  openEnded: 'Open-ended',
 } as const

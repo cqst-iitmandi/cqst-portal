@@ -8,12 +8,14 @@ import {
   decisionFingerprint,
   decisionRefFor,
   EMAIL_DAILY_CAPS,
+  EVENT_POLICY,
   emailRoleFor,
   eventKeyForTemplate,
   isChangelogEventKey,
   isExemptClass,
   isNotificationEventKey,
   isQuietHours,
+  isUnsubscribable,
   isWithinCoalesceWindow,
   nextCapResetSlot,
   nextDigestSlot,
@@ -24,7 +26,9 @@ import {
   recipientPlanFor,
   resolveEventPolicy,
   resolveSeatHolder,
+  resolvableCcRoles,
   startOfIstDay,
+  TEMPLATE_EVENT_KEYS,
   unreadBadgeText,
   unreadBellLabel,
   type DeliveryContext,
@@ -66,6 +70,15 @@ describe('event policy matrix', () => {
     expect(eventKeyForTemplate('bug-report')).toBe('system.bug-report')
     expect(eventKeyForTemplate('booking-invite')).toBe('booking.invite')
     expect(eventKeyForTemplate('password-reset')).toBe('account.recovery')
+  })
+
+  it('maps every template onto a registry policy', () => {
+    // An unmapped template silently becomes `system.generic`, which turns a
+    // decision into a digest. This guards the table itself.
+    for (const [template, key] of Object.entries(TEMPLATE_EVENT_KEYS)) {
+      expect(EVENT_POLICY[key], `template ${template} -> ${key}`).toBeDefined()
+      expect(eventKeyForTemplate(template)).toBe(key)
+    }
   })
 
   it('classifies security-trigger mail as security, not routine', () => {
@@ -130,7 +143,23 @@ describe('event policy matrix', () => {
 
   it('never emails chat-like or routine status events', () => {
     expect(planDelivery('system.compute', context()).email).toBe('skip')
-    expect(planDelivery('onboarding.received', context()).email).toBe('skip')
+  })
+
+  it('delivers the onboarding acknowledgement and the office review notice', () => {
+    // Audit 06 M5: both call sites are exercised, so `never` turned them into
+    // dead code. The acknowledgement is account-recovery-shaped (the applicant
+    // may have no account yet) and the review notice is a formal queue item.
+    const acknowledgement = planDelivery(
+      'onboarding.received',
+      context({ now: NIGHT, emailsSentToday: 99 }),
+    )
+    expect(acknowledgement.email).toBe('send')
+    expect(acknowledgement.reason).toBe('exempt')
+    expect(acknowledgement.emailClass).toBe('transactional')
+
+    const officeReview = planDelivery('onboarding.office-review', context())
+    expect(officeReview.email).toBe('send')
+    expect(officeReview.emailClass).toBe('workflow')
   })
 
   it('treats security and statutory mail as exempt', () => {
@@ -204,10 +233,12 @@ describe('per-role daily caps', () => {
 
   it('lets the office send more than a scholar before capping', () => {
     expect(
-      planDelivery('claim.decision', context({ role: 'office', emailsSentToday: 5 })).email,
+      planDelivery('claim.decision', context({ role: 'office', emailsSentToday: 5 }))
+        .email,
     ).toBe('send')
     expect(
-      planDelivery('claim.decision', context({ role: 'office', emailsSentToday: 30 })).email,
+      planDelivery('claim.decision', context({ role: 'office', emailsSentToday: 30 }))
+        .email,
     ).toBe('digest')
   })
 
@@ -305,11 +336,15 @@ describe('dedupe and coalescing', () => {
     const returned = decisionRefFor('leave-42', 'Leave request returned', 'Add a reason')
     const approved = decisionRefFor('leave-42', 'Leave request approved', 'Approved')
     expect(returned).not.toBe(approved)
-    expect(decisionRefFor('leave-42', 'Leave request approved', 'Approved')).toBe(approved)
+    expect(decisionRefFor('leave-42', 'Leave request approved', 'Approved')).toBe(
+      approved,
+    )
 
     const retry = notificationDedupeKey('leave.decision', 'recipients', approved)
     expect(notificationDedupeKey('leave.decision', 'recipients', approved)).toBe(retry)
-    expect(notificationDedupeKey('leave.decision', 'recipients', returned)).not.toBe(retry)
+    expect(notificationDedupeKey('leave.decision', 'recipients', returned)).not.toBe(
+      retry,
+    )
   })
 
   it('separates two attempts at the same record', () => {
@@ -330,7 +365,9 @@ describe('dedupe and coalescing', () => {
 
   it('accepts only server-owned event keys for a fan-out', () => {
     expect(isNotificationEventKey('leave.decision')).toBe(true)
-    expect(isNotificationEventKey('platform.changelog.11111111-1111-1111-1111-111111111111')).toBe(true)
+    expect(
+      isNotificationEventKey('platform.changelog.11111111-1111-1111-1111-111111111111'),
+    ).toBe(true)
     expect(isNotificationEventKey('not-a-real-event')).toBe(false)
   })
 
@@ -342,6 +379,29 @@ describe('dedupe and coalescing', () => {
 })
 
 describe('unsubscribe rules', () => {
+  it('only offers one-click unsubscribe for routine mail', () => {
+    expect(isUnsubscribable('workflow')).toBe(true)
+    expect(isUnsubscribable('digest')).toBe(true)
+    expect(isUnsubscribable('decision')).toBe(false)
+    expect(isUnsubscribable('security')).toBe(false)
+    expect(isUnsubscribable('statutory')).toBe(false)
+    expect(isUnsubscribable('transactional')).toBe(false)
+  })
+
+  it('keeps an external address that unsubscribed off routine mail', () => {
+    const unsubscribed = {
+      ...context({ external: true }),
+      hasPreference: true,
+      preference: { ...DEFAULT_PREFERENCE, email: false },
+    }
+
+    expect(planDelivery('booking.invite', unsubscribed).email).toBe('skip')
+    expect(planDelivery('booking.invite', unsubscribed).reason).toBe('unsubscribed')
+
+    // A formal decision still reaches the address: the opt-out is routine only.
+    expect(planDelivery('leave.decision', unsubscribed).email).toBe('send')
+  })
+
   it('honours an opt-out for a formal workflow email', () => {
     const plan = planDelivery('leave.submitted', {
       ...context(),
@@ -436,6 +496,20 @@ describe('recipient plan (To / CC / BCC)', () => {
     expect(privacyForRecipientCount(BULK_BCC_THRESHOLD)).toBe('to')
     expect(privacyForRecipientCount(BULK_BCC_THRESHOLD + 1)).toBe('bcc')
   })
+
+  it('resolves only the CC slots the runtime can derive without record context', () => {
+    // The office/chair seats are stable authorities; a guide, applicant or
+    // invitee is known only to the call site and is never guessed (audit 06 G4).
+    expect(resolvableCcRoles('leave.submitted')).toEqual(['office_seat'])
+    expect(resolvableCcRoles('leave.approval')).toEqual(['chair_seat'])
+    expect(resolvableCcRoles('leave.decision')).toEqual(['office_seat'])
+    expect(resolvableCcRoles('claim.decision')).toEqual(['chair_seat'])
+    expect(resolvableCcRoles('announcement.published')).toEqual([])
+    expect(resolvableCcRoles('system.generic')).toEqual([])
+    // Conditional on record context the runtime cannot see: never guessed.
+    expect(resolvableCcRoles('meeting.invite')).toEqual([])
+    expect(resolvableCcRoles('system.bug-report')).toEqual([])
+  })
 })
 
 describe('seat-aware role resolution', () => {
@@ -454,9 +528,7 @@ describe('seat-aware role resolution', () => {
   })
 
   it('deduplicates holders', () => {
-    expect(
-      resolveSeatHolder([{ holderId: 'a' }, { holderId: 'a' }], []),
-    ).toEqual(['a'])
+    expect(resolveSeatHolder([{ holderId: 'a' }, { holderId: 'a' }], [])).toEqual(['a'])
   })
 })
 
@@ -512,7 +584,9 @@ describe('changelog fan-out', () => {
     })
 
     expect(rows).toHaveLength(2)
-    expect(rows.every((row) => row.event_key === changelogEventKey(base.announcementId))).toBe(true)
+    expect(
+      rows.every((row) => row.event_key === changelogEventKey(base.announcementId)),
+    ).toBe(true)
     expect(rows[0]).toMatchObject({
       category: 'announcement',
       urgency: 'daily',

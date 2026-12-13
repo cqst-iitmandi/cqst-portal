@@ -12,6 +12,7 @@ export const platformCopy = {
     orgs: 'Organisations',
     flags: 'Feature flags',
     changelog: 'Changelog',
+    access: 'Break-glass',
   },
   orgs: {
     title: 'Organisations',
@@ -26,13 +27,27 @@ export const platformCopy = {
       status: 'Status',
       setup: 'Setup',
       created: 'Created',
+      actions: 'Lifecycle',
     },
     active: 'Active',
     inactive: 'Inactive',
     setupComplete: 'Setup complete',
     setupIncomplete: 'Not through the wizard',
     seededNote:
-      'CQST was created by the installer and predates the setup wizard, so it has no setup record. Its seats are managed under Seats & organisation.',
+      'CQST was created by the installer and predates the setup wizard. Its seats are managed under Seats & organisation.',
+    activate: 'Activate',
+    deactivate: 'Deactivate',
+    activateTitle: 'Activate this organisation?',
+    activateDescription:
+      'Members can read and write in this organisation again. Give the reason for the change.',
+    deactivateTitle: 'Deactivate this organisation?',
+    deactivateDescription:
+      'The organisation stops accepting work. No account, password or mailbox is changed, and seats are kept as history. The home organisation cannot be deactivated. Give the reason.',
+    confirmActivate: 'Activate organisation',
+    confirmDeactivate: 'Deactivate organisation',
+    homeProtected: 'The home organisation cannot be deactivated.',
+    lifecycleNote:
+      'Activation is the only organisation edit in this console. Names, logos and mailboxes remain a database operation, and no function here creates an account or a mailbox.',
     wizardTitle: 'Set up a new organisation',
     wizardDescription:
       'One-time setup. Choose the organisation, then its office and chair holders. The chair holder must already hold the professor role.',
@@ -118,5 +133,34 @@ export const platformCopy = {
     published: (title: string) => `“${title}” was published.`,
     by: 'by',
     view: 'Read',
+  },
+  access: {
+    title: 'Break-glass access',
+    description:
+      'The platform role is not a data superuser. Reading an academic queue (leave, claims) needs an explicit, reasoned grant that expires by itself and is recorded in the hash-chained audit log.',
+    activeTitle: 'Break-glass is live',
+    activeBody: (expiresAt: string) =>
+      `You can read the academic queues until ${expiresAt}. End it as soon as the support task is finished.`,
+    reason: 'Reason',
+    reasonHint:
+      'What are you investigating, and for whom? At least 10 characters. Stored in the audit log.',
+    minutes: 'Duration',
+    minutesOption: (minutes: number) =>
+      minutes === 60 ? '1 hour' : `${minutes} minutes`,
+    minutesHint: 'Between 5 and 120 minutes. The grant expires automatically.',
+    submit: 'Request break-glass',
+    end: 'End now',
+    endHint: 'Ending early writes an end row; it does not delete the start row.',
+    requestTitle: 'Request break-glass',
+    requestNote:
+      'This does not create an account, a password or a mailbox, and it does not queue a data export. It opens the academic queues for the duration only.',
+    historyTitle: 'Recent break-glass activity',
+    historyEmpty: 'No break-glass grant has been requested from this console.',
+    historyStart: 'Started',
+    historyEnd: 'Ended',
+    started: 'Started',
+    expires: 'Expires',
+    noReason: 'No reason recorded',
+    done: 'Break-glass access ended.',
   },
 } as const

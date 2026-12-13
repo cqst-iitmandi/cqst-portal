@@ -10,6 +10,7 @@ import {
   decisionRefFor,
   eventKeyForTemplate,
   isExemptClass,
+  isUnsubscribable,
   isWithinCoalesceWindow,
   nextDigestSlot,
   notificationDedupeKey,
@@ -23,7 +24,9 @@ import type { Json } from '@/types/database'
 
 import { brandedEmail } from './brand'
 import { dedupeRecipients } from './broadcast'
+import { resolveCcRecipients } from './cc'
 import { queueAndSendEmail } from './queue'
+import { unsubscribeUrlFor } from './unsubscribe'
 import {
   lookupRecipientIdentities,
   emptyMeta,
@@ -181,8 +184,7 @@ export async function sendPortalEmail(input: PortalEmailInput): Promise<void> {
 
   const bodyWithoutFooter = [
     ...paragraphs.map(
-      (paragraph) =>
-        `<p style="margin:0 0 12px">${escapeHtmlMultiline(paragraph)}</p>`,
+      (paragraph) => `<p style="margin:0 0 12px">${escapeHtmlMultiline(paragraph)}</p>`,
     ),
     ...(referenceLine
       ? [
@@ -217,9 +219,7 @@ export async function sendPortalEmail(input: PortalEmailInput): Promise<void> {
   const dedupePrefix = notificationDedupeKey(eventKey, 'recipients', decisionRef)
   const deepLink = input.action?.path ?? '/notifications'
   const recordId =
-    input.entityType &&
-    input.entityId &&
-    /^[0-9a-f-]{36}$/i.test(input.entityId)
+    input.entityType && input.entityId && /^[0-9a-f-]{36}$/i.test(input.entityId)
       ? input.entityId
       : null
 
@@ -284,6 +284,27 @@ export async function sendPortalEmail(input: PortalEmailInput): Promise<void> {
   const digests: Array<{ recipient: EmailAddress; meta: RecipientMeta }> = []
   const exempt = isExemptClass(policy.email)
 
+  // The accountable-role copy. Resolved once per event (a seat transfer changes
+  // both the To and the CC line). `never` events send no mail at all, so they
+  // must not trigger a seat lookup or a vacancy notice.
+  const cc =
+    policy.email === 'never'
+      ? []
+      : await resolveCcRecipients(eventKey, recipients, input.orgId).catch(() => [])
+
+  // One-click links are per person; the queue attaches each header to its own
+  // single-addressee message.
+  const unsubscribeUrls: Record<string, string> = {}
+  if (isUnsubscribable(policy.email)) {
+    for (const recipient of recipients) {
+      const key = recipient.email.trim().toLowerCase()
+      const userId = meta.get(key)?.userId
+      if (!userId) continue
+      const unsubscribeUrl = unsubscribeUrlFor(userId)
+      if (unsubscribeUrl) unsubscribeUrls[key] = unsubscribeUrl
+    }
+  }
+
   for (const recipient of recipients) {
     const key = recipient.email.trim().toLowerCase()
     const info = meta.get(key)
@@ -336,8 +357,7 @@ export async function sendPortalEmail(input: PortalEmailInput): Promise<void> {
       continue
     }
 
-    const decision: 'send' | 'deferred' =
-      plan.email === 'deferred' ? 'deferred' : 'send'
+    const decision: 'send' | 'deferred' = plan.email === 'deferred' ? 'deferred' : 'send'
 
     const groupKey = `${decision}|${plan.scheduledFor?.toISOString() ?? ''}|${plan.unsubscribable}`
     const group = groups.get(groupKey) ?? {
@@ -357,16 +377,21 @@ export async function sendPortalEmail(input: PortalEmailInput): Promise<void> {
       for (let index = 0; index < group.recipients.length; index += BATCH_SIZE) {
         await queueAndSendEmail({
           to: group.recipients.slice(index, index + BATCH_SIZE),
+          ...(cc.length > 0 ? { cc } : {}),
           subject,
           text,
           html: htmlFor(group.unsubscribable),
           template,
           ...(input.entityType ? { entityType: input.entityType } : {}),
           ...(input.entityId ? { entityId: input.entityId } : {}),
+          // The outbox row carries the record's org; the queue only falls back
+          // to the recipient's own org when the caller has none (`0060` §1).
+          orgId: input.orgId ?? null,
           eventKey,
           scheduledFor: group.scheduledFor ?? undefined,
           sendNow: group.decision === 'send',
           unsubscribable: group.unsubscribable,
+          ...(group.unsubscribable ? { unsubscribeUrls } : {}),
           // The policy has already been applied per recipient above.
           applyPolicy: false,
           idempotencyKey: dedupePrefix,
@@ -476,6 +501,9 @@ export async function sendSecurityAlert(input: {
     eventKey: input.eventKey ?? 'security.alert',
     entityType: 'profiles',
     entityId: input.userId,
+    // A seat/role alert belongs to the org whose seat changed; the recipient's
+    // own org is the fallback when the caller did not know it.
+    orgId: input.orgId ?? null,
     // The alert identity is the event, not the person: the user id stays the
     // record pointer, while the instance keeps a later alert distinct.
     eventInstance: input.eventId ?? randomUUID(),

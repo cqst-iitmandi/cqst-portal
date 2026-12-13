@@ -1,11 +1,16 @@
 import 'server-only'
 
+import { unstable_cache } from 'next/cache'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
 import { sortCalendarItems } from '@/components/calendar/aggregate'
 import {
   academicToItem,
+  bookingToItem,
   claimCycleToItem,
   eventDraftToItem,
   eventToItem,
+  hallBlockToItem,
   isAcademicItemVisibleTo,
   meetingToItem,
   officeRequestToItem,
@@ -16,7 +21,9 @@ import {
 } from '@/components/calendar/mapping'
 import type { CalendarItem } from '@/components/calendar/types'
 import type { RoleKey } from '@/lib/rbac'
-import { createClient } from '@/lib/supabase/server'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { sharedOrOwnedTaskFilter } from '@/lib/task-visibility'
+import type { Database } from '@/types/database'
 
 /**
  * One window of the unified calendar.
@@ -25,6 +32,15 @@ import { createClient } from '@/lib/supabase/server'
  * authority. On top of it the mapping applies the two choices the database is
  * not asked to make: academic items are targeted at a group or roles, and a
  * workspace task is personal unless the viewer is on the group or project.
+ *
+ * Cost of a month change (audit 08 §18): the window used to be a batch of
+ * per-table reads followed by a serial project-code lookup. It is now one
+ * parallel batch with no second round trip — the project codes join the batch,
+ * the two reference tables (room and group names) are cached for five minutes
+ * instead of being re-read on every arrow click, and the personal-task rule is
+ * applied in SQL so staff stop downloading other people's private todos just to
+ * drop them in the mapping. Visibility is unchanged: the same rows, read under
+ * the same RLS.
  */
 export interface CalendarWindow {
   /** First visible day, inclusive (`YYYY-MM-DD`). */
@@ -38,7 +54,98 @@ export interface CalendarWindow {
 export interface LoadCalendarOptions {
   viewerId: string
   roles: ReadonlyArray<RoleKey>
+  /** Active org, for the reference-data cache key. */
+  orgId?: string | null
   window: CalendarWindow
+}
+
+/** Display names for the two reference tables, keyed by row id. */
+interface CalendarReference {
+  groupNameById: Record<string, string>
+  roomNameById: Record<string, string>
+}
+
+const EMPTY_REFERENCE: CalendarReference = {
+  groupNameById: {},
+  roomNameById: {},
+}
+
+/** Five minutes: a renamed group or room is not worth a per-render read. */
+const REFERENCE_TTL_SECONDS = 300
+
+function nameMap(
+  rows: ReadonlyArray<{ id: string; name: string }> | null,
+): Record<string, string> {
+  const map: Record<string, string> = {}
+  for (const row of rows ?? []) map[row.id] = row.name
+  return map
+}
+
+/**
+ * Reference data through the service role, inside a cache entry.
+ *
+ * `prof_groups_read` is `using (true)` for any authenticated member and
+ * `rooms_read` is any member of the room's org, so reading these two name
+ * columns with the service role exposes nothing a signed-in member could not
+ * select directly. It is the only way to cache them at all: a user-scoped
+ * client reads cookies, and a cached scope may not touch the request.
+ */
+async function readReferenceWithAdmin(orgId: string | null): Promise<CalendarReference> {
+  const admin = createAdminClient()
+
+  const [groups, rooms] = await Promise.all([
+    admin.from('prof_groups').select('id, name'),
+    orgId
+      ? admin.from('rooms').select('id, name').eq('org_id', orgId)
+      : admin.from('rooms').select('id, name'),
+  ])
+
+  if (groups.error) throw new Error('The calendar could not load group names.')
+  if (rooms.error) throw new Error('The calendar could not load room names.')
+
+  return {
+    groupNameById: nameMap(groups.data),
+    roomNameById: nameMap(rooms.data),
+  }
+}
+
+/** The same two reads for an install with no secret key configured. */
+async function readReferenceWithUserClient(
+  supabase: SupabaseClient<Database>,
+  orgId: string | null,
+): Promise<CalendarReference> {
+  const [groups, rooms] = await Promise.all([
+    supabase.from('prof_groups').select('id, name'),
+    orgId
+      ? supabase.from('rooms').select('id, name').eq('org_id', orgId)
+      : supabase.from('rooms').select('id, name'),
+  ])
+
+  if (groups.error || rooms.error) return EMPTY_REFERENCE
+
+  return {
+    groupNameById: nameMap(groups.data),
+    roomNameById: nameMap(rooms.data),
+  }
+}
+
+const loadReferenceCached = unstable_cache(
+  async (orgKey: string) => readReferenceWithAdmin(orgKey || null),
+  ['calendar-reference-v1'],
+  { revalidate: REFERENCE_TTL_SECONDS, tags: ['calendar-reference'] },
+)
+
+async function loadReference(
+  supabase: SupabaseClient<Database>,
+  orgId: string | null,
+): Promise<CalendarReference> {
+  try {
+    return await loadReferenceCached(orgId ?? '')
+  } catch {
+    // A clone without a secret key, or a one-off failure reading the cache.
+    // Fall back to the caller's own client rather than failing the month.
+    return readReferenceWithUserClient(supabase, orgId)
+  }
 }
 
 /** Tables added by the newest feature migration may not be present yet. */
@@ -57,26 +164,34 @@ function optionalRows<T>(
 export async function loadCalendarItems({
   viewerId,
   roles,
+  orgId = null,
   window,
 }: LoadCalendarOptions): Promise<CalendarItem[]> {
   const supabase = await createClient()
 
   const [
+    reference,
     { data: profile },
     { data: advisedGroups },
     { data: ledProjects },
     { data: memberships },
-    { data: groupRows },
+    { data: projectRows, error: projectError },
     { data: eventRows, error: eventError },
+    // Drafts are shown only to the person who wrote them, and are labelled as
+    // drafts rather than painted like a published event. They stay a separate
+    // read: `app.can_view_event()` would also let office/chair through, and the
+    // calendar has never shown another person's draft.
     { data: draftRows, error: draftError },
     { data: meetingRows, error: meetingError },
-    { data: roomRows, error: roomError },
+    { data: bookingRows, error: bookingError },
+    { data: blockRows, error: blockError },
     { data: academicRows, error: academicError },
     { data: requestRows, error: requestError },
     { data: taskRows, error: taskError },
     reviewResult,
     claimResult,
   ] = await Promise.all([
+    loadReference(supabase, orgId),
     supabase.from('profiles').select('group_id').eq('id', viewerId).maybeSingle(),
     supabase.from('prof_groups').select('id').eq('advisor_id', viewerId),
     supabase.from('projects').select('id').eq('pi_id', viewerId),
@@ -85,7 +200,11 @@ export async function loadCalendarItems({
       .select('project_id')
       .eq('user_id', viewerId)
       .eq('status', 'active'),
-    supabase.from('prof_groups').select('id, name').limit(200),
+    // Codes for the projects a group/project deadline may name. Read in the
+    // batch rather than after it: the previous version paid a second round trip
+    // for every month change. RLS limits the rows, and a code is only used for
+    // a task the viewer can already see.
+    supabase.from('projects').select('id, code'),
     supabase
       .from('events')
       .select('id, slug, title, kind, starts_at, ends_at, all_day, location')
@@ -96,8 +215,6 @@ export async function loadCalendarItems({
       )
       .order('starts_at', { ascending: true })
       .limit(500),
-    // Drafts are shown only to the person who wrote them, and are labelled as
-    // drafts rather than painted like a published event.
     supabase
       .from('events')
       .select('id, slug, title, kind, starts_at, ends_at, all_day, location')
@@ -117,7 +234,26 @@ export async function loadCalendarItems({
       .gte('ends_at', window.startIso)
       .order('starts_at', { ascending: true })
       .limit(300),
-    supabase.from('rooms').select('id, name'),
+    // The hall is part of centre life: a seminar planner must not have to open a
+    // second screen to discover the room is taken. The directory view masks
+    // another member's title, so the calendar shows "Hall booked" plus the room
+    // and never the record detail (0059).
+    supabase
+      .from('hall_booking_directory')
+      .select('id, requested_by, title, room_id, starts_at, ends_at, status')
+      .in('status', ['requested', 'confirmed'])
+      .lt('starts_at', window.endIso)
+      .gte('ends_at', window.startIso)
+      .order('starts_at', { ascending: true })
+      .limit(400),
+    // Maintenance and institute holds are not bookings and are tagged as such.
+    supabase
+      .from('room_blocks')
+      .select('id, room_id, starts_at, ends_at, reason')
+      .lt('starts_at', window.endIso)
+      .gte('ends_at', window.startIso)
+      .order('starts_at', { ascending: true })
+      .limit(200),
     supabase
       .from('academic_calendar_items')
       .select(
@@ -144,6 +280,9 @@ export async function loadCalendarItems({
       .gte('due_at', window.startIso)
       .lt('due_at', window.endIso)
       .neq('status', 'done')
+      // A personal todo is not calendar material for anyone but its owner and
+      // assignee; the mapping repeats the rule for the rows it keeps.
+      .or(sharedOrOwnedTaskFilter(viewerId))
       .order('due_at', { ascending: true })
       .limit(400),
     supabase
@@ -163,10 +302,12 @@ export async function loadCalendarItems({
   ])
 
   if (
+    projectError ||
     eventError ||
     draftError ||
     meetingError ||
-    roomError ||
+    bookingError ||
+    blockError ||
     academicError ||
     requestError ||
     taskError
@@ -184,39 +325,47 @@ export async function loadCalendarItems({
 
   const viewer: CalendarViewer = { id: viewerId, roles, groupIds, projectIds }
 
-  const groupNameById = new Map(
-    (groupRows ?? []).map((group) => [group.id, group.name]),
-  )
-
-  const roomNameById = new Map((roomRows ?? []).map((room) => [room.id, room.name]))
-
-  const taskRowsSafe = taskRows ?? []
-  const taskProjectIds = [
-    ...new Set(
-      taskRowsSafe
-        .map((task) => task.project_id)
-        .filter((id): id is string => typeof id === 'string'),
-    ),
-  ]
-
-  const { data: projectRows } =
-    taskProjectIds.length > 0
-      ? await supabase.from('projects').select('id, code').in('id', taskProjectIds)
-      : { data: [] as Array<{ id: string; code: string }> }
-
   const projectCodeById = new Map(
     (projectRows ?? []).map((project) => [project.id, project.code]),
   )
 
-  const items: CalendarItem[] = [
+  const eventItems: CalendarItem[] = [
     ...(eventRows ?? []).map(eventToItem),
     ...(draftRows ?? []).map(eventDraftToItem),
+  ]
+
+  const taskItems: CalendarItem[] = []
+  for (const row of taskRows ?? []) {
+    const source = taskSourceFor(row, viewer)
+    if (!source) continue
+
+    const sharedWith =
+      source === 'group'
+        ? row.group_id
+          ? (reference.groupNameById[row.group_id] ?? 'Group')
+          : row.project_id
+            ? (projectCodeById.get(row.project_id) ?? 'Project')
+            : null
+        : null
+
+    const item = taskToItem(row, source, sharedWith)
+    if (item) taskItems.push(item)
+  }
+
+  const items: CalendarItem[] = [
+    ...eventItems,
     ...(meetingRows ?? []).map((row) =>
       meetingToItem(
         row,
-        row.room_id ? (roomNameById.get(row.room_id) ?? 'Room') : null,
+        row.room_id ? (reference.roomNameById[row.room_id] ?? 'Room') : null,
         row.join_url,
       ),
+    ),
+    ...(bookingRows ?? []).map((row) =>
+      bookingToItem(row, reference.roomNameById[row.room_id] ?? 'Room', viewer),
+    ),
+    ...(blockRows ?? []).map((row) =>
+      hallBlockToItem(row, reference.roomNameById[row.room_id] ?? 'Room'),
     ),
     ...(academicRows ?? [])
       .filter((row) => isAcademicItemVisibleTo(row, viewer))
@@ -224,22 +373,7 @@ export async function loadCalendarItems({
     ...(requestRows ?? [])
       .map(officeRequestToItem)
       .filter((item): item is CalendarItem => item !== null),
-    ...taskRowsSafe.flatMap((row): CalendarItem[] => {
-      const source = taskSourceFor(row, viewer)
-      if (!source) return []
-
-      const sharedWith =
-        source === 'group'
-          ? row.group_id
-            ? (groupNameById.get(row.group_id) ?? 'Group')
-            : row.project_id
-              ? (projectCodeById.get(row.project_id) ?? 'Project')
-              : null
-          : null
-
-      const item = taskToItem(row, source, sharedWith)
-      return item ? [item] : []
-    }),
+    ...taskItems,
     ...optionalRows(reviewResult, 'review windows').map(reviewCycleToItem),
     ...optionalRows(claimResult, 'claim windows').map(claimCycleToItem),
   ]

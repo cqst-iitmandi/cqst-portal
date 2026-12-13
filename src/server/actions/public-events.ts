@@ -12,13 +12,19 @@ import { createAdminClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
 import { queueAndSendEmail } from '@/server/email/queue'
 import { clientAddress, enforceRateLimit } from '@/server/security/rate-limit'
+import { withOrgId } from '@/server/services/org-scope'
+import type { TablesInsert } from '@/types/database'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const publicOptInSchema = z.object({
   eventId: z.string().regex(UUID),
   guestName: z.string().trim().min(2, 'Enter your full name.').max(160),
-  guestEmail: z.string().trim().toLowerCase().pipe(z.email('Enter a valid email address.')),
+  guestEmail: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .pipe(z.email('Enter a valid email address.')),
 })
 
 const externalInviteSchema = z.object({
@@ -53,6 +59,8 @@ async function sendEventInviteEmail(args: {
     ends_at: string | null
     location: string | null
     join_url: string | null
+    /** The event's org: the outbox row follows the record (0060 §1). */
+    org_id: string | null
   }
   guestName: string
   guestEmail: string
@@ -64,7 +72,9 @@ async function sendEventInviteEmail(args: {
     startsAt: args.event.starts_at,
     endsAt: args.event.ends_at,
     location: args.event.location ?? args.event.join_url,
-    details: args.event.summary ?? `CQST IIT Mandi Event: ${env.appUrl}/events/${args.event.slug}`,
+    details:
+      args.event.summary ??
+      `CQST IIT Mandi Event: ${env.appUrl}/events/${args.event.slug}`,
   })
 
   // QR is only for viewers or public attendees (not speakers or DC members).
@@ -126,6 +136,9 @@ async function sendEventInviteEmail(args: {
     template: 'event-invite',
     entityType: 'event',
     entityId: args.event.id,
+    // The ticket belongs to the event's org, not to the default org the
+    // service role would otherwise stamp.
+    orgId: args.event.org_id,
     text,
     html,
   })
@@ -144,13 +157,18 @@ export async function publicEventOptInAction(
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   const parsed = publicOptInSchema.safeParse(input)
   if (!parsed.success) {
-    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check your details.' }
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? 'Check your details.',
+    }
   }
 
   const admin = createAdminClient()
   const { data: event } = await admin
     .from('events')
-    .select('id, slug, title, summary, starts_at, ends_at, location, join_url, status, audience')
+    .select(
+      'id, slug, title, summary, starts_at, ends_at, location, join_url, status, audience, org_id',
+    )
     .eq('id', parsed.data.eventId)
     .eq('status', 'published')
     .eq('audience', 'public')
@@ -163,7 +181,12 @@ export async function publicEventOptInAction(
   const address = await clientAddress()
   const [ipAllowed, emailAllowed] = await Promise.all([
     enforceRateLimit('public.event.optin.ip', address, 5, 3600),
-    enforceRateLimit('public.event.optin.email', parsed.data.guestEmail.toLowerCase(), 3, 86_400),
+    enforceRateLimit(
+      'public.event.optin.email',
+      parsed.data.guestEmail.toLowerCase(),
+      3,
+      86_400,
+    ),
   ])
   if (!ipAllowed || !emailAllowed) {
     return { ok: false, message: 'Too many registrations from here. Try again later.' }
@@ -185,14 +208,21 @@ export async function publicEventOptInAction(
 
   const { data: created, error } = await admin
     .from('event_registrations')
-    .insert({
-      event_id: event.id,
-      user_id: null,
-      guest_name: parsed.data.guestName,
-      guest_email: parsed.data.guestEmail,
-      invite_role: 'public',
-      status: 'registered',
-    })
+    .insert(
+      // A public registration belongs to the event's org. The service role has
+      // no JWT, so the column default would otherwise resolve to CQST.
+      withOrgId(
+        {
+          event_id: event.id,
+          user_id: null,
+          guest_name: parsed.data.guestName,
+          guest_email: parsed.data.guestEmail,
+          invite_role: 'public',
+          status: 'registered',
+        },
+        event.org_id,
+      ) as TablesInsert<'event_registrations'>,
+    )
     .select('id, qr_token')
     .single()
 
@@ -229,7 +259,10 @@ export async function inviteExternalToEventAction(
     return { ok: false, message: 'Active session required.' }
   }
   if (!hasAnyRole(session.roles, ['prof', 'office', 'chair', 'super_admin'])) {
-    return { ok: false, message: 'Only faculty and staff can send external event invites.' }
+    return {
+      ok: false,
+      message: 'Only faculty and staff can send external event invites.',
+    }
   }
 
   const parsed = externalInviteSchema.safeParse(input)
@@ -240,7 +273,9 @@ export async function inviteExternalToEventAction(
   const admin = createAdminClient()
   const { data: event } = await admin
     .from('events')
-    .select('id, slug, title, summary, starts_at, ends_at, location, join_url, status')
+    .select(
+      'id, slug, title, summary, starts_at, ends_at, location, join_url, status, org_id',
+    )
     .eq('id', parsed.data.eventId)
     .maybeSingle()
 
@@ -251,16 +286,34 @@ export async function inviteExternalToEventAction(
     return { ok: false, message: 'A cancelled event cannot take new invites.' }
   }
 
+  // An invite is written into the event's org, so only a member of that org may
+  // add one. A platform super_admin stays outside the org plane; a row with no
+  // org is a pre-0060 event.
+  const memberOfEventOrg =
+    session.roles.includes('super_admin') ||
+    event.org_id === null ||
+    session.orgs.some((org) => org.id === event.org_id)
+
+  if (!memberOfEventOrg) {
+    return { ok: false, message: 'That event belongs to another organisation.' }
+  }
+
   const { data: reg, error } = await admin
     .from('event_registrations')
-    .insert({
-      event_id: event.id,
-      user_id: null,
-      guest_name: parsed.data.guestName,
-      guest_email: parsed.data.guestEmail,
-      invite_role: parsed.data.inviteRole,
-      status: 'registered',
-    })
+    .insert(
+      // The invite is written into the event's org, never the inviter's default.
+      withOrgId(
+        {
+          event_id: event.id,
+          user_id: null,
+          guest_name: parsed.data.guestName,
+          guest_email: parsed.data.guestEmail,
+          invite_role: parsed.data.inviteRole,
+          status: 'registered',
+        },
+        event.org_id,
+      ) as TablesInsert<'event_registrations'>,
+    )
     .select('id, qr_token')
     .single()
 

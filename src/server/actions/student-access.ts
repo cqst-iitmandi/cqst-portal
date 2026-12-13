@@ -4,12 +4,20 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 
 import { canCreateRole } from '@/components/admin/permissions'
+import { UNCONDITIONAL_ROLES } from '@/lib/access'
 import { roleLabel } from '@/lib/onboarding'
-import { createAdminClient, createClient } from '@/lib/supabase/server'
-import { isPrivileged } from '@/lib/rbac'
+import { createAdminClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
+import { canManageOrg, hasRequiredAal } from '@/server/auth/authority'
 import type { SessionUser } from '@/server/auth/session'
 import { externalInternAccountProblem } from '@/server/services/onboarding-admin-policy'
+import { sessionMayAdministerOrg } from '@/server/services/org-scope'
+import {
+  endMembershipWindow,
+  extendMembershipWindow,
+  summariseLiveAssignments,
+  type LiveAssignmentWindow,
+} from '@/server/services/student-membership'
 import type { InternshipKind, Json, OrgMemberType } from '@/types/database'
 
 /**
@@ -53,16 +61,6 @@ function expiryInstant(day: string): string {
   return new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString()
 }
 
-async function hasRequiredAal(session: SessionUser): Promise<boolean> {
-  if (session.mfaRequired !== undefined) {
-    return !(session.mfaRequired && session.aal !== 'aal2')
-  }
-  if (!isPrivileged(session.roles)) return true
-  const supabase = await createClient()
-  const { data } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
-  return data?.currentLevel === 'aal2'
-}
-
 async function requireStudentAdmin(): Promise<AdminGate> {
   const session = await requirePageAccess('/admin/students')
 
@@ -70,14 +68,10 @@ async function requireStudentAdmin(): Promise<AdminGate> {
     return { ok: false, message: 'Your account is not active.' }
   }
 
-  const platformAdmin = session.roles.includes('super_admin')
-  const orgAdmin = session.orgs.some((org) => org.office || org.chair)
-  const legacyAdmin =
-    session.orgs.length === 0 &&
-    session.orgId === null &&
-    session.roles.some((role) => role === 'office' || role === 'chair')
-
-  if (!platformAdmin && !orgAdmin && !legacyAdmin) {
+  // Seat authority, exactly like the policies in 0045/0052. The old local
+  // `legacyAdmin` branch required `orgId === null`, which never happens for a
+  // non-super-admin, so it was dead code (audit 04 M5).
+  if (!canManageOrg(session)) {
     return {
       ok: false,
       message:
@@ -85,7 +79,7 @@ async function requireStudentAdmin(): Promise<AdminGate> {
     }
   }
 
-  if (!(await hasRequiredAal(session))) {
+  if (!hasRequiredAal(session)) {
     return {
       ok: false,
       message:
@@ -147,6 +141,17 @@ const endSchema = z.object({
 })
 
 type Admin = ReturnType<typeof createAdminClient>
+
+/**
+ * The service client reads and writes any org. Every assignment action must
+ * therefore prove the actor administers the record's org before touching it;
+ * this is the action-layer twin of the RLS predicate in 0049/0060.
+ */
+const OTHER_ORG_DENIAL = 'That assignment belongs to another organisation.'
+
+function mayManageAssignmentOrg(session: SessionUser, orgId: string | null): boolean {
+  return sessionMayAdministerOrg(session, orgId)
+}
 
 async function resolveOrg(
   admin: Admin,
@@ -249,22 +254,98 @@ async function ensureCourseRole(
 }
 
 /**
+ * A live role that keeps org access without an assignment. `UNCONDITIONAL_ROLES`
+ * is the same list `app.has_active_student_access()` uses, so an internal
+ * internship can never narrow a scholar's membership (audit 04 M1).
+ */
+async function liveProgrammeRole(
+  admin: Admin,
+  userId: string,
+): Promise<{ has: boolean; error: string | null }> {
+  const { data, error } = await admin
+    .from('user_roles')
+    .select('role_key, expires_at')
+    .eq('user_id', userId)
+
+  if (error) return { has: false, error: error.message }
+  const now = Date.now()
+  const live = (data ?? []).filter(
+    (row) => row.expires_at === null || Date.parse(row.expires_at) > now,
+  )
+  return {
+    has: live.some((row) =>
+      (UNCONDITIONAL_ROLES as readonly string[]).includes(row.role_key),
+    ),
+    error: null,
+  }
+}
+
+/** Every active MTP/internship for one person in one org, as a flat list. */
+async function liveAssignmentRows(
+  admin: Admin,
+  personId: string,
+  orgId: string,
+): Promise<{
+  rows: Array<{ id: string; startsOn: string; endsOn: string | null }>
+  error: string | null
+}> {
+  const [{ data: mtp, error: mtpError }, { data: internships, error: internshipError }] =
+    await Promise.all([
+      admin
+        .from('mtp_students')
+        .select('id, starts_on, ends_on')
+        .eq('student_id', personId)
+        .eq('org_id', orgId)
+        .eq('status', 'active'),
+      admin
+        .from('internships')
+        .select('id, starts_on, ends_on')
+        .eq('person_id', personId)
+        .eq('org_id', orgId)
+        .eq('status', 'active'),
+    ])
+
+  if (mtpError) return { rows: [], error: mtpError.message }
+  if (internshipError) return { rows: [], error: internshipError.message }
+
+  return {
+    rows: [...(mtp ?? []), ...(internships ?? [])].map((row) => ({
+      id: row.id,
+      startsOn: row.starts_on,
+      endsOn: row.ends_on,
+    })),
+    error: null,
+  }
+}
+
+/**
  * Membership carries the org scope and the end date. Access after `effective_to`
  * fails in `app.is_org_member()` even before the assignment row is consulted.
+ *
+ * A programme/staff member is never narrowed by an assignment — the row is only
+ * ensured to exist. For a course-based student the window is extended on create
+ * and recomputed from every remaining live assignment on close; `0065`'s trigger
+ * performs the same calculation, so the action and Postgres agree.
  */
 async function syncMembership(
   admin: Admin,
   input: {
+    mode: 'extend' | 'end'
     userId: string
     orgId: string
     memberType: OrgMemberType
     startsOn: string
     endsOn: string | null
+    today: string
+    remaining?: LiveAssignmentWindow
   },
 ): Promise<string | null> {
+  const role = await liveProgrammeRole(admin, input.userId)
+  if (role.error) return role.error
+
   const { data: existing, error: readError } = await admin
     .from('org_memberships')
-    .select('id, effective_from, is_primary')
+    .select('id, effective_from, effective_to, member_type')
     .eq('org_id', input.orgId)
     .eq('user_id', input.userId)
     .eq('status', 'active')
@@ -272,15 +353,50 @@ async function syncMembership(
 
   if (readError) return readError.message
 
+  if (role.has) {
+    if (existing) return null
+    const { count: primaryCount } = await admin
+      .from('org_memberships')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', input.userId)
+      .eq('is_primary', true)
+      .eq('status', 'active')
+    const { error } = await admin.from('org_memberships').insert({
+      org_id: input.orgId,
+      user_id: input.userId,
+      member_type: input.memberType,
+      is_primary: (primaryCount ?? 0) === 0,
+      status: 'active',
+      effective_from: input.startsOn,
+      effective_to: null,
+    })
+    return error?.message ?? null
+  }
+
+  const window =
+    input.mode === 'extend'
+      ? extendMembershipWindow({
+          existingFrom: existing?.effective_from ?? null,
+          existingTo: existing?.effective_to ?? null,
+          startsOn: input.startsOn,
+          endsOn: input.endsOn,
+        })
+      : endMembershipWindow({
+          existingFrom: existing?.effective_from ?? null,
+          live: input.remaining ?? {
+            hasLive: false,
+            openEnded: false,
+            latestEnd: null,
+          },
+          today: input.today,
+        })
+
   if (existing) {
     const { error } = await admin
       .from('org_memberships')
       .update({
-        effective_from:
-          existing.effective_from < input.startsOn
-            ? existing.effective_from
-            : input.startsOn,
-        effective_to: input.endsOn,
+        effective_from: window.effectiveFrom,
+        effective_to: window.effectiveTo,
         member_type: input.memberType,
       })
       .eq('id', existing.id)
@@ -300,8 +416,8 @@ async function syncMembership(
     member_type: input.memberType,
     is_primary: (count ?? 0) === 0,
     status: 'active',
-    effective_from: input.startsOn,
-    effective_to: input.endsOn,
+    effective_from: window.effectiveFrom,
+    effective_to: window.effectiveTo,
   })
   return error?.message ?? null
 }
@@ -381,7 +497,7 @@ export async function createMtpAssignment(input: unknown): Promise<StudentAccess
 
   const { data: guide } = await admin
     .from('profiles')
-    .select('id, status')
+    .select('id, status, org_id')
     .eq('email', data.guideEmail)
     .maybeSingle()
 
@@ -392,6 +508,18 @@ export async function createMtpAssignment(input: unknown): Promise<StudentAccess
   const orgId = await resolveOrg(admin, session, student.orgId)
   if (!orgId)
     return { ok: false, message: 'No organisation resolved for this assignment.' }
+
+  // The MTP row is written into the student's org. An office of another org
+  // must not create it (the service role would otherwise write across tenants).
+  if (!mayManageAssignmentOrg(session, orgId)) {
+    return { ok: false, message: OTHER_ORG_DENIAL }
+  }
+
+  // A guide from another org would put this student's name in that org's
+  // advisee view, so the guide must share the assignment's org.
+  if (guide.org_id && guide.org_id !== orgId) {
+    return { ok: false, message: 'The guide belongs to another organisation.' }
+  }
 
   const { count: liveCount } = await admin
     .from('mtp_students')
@@ -411,11 +539,13 @@ export async function createMtpAssignment(input: unknown): Promise<StudentAccess
   if (roleError) return failure('Could not grant the student role', roleError)
 
   const membershipError = await syncMembership(admin, {
+    mode: 'extend',
     userId: student.id,
     orgId,
     memberType: 'scholar',
     startsOn: data.startsOn,
     endsOn: data.endsOn,
+    today: todayIST(),
   })
   if (membershipError) return failure('Could not set the org membership', membershipError)
 
@@ -508,6 +638,9 @@ export async function createInternship(input: unknown): Promise<StudentAccessRes
     const orgId = await resolveOrg(admin, session, null)
     if (!orgId)
       return { ok: false, message: 'No organisation resolved for this assignment.' }
+    if (!mayManageAssignmentOrg(session, orgId)) {
+      return { ok: false, message: OTHER_ORG_DENIAL }
+    }
 
     const fullName = data.fullName?.trim() ?? ''
     const institution = data.institution?.trim() ?? ''
@@ -596,7 +729,7 @@ export async function createInternship(input: unknown): Promise<StudentAccessRes
 
   const { data: supervisor } = await admin
     .from('profiles')
-    .select('id, status')
+    .select('id, status, org_id')
     .eq('email', data.supervisorEmail)
     .maybeSingle()
 
@@ -610,6 +743,15 @@ export async function createInternship(input: unknown): Promise<StudentAccessRes
 
   const orgId = await resolveOrg(admin, session, intern.orgId)
   if (!orgId) return fail('No organisation resolved for this assignment.')
+
+  if (!mayManageAssignmentOrg(session, orgId)) {
+    return fail(OTHER_ORG_DENIAL)
+  }
+
+  // Same rule as the MTP guide: the supervisor must share the intern's org.
+  if (supervisor.org_id && supervisor.org_id !== orgId) {
+    return fail('The supervisor belongs to another organisation.')
+  }
 
   const { count: liveCount } = await admin
     .from('internships')
@@ -636,11 +778,13 @@ export async function createInternship(input: unknown): Promise<StudentAccessRes
 
   const memberType: OrgMemberType = role === 'intern' ? 'intern' : 'scholar'
   const membershipError = await syncMembership(admin, {
+    mode: 'extend',
     userId: intern.id,
     orgId,
     memberType,
     startsOn: data.startsOn,
     endsOn: data.endsOn,
+    today: todayIST(),
   })
   if (membershipError) return fail(`Could not set the org membership: ${membershipError}`)
 
@@ -729,6 +873,9 @@ export async function extendAssignment(input: unknown): Promise<StudentAccessRes
       .maybeSingle()
 
     if (error || !row) return { ok: false, message: 'That MTP record was not found.' }
+    if (!mayManageAssignmentOrg(session, row.org_id)) {
+      return { ok: false, message: OTHER_ORG_DENIAL }
+    }
     if (row.status !== 'active') {
       return { ok: false, message: 'Only an active MTP can be extended.' }
     }
@@ -737,11 +884,13 @@ export async function extendAssignment(input: unknown): Promise<StudentAccessRes
     }
 
     const membershipError = await syncMembership(admin, {
+      mode: 'extend',
       userId: row.student_id,
       orgId: row.org_id,
       memberType: 'scholar',
       startsOn: row.starts_on,
       endsOn: data.endsOn,
+      today: todayIST(),
     })
     if (membershipError)
       return failure('Could not extend the org membership', membershipError)
@@ -773,6 +922,9 @@ export async function extendAssignment(input: unknown): Promise<StudentAccessRes
 
     if (error || !row)
       return { ok: false, message: 'That internship record was not found.' }
+    if (!mayManageAssignmentOrg(session, row.org_id)) {
+      return { ok: false, message: OTHER_ORG_DENIAL }
+    }
     if (row.status !== 'active') {
       return { ok: false, message: 'Only an active internship can be extended.' }
     }
@@ -781,11 +933,13 @@ export async function extendAssignment(input: unknown): Promise<StudentAccessRes
     }
 
     const membershipError = await syncMembership(admin, {
+      mode: 'extend',
       userId: row.person_id,
       orgId: row.org_id,
       memberType: row.kind === 'external' ? 'intern' : 'scholar',
       startsOn: row.starts_on,
       endsOn: data.endsOn,
+      today: todayIST(),
     })
     if (membershipError)
       return failure('Could not extend the org membership', membershipError)
@@ -849,23 +1003,37 @@ export async function endAssignment(input: unknown): Promise<StudentAccessResult
       .maybeSingle()
 
     if (error || !row) return { ok: false, message: 'That MTP record was not found.' }
+    if (!mayManageAssignmentOrg(session, row.org_id)) {
+      return { ok: false, message: OTHER_ORG_DENIAL }
+    }
     if (row.status !== 'active')
       return { ok: false, message: 'That MTP is already closed.' }
 
     const endsOn = row.ends_on < today ? row.ends_on : today
+
+    // Recompute the membership from every *other* live assignment before the
+    // row is closed, so a failure here leaves both the assignment and the
+    // membership untouched (audit 04 M2).
+    const live = await liveAssignmentRows(admin, row.student_id, row.org_id)
+    if (live.error) return failure('Could not read the assignment window', live.error)
+    const membershipError = await syncMembership(admin, {
+      mode: 'end',
+      userId: row.student_id,
+      orgId: row.org_id,
+      memberType: 'scholar',
+      startsOn: row.starts_on,
+      endsOn: null,
+      today,
+      remaining: summariseLiveAssignments(live.rows, today, row.id),
+    })
+    if (membershipError)
+      return failure('Could not close the org membership', membershipError)
+
     const { error: updateError } = await admin
       .from('mtp_students')
       .update({ status, ends_on: endsOn })
       .eq('id', row.id)
     if (updateError) return failure('Could not close the MTP', updateError.message)
-
-    await syncMembership(admin, {
-      userId: row.student_id,
-      orgId: row.org_id,
-      memberType: 'scholar',
-      startsOn: row.starts_on,
-      endsOn,
-    })
 
     audit(admin, session, 'student_access.mtp.end', 'mtp_student', row.id, row.org_id, {
       outcome: data.outcome,
@@ -880,25 +1048,36 @@ export async function endAssignment(input: unknown): Promise<StudentAccessResult
 
     if (error || !row)
       return { ok: false, message: 'That internship record was not found.' }
+    if (!mayManageAssignmentOrg(session, row.org_id)) {
+      return { ok: false, message: OTHER_ORG_DENIAL }
+    }
     if (row.status !== 'active') {
       return { ok: false, message: 'That internship is already closed.' }
     }
 
     const endsOn =
       row.ends_on === null ? today : row.ends_on < today ? row.ends_on : today
+
+    const live = await liveAssignmentRows(admin, row.person_id, row.org_id)
+    if (live.error) return failure('Could not read the assignment window', live.error)
+    const membershipError = await syncMembership(admin, {
+      mode: 'end',
+      userId: row.person_id,
+      orgId: row.org_id,
+      memberType: row.kind === 'external' ? 'intern' : 'scholar',
+      startsOn: row.starts_on,
+      endsOn: null,
+      today,
+      remaining: summariseLiveAssignments(live.rows, today, row.id),
+    })
+    if (membershipError)
+      return failure('Could not close the org membership', membershipError)
+
     const { error: updateError } = await admin
       .from('internships')
       .update({ status, ends_on: endsOn })
       .eq('id', row.id)
     if (updateError) return failure('Could not close the internship', updateError.message)
-
-    await syncMembership(admin, {
-      userId: row.person_id,
-      orgId: row.org_id,
-      memberType: row.kind === 'external' ? 'intern' : 'scholar',
-      startsOn: row.starts_on,
-      endsOn,
-    })
 
     if (row.kind === 'external') {
       // Expire the grant now; the assignment status already denies access today.

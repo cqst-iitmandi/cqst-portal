@@ -14,6 +14,7 @@ import { portalAccessHtml, portalAccessText } from '@/server/email/access-hint'
 import { canManageOrg, hasRequiredAal } from '@/server/auth/authority'
 import { requirePageAccess } from '@/server/auth/guard'
 import type { SessionUser } from '@/server/auth/session'
+import { sessionMayAdministerOrg } from '@/server/services/org-scope'
 
 /**
  * Account administration, own-profile editing and advisor assignment.
@@ -89,7 +90,8 @@ export async function createAccount(input: unknown): Promise<ActionResult> {
   } else if (!canCreateRole(creationAuthorityRoles(session), role)) {
     return {
       ok: false,
-      message: 'Your role cannot create an account with that role. Accounts are created below your own rank.',
+      message:
+        'Your role cannot create an account with that role. Accounts are created below your own rank.',
     }
   }
 
@@ -215,7 +217,7 @@ export async function createAccount(input: unknown): Promise<ActionResult> {
   }
 
   // The welcome mail carries a single-use link, never a credential.
-  const welcome = await sendRecoveryEmail(userId, 'welcome')
+  const welcome = await sendRecoveryEmail(session, userId, 'welcome')
   if (!welcome.ok) {
     return {
       ok: false,
@@ -223,7 +225,10 @@ export async function createAccount(input: unknown): Promise<ActionResult> {
     }
   }
 
-  return { ok: true, message: `Account created. A welcome link was emailed to ${parsed.data.email}.` }
+  return {
+    ok: true,
+    message: `Account created. A welcome link was emailed to ${parsed.data.email}.`,
+  }
 }
 
 const profileSchema = z.object({
@@ -283,7 +288,8 @@ export async function assignAdvisor(input: unknown): Promise<ActionResult> {
   if (!hasRequiredAal(session)) {
     return {
       ok: false,
-      message: 'Complete two-factor authentication (AAL2) before changing advisor assignments.',
+      message:
+        'Complete two-factor authentication (AAL2) before changing advisor assignments.',
     }
   }
 
@@ -299,38 +305,58 @@ export async function assignAdvisor(input: unknown): Promise<ActionResult> {
   const supabase = await createClient()
   const admin = createAdminClient()
 
-  const [{ data: studentProfile }, { data: advisorProfile }, { data: advisorRoles }, { data: currentPrimary }] =
-    await Promise.all([
-      supabase
-        .from('profiles')
-        .select('id, status')
-        .eq('id', parsed.data.studentId)
-        .maybeSingle(),
-      supabase
-        .from('profiles')
-        .select('id, status')
-        .eq('id', parsed.data.advisorId)
-        .maybeSingle(),
-      admin
-        .from('user_roles')
-        .select('role_key, expires_at')
-        .eq('user_id', parsed.data.advisorId)
-        .in('role_key', ['prof', 'chair']),
-      supabase
-        .from('advisor_assignments')
-        .select('advisor_id')
-        .eq('student_id', parsed.data.studentId)
-        .eq('is_primary', true)
-        .is('effective_to', null)
-        .maybeSingle(),
-    ])
+  const [
+    { data: studentProfile },
+    { data: advisorProfile },
+    { data: advisorRoles },
+    { data: currentPrimary },
+  ] = await Promise.all([
+    supabase
+      .from('profiles')
+      .select('id, status, org_id')
+      .eq('id', parsed.data.studentId)
+      .maybeSingle(),
+    supabase
+      .from('profiles')
+      .select('id, status, org_id')
+      .eq('id', parsed.data.advisorId)
+      .maybeSingle(),
+    admin
+      .from('user_roles')
+      .select('role_key, expires_at')
+      .eq('user_id', parsed.data.advisorId)
+      .in('role_key', ['prof', 'chair']),
+    supabase
+      .from('advisor_assignments')
+      .select('id, advisor_id')
+      .eq('student_id', parsed.data.studentId)
+      .eq('is_primary', true)
+      .is('effective_to', null)
+      .maybeSingle(),
+  ])
 
   if (!studentProfile) {
     return { ok: false, message: 'That scholar account could not be found.' }
   }
 
+  // The service-role audit row and the guide link follow the *student's* org.
+  // A chair of another org must not rewrite this scholar's guide (0060 §1/§3).
+  if (!sessionMayAdministerOrg(session, studentProfile.org_id)) {
+    return { ok: false, message: 'That scholar belongs to another organisation.' }
+  }
+
   if (!advisorProfile || advisorProfile.status !== 'active') {
     return { ok: false, message: 'The selected advisor must be an active account.' }
+  }
+
+  // A guide is faculty of the same org: linking a professor of another org
+  // would put this scholar's name in that org's advisee list.
+  if (
+    studentProfile.org_id &&
+    advisorProfile.org_id &&
+    advisorProfile.org_id !== studentProfile.org_id
+  ) {
+    return { ok: false, message: 'The selected advisor belongs to another organisation.' }
   }
 
   const hasLiveFacultyRole = (advisorRoles ?? []).some((row) => {
@@ -365,27 +391,49 @@ export async function assignAdvisor(input: unknown): Promise<ActionResult> {
     created_by: session.id,
   })
 
-  if (insertError) return { ok: false, message: insertError.message }
+  if (insertError) {
+    // The two writes are not one SQL transaction. Re-open the previous primary
+    // rather than leaving the scholar with no guide (M2).
+    if (currentPrimary) {
+      const { error: reopenError } = await supabase
+        .from('advisor_assignments')
+        .update({ effective_to: null })
+        .eq('id', currentPrimary.id)
 
-  await admin
-    .from('audit_log')
-    .insert({
-      actor_id: session.id,
-      actor_role: session.primaryRole,
-      action: 'advisor.assign',
-      entity_type: 'profile',
-      entity_id: parsed.data.studentId,
-      before: { advisor_id: currentPrimary?.advisor_id ?? null },
-      after: {
-        advisor_id: parsed.data.advisorId,
-        reason: parsed.data.reason,
-      },
-    })
-    .then(({ error: auditError }) => {
-      if (auditError) {
-        console.error('advisor.assign audit write failed:', auditError.message)
+      if (reopenError) {
+        console.error(
+          'advisor re-open after failed assignment failed:',
+          reopenError.message,
+        )
       }
-    })
+    }
+
+    return { ok: false, message: insertError.message }
+  }
+
+  const { error: auditError } = await admin.from('audit_log').insert({
+    actor_id: session.id,
+    actor_role: session.primaryRole,
+    action: 'advisor.assign',
+    entity_type: 'profile',
+    entity_id: parsed.data.studentId,
+    before: { advisor_id: currentPrimary?.advisor_id ?? null },
+    after: {
+      advisor_id: parsed.data.advisorId,
+      reason: parsed.data.reason,
+    },
+    // The audit row describes the scholar's record, so it carries the scholar's
+    // org - not the actor's active org (0060 §1).
+    org_id: studentProfile.org_id ?? (session.isSuperAdmin ? null : session.orgId),
+  })
+
+  if (auditError) {
+    console.error('advisor.assign audit write failed:', auditError.message)
+    return {
+      ok: true,
+      message: 'Advisor assigned. The audit entry could not be recorded.',
+    }
+  }
 
   return { ok: true, message: 'Advisor assigned.' }
 }
@@ -393,8 +441,7 @@ export async function assignAdvisor(input: unknown): Promise<ActionResult> {
 const recoverySchema = z.object({ userId: z.uuid() })
 
 type AccountAdministrator =
-  | { ok: true; session: SessionUser }
-  | { ok: false; message: string }
+  { ok: true; session: SessionUser } | { ok: false; message: string }
 
 /**
  * Shared gate for credential actions. Reset and resend are limited to the
@@ -414,7 +461,8 @@ async function loadAccountAdministrator(): Promise<AccountAdministrator> {
   if (!hasRequiredAal(session)) {
     return {
       ok: false,
-      message: 'Complete two-factor authentication (AAL2) before managing account credentials.',
+      message:
+        'Complete two-factor authentication (AAL2) before managing account credentials.',
     }
   }
 
@@ -426,8 +474,11 @@ type RecoveryPurpose = 'reset' | 'welcome'
 /**
  * Issues a single-use recovery link and emails it. No password is ever
  * generated, stored or returned to the caller: the person chooses their own.
+ * The issuance is audited (M10): a credential link must have a trace of who
+ * issued it and for whom.
  */
 async function sendRecoveryEmail(
+  actor: SessionUser,
   userId: string,
   purpose: RecoveryPurpose,
 ): Promise<ActionResult> {
@@ -439,11 +490,21 @@ async function sendRecoveryEmail(
   const admin = createAdminClient()
   const { data: profile } = await admin
     .from('profiles')
-    .select('email, full_name')
+    .select('email, full_name, org_id')
     .eq('id', parsed.data.userId)
     .maybeSingle()
 
   if (!profile) return { ok: false, message: 'Account not found.' }
+
+  // The service role reads any profile by id; the console may only issue a
+  // credential link for an account in an org it administers (0060 §3).
+  if (!sessionMayAdministerOrg(actor, profile.org_id)) {
+    return { ok: false, message: 'That account belongs to another organisation.' }
+  }
+
+  // The credential audit row describes the target account, so it carries the
+  // target's org; a platform account (NULL home org) stays a platform row.
+  const auditOrgId = profile.org_id ?? (actor.isSuperAdmin ? null : actor.orgId)
 
   const { data, error } = await admin.auth.admin.generateLink({
     type: 'recovery',
@@ -496,6 +557,30 @@ async function sendRecoveryEmail(
     }
   }
 
+  // The audit row is awaited, not floated: on a serverless runtime a detached
+  // promise can be dropped after the response (M10). A failure is reported in
+  // the message, never hidden.
+  const { error: auditError } = await createAdminClient()
+    .from('audit_log')
+    .insert({
+      actor_id: actor.id,
+      actor_role: actor.primaryRole,
+      action: isWelcome ? 'account.credential.welcome' : 'account.credential.reset',
+      entity_type: 'profile',
+      entity_id: parsed.data.userId,
+      before: null,
+      after: { email: profile.email, purpose },
+      org_id: auditOrgId,
+    })
+
+  if (auditError) {
+    console.error('credential audit write failed:', auditError.message)
+    return {
+      ok: true,
+      message: `${isWelcome ? 'Welcome email' : 'Reset link'} sent to ${profile.email}. The audit entry could not be recorded.`,
+    }
+  }
+
   return {
     ok: true,
     message: isWelcome
@@ -508,12 +593,12 @@ async function sendRecoveryEmail(
 export async function resetAccountPassword(userId: string): Promise<ActionResult> {
   const guard = await loadAccountAdministrator()
   if (!guard.ok) return { ok: false, message: guard.message }
-  return sendRecoveryEmail(userId, 'reset')
+  return sendRecoveryEmail(guard.session, userId, 'reset')
 }
 
 /** Super admin, chair or office: re-sends the welcome prompt as a recovery link. */
 export async function resendWelcomeEmail(userId: string): Promise<ActionResult> {
   const guard = await loadAccountAdministrator()
   if (!guard.ok) return { ok: false, message: guard.message }
-  return sendRecoveryEmail(userId, 'welcome')
+  return sendRecoveryEmail(guard.session, userId, 'welcome')
 }

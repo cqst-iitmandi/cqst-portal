@@ -26,15 +26,19 @@ no Dean/above academic approval in this domain.
 | Extend or end an assignment            |          Yes          |  Yes  |            No             |      Yes       |          No           |        No        |
 | See the assignment that grants access  |          Yes          |  Yes  |         As guide          |      Yes       |          Own          |       Own        |
 | Supervise an MTP/intern                |          Yes          |  Yes  | If named guide/supervisor |  Sees the org  |          No           |        No        |
-| Create a project                       |          Yes          |  Yes  |     Yes (self as PI)      | Yes, with a PI |          No           |        No        |
-| Nominate a project member              |          Yes          |  Yes  |    Own project (final)    | `pending` only |          No           |        No        |
-| Approve/end project membership         |          Yes          |  Yes  |        Own project        |       No       |          No           |        No        |
-| Create a group/project task            |          Yes          |  Yes  |            Yes            |      Yes       |       Self only       |    Self only     |
+| Create a project                       |      Action only      |  Yes  |     Yes (self as PI)      | Yes, with a PI |          No           |        No        |
+| Nominate a project member              |      Action only      |  Yes  |    Own project (final)    | `pending` only |          No           |        No        |
+| Approve/end project membership         |      Action only      |  Yes  |        Own project        |       No       |          No           |        No        |
+| Create a group/project task            |      Action only      |  Yes  |            Yes            |      Yes       |       Self only       |    Self only     |
 | Submit a progress report               |  No (not a scholar)   |  No   |            No             |       No       | Yes, in a live window |        No        |
-| Decide a progress report               |          Yes          |  Yes  | If guide for that scholar |      Yes       |          No           |        No        |
-| Form/manage a committee                |          Yes          |  Yes  | If guide for that scholar |      Yes       |          No           |        No        |
-| Add/remove committee members           |          Yes          |  Yes  |         If guide          |      Yes       |          No           |        No        |
+| Decide a progress report               |      Action only      |  Yes  | If guide for that scholar |      Yes       |          No           |        No        |
+| Form/manage a committee                |      Action only      |  Yes  | If guide for that scholar |      Yes       |          No           |        No        |
+| Add/remove committee members           |      Action only      |  Yes  |         If guide          |      Yes       |          No           |        No        |
 | Read a committee review link           | Anyone with the token |       |                           |                |                       |                  |
+
+"Action only" means the platform `super_admin` can call the action/database path but has no
+`/projects`, `/tasks`, `/progress` or `/admin/committees` page; those are member/academic-staff
+surfaces in `src/lib/access.ts`.
 
 The access boundary is exact: `btech`, `msc` and `intern` are the only role keys whose portal
 access depends on an assignment. Every other key — including `mtech`, `mtech_coursework`,
@@ -51,6 +55,7 @@ access depends on an assignment. Every other key — including `mtech`, `mtech_c
 | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `btech`, `msc`                      | A live `mtp_students` row **or** a live `internships` row, `status = active`, `starts_on ≤ today`, and `ends_on` null or `≥ today`. |
 | `intern`                            | A live `internships` row under the same date rule.                                                                                  |
+| `postdoc`, `project_staff`          | True while the grant is live, unless `profiles.tenure_end` is recorded and in the past. Another live programme/staff role outranks it. |
 | Any other role                      | True.                                                                                                                               |
 | No role at all                      | Left to the profile-status gate, so a newly created account awaiting its first grant is not locked out.                             |
 | Course role but every grant expired | False.                                                                                                                              |
@@ -83,7 +88,8 @@ The office does this in two steps for a course student, or one step for an exter
 - guide must be an active profile with a live `prof` or `chair` role;
 - one live MTP per student per term; dates must be ordered;
 - grants the course role (no expiry for `btech`/`msc`; the assignment dates are the boundary);
-- creates/updates the org membership with the assignment start/end;
+- creates/updates the org membership with the assignment start/end; a live programme role is never
+  narrowed by the assignment;
 - inserts `mtp_students` with org, student, guide, term, title, dates and `active`;
 - audits `student_access.mtp.create`.
 
@@ -101,12 +107,17 @@ The office does this in two steps for a course student, or one step for an exter
 ### 3.3 Extend and end
 
 - `extendAssignment` accepts an MTP or internship id and a new `ends_on` (≥ start). It updates the
-  assignment and the membership end. For an external internship it also extends the `intern`
-  role expiry. Only an active row can be extended. Audit `*.extend`.
-- `endAssignment` takes `complete` or `cancel`. It sets the row to `completed`/`cancelled` and
-  moves `ends_on` to today (or keeps an earlier end), closes the membership, and for an external
-  internship expires the `intern` role now. The record and the account are kept.
+  assignment and the membership end; the membership only ever extends, so a second live assignment
+  is not shortened. For an external internship it also extends the `intern` role expiry. Only an
+  active row can be extended. Audit `*.extend`.
+- `endAssignment` takes `complete` or `cancel`. It recomputes the membership from every *remaining*
+  live MTP/internship before writing the status: if one is still live the membership keeps its end
+  (or stays open-ended), and only the last assignment closes it today. A membership-sync failure
+  aborts the action, so the assignment and membership cannot drift apart. For an external
+  internship the `intern` role expires now. The record and the account are kept.
 - Nothing deletes a profile, a role, a membership or an assignment when access ends.
+- The database trigger `app.sync_student_membership_end()` applies the same rule, so a direct SQL
+  update cannot reproduce the old truncation.
 
 ### 3.4 Student and supervisor views
 
@@ -141,9 +152,15 @@ The office does this in two steps for a course student, or one step for an exter
   optional due date and group/project scope;
 - statuses `todo|in_progress|review|done`; optional submission note and URL;
 - a scholar may create only a task for themselves and cannot post to a group/project; staff may
-  create for a group/project and assign;
-- the board is visible to the group/project membership; the calendar shows non-done tasks with a
-  due date.
+  create for a group/project and assign. The insert policy is the rule, not only the action:
+  `created_by = auth.uid()` and either a group the caller belongs to or advises, a project the
+  caller belongs to or leads, or a personal task with `assigned_to` null/self (0026/0043);
+- a **shared** task (a group or project) is visible on the board; a **personal** task is visible
+  only to its creator or assignee. That narrowing lives in `src/lib/task-visibility.ts` and the
+  board query, and is applied again as a render predicate. RLS itself still lets office, chair and
+  super-admin select every task in the org (0045), so the board rule is a screen-level privacy
+  decision, not a new authority — a hand-written query is still possible for those roles;
+- the calendar shows non-done tasks with a due date, using the same shared-or-owned rule.
 
 ### 3.7 Committees
 
@@ -214,7 +231,7 @@ for a future control and for server-side use.
 | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `mtp_students`                                           | Student, guide, project, term, title, inclusive start/end, status; unique live row per (student, term).                                             |
 | `internships`                                            | Person, `external`/`internal`, supervisor, project, title, start/end, status, stipend, notes; unique live row per person; external requires an end. |
-| `org_memberships`                                        | Dated membership; its `effective_to` closes org access as well.                                                                                     |
+| `org_memberships`                                        | Dated membership; an assignment only extends it, and a close recomputes it from every live assignment.                                            |
 | `user_roles`                                             | Course role grant; `intern` carries an expiry, `btech`/`msc` do not.                                                                                |
 | `projects`, `project_members`                            | Project, PI, member role (`pi`/`co_pi`/`member`), status, joined/left.                                                                              |
 | `prof_groups`, `advisor_assignments`, `ta_guide_history` | Group, primary/co-guide history, TA-guide history.                                                                                                  |
@@ -268,6 +285,9 @@ channel/cap rules and the remaining CC limitation.
 | Internal internship without a live CQST student role | Refused; choose External.                                                                  |
 | Super-admin as student/intern                        | Refused.                                                                                   |
 | End date before start                                | Refused.                                                                                   |
+| Membership could not be updated                      | Refused before the assignment status changes; nothing drifts.                              |
+| Internal internship on a scholar                     | Allowed; it does not change the programme membership or the programme role.                |
+| Postdoc/project staff tenure recorded and past       | Access ends; another live programme/staff role still keeps it.                             |
 | Extend a closed assignment                           | Refused.                                                                                   |
 | End an already closed assignment                     | Refused.                                                                                   |
 | Student has no live assignment                       | Shell redirect to `/access-ended`; every app route redirects there.                        |
@@ -295,6 +315,8 @@ window's freeze; the office clears it through the Operations screen or `setRepor
 - **No stipend payment, invoice or disbursement.** `stipend_amount` is recorded for information.
 - **No MTP grading, rubric, thesis submission or viva workflow.**
 - **No internship completion certificate or NOC.**
+- **Tenure expiry is predicate-based, not a role edit.** A past `profiles.tenure_end` closes the
+  portal boundary; the `postdoc`/`project_staff` grant row itself is not deleted.
 - **`btech`/`msc` roles have no expiry.** Access is bounded by the assignment dates, not the role;
   the role row remains after the assignment ends.
 - **No automatic role cleanup.** An expired `intern` role remains with a past `expires_at`; RLS
@@ -339,9 +361,11 @@ yesterday`, it must not.
 9. **Project membership.** As office nominate a member: status `pending`. As PI approve: `active`.
    As office attempt to approve: refused. End the member; the row becomes inactive with a leaving
    date.
-10. **Tasks.** As a scholar create a task assigned to another person; refused. As a professor
-    create a group task; members see it and the assignee gets the in-app/digest notice. Move it
-    `todo → in_progress → review → done` and confirm the calendar drops done tasks.
+10. **Tasks and the personal-task rule.** As a scholar create a task assigned to another person;
+    refused. As a professor create a group task; members see it and the assignee gets the
+    in-app/digest notice. Move it `todo → in_progress → review → done` and confirm the calendar
+    drops done tasks. As office, open `/tasks`: a scholar's personal task must not appear, while
+    a group/project task must.
 11. **Committee.** Create a DC for a PhD and an APC for an M.Tech (per the shared mapping). Add one
     internal and one external member; both must receive an invite. Remove one and rotate the other
     token: the old link must 404 and the new one must show only approved reports.

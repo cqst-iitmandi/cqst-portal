@@ -4,8 +4,15 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 
 import { evaluateSlot } from '@/components/bookings/policy'
+import { bookingDay, bookingTimeRange } from '@/components/bookings/format'
+import {
+  hasMaterialMeetingChange,
+  meetingChangeKinds,
+  type MeetingSnapshot,
+} from '@/components/meetings/changes'
 import { createClient } from '@/lib/supabase/server'
 import { hasAnyRole } from '@/lib/rbac'
+import { canManageOrg, canManageOrgId } from '@/lib/authority'
 import { getSession } from '@/server/auth/session'
 import {
   profileRecipient,
@@ -31,8 +38,6 @@ import type { BookingWindow } from '@/server/services/booking-policy'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const CALLERS = ['prof', 'chair', 'office', 'super_admin'] as const
-/** Mirrors `meetings_update`: manages any meeting, not just their own. */
-const MANAGERS = ['office', 'chair', 'super_admin'] as const
 const MAX_DURATION_MS = 12 * 60 * 60 * 1000
 const START_GRACE_MS = 5 * 60 * 1000
 const EXISTING_WINDOW_MS = 3 * 60 * 60 * 1000
@@ -66,8 +71,106 @@ const createSchema = z.object({
   joinUrl: z.string().trim().max(500).optional(),
 })
 
-function isCaller(roles: readonly string[]): boolean {
-  return hasAnyRole(roles, CALLERS)
+const updateSchema = createSchema.extend({
+  meetingId: z.string().regex(UUID, 'That meeting could not be found.'),
+})
+
+type ServerSupabase = Awaited<ReturnType<typeof createClient>>
+
+interface RoomCheckOk {
+  ok: true
+  room: { id: string; name: string; buffer_minutes: number }
+}
+
+/**
+ * The same live conflict read the booking action uses, through the directory
+ * view, so the pre-flight answer and the insert/update error agree. The
+ * exclusion constraint still holds the final word.
+ *
+ * `ignoreBookingId` is the meeting's own hold: rescheduling meeting M from
+ * 10:00 to 10:30 in the same room must not be reported as a clash with M.
+ */
+async function checkRoomSlot(options: {
+  supabase: ServerSupabase
+  roomId: string
+  startsAt: string
+  endsAt: string
+  ignoreBookingId?: string | null
+}): Promise<RoomCheckOk | { ok: false; message: string }> {
+  const start = Date.parse(options.startsAt)
+  const end = Date.parse(options.endsAt)
+
+  const { data: room } = await options.supabase
+    .from('rooms')
+    .select('id, name, buffer_minutes, active')
+    .eq('id', options.roomId)
+    .maybeSingle()
+
+  if (!room || !room.active) {
+    return { ok: false, message: 'That room is not available.' }
+  }
+
+  const horizonStart = new Date(start - EXISTING_WINDOW_MS).toISOString()
+  const horizonEnd = new Date(end + EXISTING_WINDOW_MS).toISOString()
+
+  const [{ data: bookings }, { data: blocks }] = await Promise.all([
+    options.supabase
+      .from('hall_booking_directory')
+      .select('id, room_id, starts_at, ends_at, status, title, ref')
+      .eq('room_id', room.id)
+      .in('status', ['requested', 'confirmed'])
+      .lt('starts_at', horizonEnd)
+      .gt('ends_at', horizonStart),
+    options.supabase
+      .from('room_blocks')
+      .select('id, room_id, starts_at, ends_at, reason')
+      .eq('room_id', room.id)
+      .lt('starts_at', horizonEnd)
+      .gt('ends_at', horizonStart),
+  ])
+
+  const existing: BookingWindow[] = [
+    ...(bookings ?? [])
+      .filter((row) => row.id !== options.ignoreBookingId)
+      .map((row) => ({
+        id: row.id,
+        roomId: row.room_id,
+        startsAt: row.starts_at,
+        endsAt: row.ends_at,
+        status: row.status,
+        purpose: row.title,
+        reference: row.ref ?? undefined,
+      })),
+    ...(blocks ?? []).map((block) => ({
+      id: `block-${block.id}`,
+      roomId: block.room_id,
+      startsAt: block.starts_at,
+      endsAt: block.ends_at,
+      status: 'confirmed' as const,
+      purpose: `Room blocked — ${block.reason}`,
+    })),
+  ]
+
+  const verdict = evaluateSlot(
+    { roomId: room.id, startsAt: options.startsAt, endsAt: options.endsAt },
+    existing,
+    room.buffer_minutes,
+  )
+
+  if (!verdict.ok) {
+    return { ok: false, message: verdict.message ?? 'That room is taken.' }
+  }
+
+  return { ok: true, room }
+}
+
+function isCaller(session: {
+  roles: readonly string[]
+  isSuperAdmin: boolean
+  isOrgOffice: boolean
+  isOrgChair: boolean
+}): boolean {
+  return hasAnyRole(session.roles, CALLERS) || canManageOrg(session)
 }
 
 function isHttpUrl(value: string): boolean {
@@ -102,6 +205,29 @@ function readMeetingPayload(value: unknown): CreateMeetingPayload | null {
   }
 }
 
+interface UpdateMeetingPayload extends CreateMeetingPayload {
+  added: string[]
+  removed: string[]
+}
+
+function readUuidList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((entry): entry is string => typeof entry === 'string')
+}
+
+/** `app.update_meeting` also returns the invitee diff the mails are built from. */
+function readUpdatePayload(value: unknown): UpdateMeetingPayload | null {
+  const base = readMeetingPayload(value)
+  if (!base) return null
+
+  const record = value as Record<string, unknown>
+  return {
+    ...base,
+    added: readUuidList(record['added']),
+    removed: readUuidList(record['removed']),
+  }
+}
+
 export async function createMeeting(formData: FormData): Promise<MeetingActionResult> {
   const session = await getSession()
   if (!session) {
@@ -110,7 +236,7 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
   if (session.status !== 'active') {
     return { ok: false, message: 'Only active members can call a meeting.' }
   }
-  if (!isCaller(session.roles)) {
+  if (!isCaller(session)) {
     return {
       ok: false,
       message: 'Only faculty and staff can call a meeting.',
@@ -204,72 +330,21 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
   let roomName: string | null = null
 
   if (parsed.data.roomId) {
-    const { data: room } = await supabase
-      .from('rooms')
-      .select('id, name, buffer_minutes, active')
-      .eq('id', parsed.data.roomId)
-      .maybeSingle()
+    const roomCheck = await checkRoomSlot({
+      supabase,
+      roomId: parsed.data.roomId,
+      startsAt: parsed.data.startsAt,
+      endsAt: parsed.data.endsAt,
+    })
 
-    if (!room || !room.active) {
-      return { ok: false, message: 'That room is not available.' }
-    }
-
-    roomName = room.name
-
-    // The same conflict read the booking action uses, through the directory
-    // view, so a pre-flight answer and the insert error agree. The exclusion
-    // constraint still holds the final word.
-    const horizonStart = new Date(start - EXISTING_WINDOW_MS).toISOString()
-    const horizonEnd = new Date(end + EXISTING_WINDOW_MS).toISOString()
-
-    const [{ data: bookings }, { data: blocks }] = await Promise.all([
-      supabase
-        .from('hall_booking_directory')
-        .select('id, room_id, starts_at, ends_at, status, title, ref')
-        .eq('room_id', room.id)
-        .in('status', ['requested', 'confirmed'])
-        .lt('starts_at', horizonEnd)
-        .gt('ends_at', horizonStart),
-      supabase
-        .from('room_blocks')
-        .select('id, room_id, starts_at, ends_at, reason')
-        .eq('room_id', room.id)
-        .lt('starts_at', horizonEnd)
-        .gt('ends_at', horizonStart),
-    ])
-
-    const existing: BookingWindow[] = [
-      ...(bookings ?? []).map((row) => ({
-        id: row.id,
-        roomId: row.room_id,
-        startsAt: row.starts_at,
-        endsAt: row.ends_at,
-        status: row.status,
-        purpose: row.title,
-        reference: row.ref ?? undefined,
-      })),
-      ...(blocks ?? []).map((block) => ({
-        id: `block-${block.id}`,
-        roomId: block.room_id,
-        startsAt: block.starts_at,
-        endsAt: block.ends_at,
-        status: 'confirmed' as const,
-        purpose: `Room blocked — ${block.reason}`,
-      })),
-    ]
-
-    const verdict = evaluateSlot(
-      { roomId: room.id, startsAt: parsed.data.startsAt, endsAt: parsed.data.endsAt },
-      existing,
-      room.buffer_minutes,
-    )
-
-    if (!verdict.ok) {
+    if (!roomCheck.ok) {
       return {
         ok: false,
-        message: `${verdict.message ?? 'That room is taken.'} Pick another time or hold the meeting online.`,
+        message: `${roomCheck.message} Pick another time or hold the meeting online.`,
       }
     }
+
+    roomName = roomCheck.room.name
   }
 
   // One transaction: hold, meeting and invitees.
@@ -364,6 +439,393 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
   return { ok: true, id: meeting.id }
 }
 
+/**
+ * Change a scheduled meeting in place: time, room, title, agenda, join link or
+ * the guest list. Cancelling and recreating was the only option before 0063,
+ * and it mailed everyone "cancelled" and threw away their RSVPs.
+ *
+ * The database does the whole edit in one transaction (`app.update_meeting`):
+ * the meeting, its hall hold and the invitee diff. This action repeats the
+ * authority and the room pre-check so a refusal is a sentence rather than a
+ * silent rollback, then mails only what actually changed.
+ */
+export async function updateMeeting(
+  formData: FormData,
+): Promise<MeetingActionResult> {
+  const session = await getSession()
+  if (!session) {
+    return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only active members can change a meeting.' }
+  }
+  if (!isCaller(session)) {
+    return {
+      ok: false,
+      message: 'Only faculty and staff can change a meeting.',
+    }
+  }
+
+  const roomRaw = String(formData.get('roomId') ?? '').trim()
+  const joinRaw = String(formData.get('joinUrl') ?? '').trim()
+
+  const parsed = updateSchema.safeParse({
+    meetingId: String(formData.get('meetingId') ?? ''),
+    title: String(formData.get('title') ?? ''),
+    agenda: String(formData.get('agenda') ?? '').trim() || undefined,
+    startsAt: String(formData.get('startsAt') ?? ''),
+    endsAt: String(formData.get('endsAt') ?? ''),
+    roomId: roomRaw || undefined,
+    joinUrl: joinRaw || undefined,
+  })
+
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? 'Check the form.',
+    }
+  }
+
+  const start = Date.parse(parsed.data.startsAt)
+  const end = Date.parse(parsed.data.endsAt)
+
+  if (end <= start) {
+    return { ok: false, message: 'The end time must be after the start time.' }
+  }
+  if (end - start > MAX_DURATION_MS) {
+    return {
+      ok: false,
+      message: 'A single meeting may run for at most 12 hours.',
+    }
+  }
+
+  if (parsed.data.joinUrl && !isHttpUrl(parsed.data.joinUrl)) {
+    return {
+      ok: false,
+      message: 'The join link must start with http:// or https://.',
+    }
+  }
+
+  const rawInvitees = formData
+    .getAll('invitee')
+    .map((value) => String(value).trim())
+    .filter((value) => value.length > 0)
+
+  const inviteeIds = [...new Set(rawInvitees)]
+
+  if (inviteeIds.length > MAX_INVITEES) {
+    return {
+      ok: false,
+      message: `Invite at most ${MAX_INVITEES} people.`,
+    }
+  }
+
+  if (inviteeIds.some((id) => !UUID.test(id))) {
+    return { ok: false, message: 'One of the invitees could not be recognised.' }
+  }
+
+  const guestIds = inviteeIds.filter((id) => id !== session.id)
+
+  const supabase = await createClient()
+
+  const { data: meeting } = await supabase
+    .from('meetings')
+    .select(
+      'id, ref, title, agenda, starts_at, ends_at, room_id, join_url, status, called_by, room_booking_id, org_id',
+    )
+    .eq('id', parsed.data.meetingId)
+    .maybeSingle()
+
+  if (!meeting) {
+    return { ok: false, message: 'That meeting could not be found.' }
+  }
+  if (
+    meeting.called_by !== session.id &&
+    !canManageOrgId(session, meeting.org_id)
+  ) {
+    return { ok: false, message: 'You cannot change this meeting.' }
+  }
+  if (meeting.status !== 'scheduled') {
+    return { ok: false, message: 'Only a scheduled meeting can be changed.' }
+  }
+
+  // An in-progress meeting may be corrected (agenda, guest list) but not moved
+  // into the past. A new start must still be ahead of the clock.
+  if (start < Date.now() - START_GRACE_MS && start !== Date.parse(meeting.starts_at)) {
+    return { ok: false, message: 'Choose a start time in the future.' }
+  }
+
+  if (guestIds.length > 0) {
+    const { data: people, error } = await supabase
+      .from('directory')
+      .select('id')
+      .in('id', guestIds)
+
+    if (error) {
+      console.error('updateMeeting invitee lookup failed', error.message)
+      return { ok: false, message: 'The invitee list could not be checked.' }
+    }
+
+    if ((people ?? []).length !== guestIds.length) {
+      return {
+        ok: false,
+        message: 'One or more invitees are no longer active members.',
+      }
+    }
+  }
+
+  let roomName: string | null = null
+
+  if (parsed.data.roomId) {
+    const roomCheck = await checkRoomSlot({
+      supabase,
+      roomId: parsed.data.roomId,
+      startsAt: parsed.data.startsAt,
+      endsAt: parsed.data.endsAt,
+      ignoreBookingId: meeting.room_booking_id,
+    })
+
+    if (!roomCheck.ok) {
+      return {
+        ok: false,
+        message: `${roomCheck.message} Pick another time or hold the meeting online.`,
+      }
+    }
+
+    roomName = roomCheck.room.name
+  }
+
+  const { data, error } = await supabase.rpc('update_meeting', {
+    p_meeting_id: meeting.id,
+    p_title: parsed.data.title,
+    p_agenda: parsed.data.agenda ?? null,
+    p_starts_at: new Date(start).toISOString(),
+    p_ends_at: new Date(end).toISOString(),
+    p_room_id: parsed.data.roomId ?? null,
+    p_join_url: parsed.data.joinUrl ?? null,
+    p_invitees: guestIds,
+  })
+
+  if (error) {
+    if (error.code === '23P01') {
+      return {
+        ok: false,
+        message:
+          'That room was booked or blocked for the selected window. Nothing was changed; pick another time.',
+      }
+    }
+    if (error.code === '42501' || error.code === '28000') {
+      return { ok: false, message: 'You cannot change this meeting.' }
+    }
+    if (error.code === '22023') {
+      return { ok: false, message: error.message }
+    }
+    if (error.code === 'P0002') {
+      return { ok: false, message: 'That meeting could not be found.' }
+    }
+    console.error('updateMeeting failed', error.message)
+    return { ok: false, message: 'The meeting could not be saved. Try again.' }
+  }
+
+  const updated = readUpdatePayload(data)
+  if (!updated) {
+    console.error('updateMeeting returned an unexpected payload')
+    return { ok: false, message: 'The meeting could not be saved. Try again.' }
+  }
+
+  revalidatePath('/bookings')
+  revalidatePath('/meetings')
+  revalidatePath(`/meetings/${updated.id}`)
+  revalidatePath('/calendar')
+
+  // Mail only the difference: the whole guest list for a moved meeting, the
+  // newly added people with a fresh invitation, and the removed people so they
+  // stop turning up. Best-effort, after the commit.
+  try {
+    const before: MeetingSnapshot = {
+      title: meeting.title,
+      agenda: meeting.agenda,
+      startsAt: meeting.starts_at,
+      endsAt: meeting.ends_at,
+      roomId: meeting.room_id,
+      joinUrl: meeting.join_url,
+    }
+    const after: MeetingSnapshot = {
+      title: parsed.data.title,
+      agenda: parsed.data.agenda ?? null,
+      startsAt: new Date(start).toISOString(),
+      endsAt: new Date(end).toISOString(),
+      roomId: parsed.data.roomId ?? null,
+      joinUrl: parsed.data.joinUrl ?? null,
+    }
+
+    const changes = meetingChangeKinds(before, after)
+    const when = `${bookingDay(after.startsAt)} · ${bookingTimeRange(after.startsAt, after.endsAt)} IST`
+    const holdConfirmed = updated.room_hold_status === 'confirmed'
+    const where = roomName
+      ? holdConfirmed
+        ? `Room: ${roomName} (held for this meeting)`
+        : `Room requested: ${roomName}. The office confirms the room separately.`
+      : after.joinUrl
+        ? 'The meeting is online; the join link is on the meeting page.'
+        : 'No room is set; the venue is to be confirmed.'
+
+    const diffLines: string[] = []
+    if (changes.includes('title')) diffLines.push(`New title: ${after.title}`)
+    if (changes.includes('time')) diffLines.push(`When: ${when}`)
+    if (changes.includes('room') || changes.includes('link')) diffLines.push(where)
+
+    const subjectTag = updated.ref ?? meeting.ref
+
+    const [currentInviteeRows, caller] = await Promise.all([
+      supabase
+        .from('meeting_invitees')
+        .select('user_id')
+        .eq('meeting_id', updated.id),
+      profileRecipient(session.id),
+    ])
+
+    const addedSet = new Set(updated.added)
+
+    const unchangedIds = [
+      ...new Set(
+        (currentInviteeRows.data ?? [])
+          .map((row) => row.user_id)
+          .filter((id) => !addedSet.has(id)),
+      ),
+    ]
+
+    if (hasMaterialMeetingChange(changes) && diffLines.length > 0) {
+      const updateRecipientIds = [
+        ...unchangedIds,
+        ...(meeting.called_by !== session.id ? [meeting.called_by] : []),
+      ]
+      const recipients = await profileRecipients(updateRecipientIds)
+
+      await sendPortalEmail({
+        to: recipients.map((recipient) => ({
+          email: recipient.email,
+          name: recipient.name,
+        })),
+        subject: subjectTag
+          ? `[CQST/${subjectTag}] Meeting updated`
+          : '[CQST] Meeting updated',
+        eyebrow: 'Meeting updated',
+        reference: subjectTag,
+        paragraphs: [
+          `${caller?.name ?? 'The organiser'} changed "${after.title}".`,
+          ...diffLines,
+          'Your reply stands. If the new time does not suit you, open the meeting and answer again.',
+        ],
+        action: { label: 'Open meeting', path: `/meetings/${updated.id}` },
+        template: 'meeting-updated',
+        // The notification policy owns the event keys; a meeting change is the
+        // same immediate workflow class as an invitation, so it reuses that
+        // envelope instead of inventing a policy key from this domain.
+        eventKey: 'meeting.invite',
+        entityType: 'meeting',
+        entityId: updated.id,
+      })
+    }
+
+    if (updated.added.length > 0) {
+      const added = await profileRecipients(updated.added)
+      await sendPortalEmail({
+        to: added.map((recipient) => ({
+          email: recipient.email,
+          name: recipient.name,
+        })),
+        subject: subjectTag
+          ? `[CQST/${subjectTag}] Meeting invitation`
+          : '[CQST] Meeting invitation',
+        eyebrow: 'Meeting invitation',
+        reference: subjectTag,
+        paragraphs: [
+          `${caller?.name ?? 'A CQST member'} added you to "${after.title}" for ${when} IST.`,
+          where,
+          ...(after.agenda ? [`Agenda: ${after.agenda}`] : []),
+          'Open the meeting page to accept, decline or mark tentative.',
+        ],
+        action: { label: 'Open meeting', path: `/meetings/${updated.id}` },
+        template: 'meeting-invitation',
+        eventKey: 'meeting.invite',
+        entityType: 'meeting',
+        entityId: updated.id,
+      })
+    }
+
+    if (updated.removed.length > 0) {
+      const removed = await profileRecipients(updated.removed)
+      await sendPortalEmail({
+        to: removed.map((recipient) => ({
+          email: recipient.email,
+          name: recipient.name,
+        })),
+        subject: subjectTag
+          ? `[CQST/${subjectTag}] Removed from the guest list`
+          : '[CQST] Removed from the guest list',
+        eyebrow: 'Meeting updated',
+        reference: subjectTag,
+        paragraphs: [
+          `You are no longer on the guest list for "${after.title}" on ${when} IST.`,
+          `If that is unexpected, ask ${caller?.name ?? 'the organiser'} for a fresh invitation.`,
+        ],
+        action: { label: 'Open meetings', path: '/meetings' },
+        template: 'meeting-updated',
+        eventKey: 'meeting.invite',
+        entityType: 'meeting',
+        entityId: updated.id,
+      })
+    }
+  } catch {
+    // Notifications are best-effort.
+  }
+
+  return { ok: true, id: updated.id }
+}
+
+/**
+ * Close a meeting that has already ended. `completed` was declared by the
+ * schema but never written, so past meetings stayed `scheduled` for ever and
+ * the hall kept no record. The RPC closes the meeting and its hold together, and
+ * refuses a future session.
+ */
+export async function completeMeeting(id: string): Promise<ActionResult> {
+  const session = await getSession()
+  if (!session) {
+    return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Your account is not active.' }
+  }
+  if (!UUID.test(id)) {
+    return { ok: false, message: 'That meeting could not be found.' }
+  }
+
+  const supabase = await createClient()
+  const { error } = await supabase.rpc('complete_meeting', { p_meeting_id: id })
+
+  if (error) {
+    if (error.code === 'P0002') {
+      return { ok: false, message: 'That meeting could not be found.' }
+    }
+    if (error.code === '42501') {
+      return { ok: false, message: 'You cannot close this meeting.' }
+    }
+    if (error.code === '22023') {
+      return { ok: false, message: error.message }
+    }
+    console.error('completeMeeting failed', error.message)
+    return { ok: false, message: 'The meeting could not be closed. Try again.' }
+  }
+
+  revalidatePath('/meetings')
+  revalidatePath(`/meetings/${id}`)
+  revalidatePath('/bookings')
+  revalidatePath('/calendar')
+  return { ok: true }
+}
+
 export async function respondToMeeting(
   meetingId: string,
   response: MeetingResponseChoice,
@@ -438,14 +900,14 @@ export async function cancelMeeting(id: string): Promise<ActionResult> {
 
   const { data: meeting } = await supabase
     .from('meetings')
-    .select('id, ref, title, starts_at, ends_at, called_by, status, room_booking_id')
+    .select('id, ref, title, starts_at, ends_at, called_by, status, room_booking_id, org_id')
     .eq('id', id)
     .maybeSingle()
 
   if (!meeting) {
     return { ok: false, message: 'That meeting could not be found.' }
   }
-  if (meeting.called_by !== session.id && !hasAnyRole(session.roles, MANAGERS)) {
+  if (meeting.called_by !== session.id && !canManageOrgId(session, meeting.org_id)) {
     return { ok: false, message: 'You cannot cancel this meeting.' }
   }
   if (meeting.status !== 'scheduled') {

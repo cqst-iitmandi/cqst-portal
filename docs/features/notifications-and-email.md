@@ -26,9 +26,9 @@ what the portal actually does. Where they diverge, §6 and §8 say so.
 | See and read own notifications                         |     Yes     |      Yes       |         Yes          |      Yes       |      Yes      |
 | Change own channel preferences                         |     Yes     |      Yes       |         Yes          |      Yes       |      Yes      |
 | Fan out an in-app notification to up to 500 recipients |     Yes     | Yes (org seat) |          No          | Yes (org seat) |      No       |
-| Publish an announcement                                |     Yes     |      Yes       | To own advisees only |      Yes       |      No       |
-| Broadcast to the whole centre                          |     Yes     |      Yes       |          No          |      Yes       |      No       |
-| Pin an announcement                                    |     Yes     |      Yes       |          No          |       No       |      No       |
+| Publish an announcement                                | Changelog only |   Yes       | To own advisees only |      Yes       |      No       |
+| Broadcast to the whole centre                          | Changelog only |   Yes       |          No          |      Yes       |      No       |
+| Pin an announcement                                    | Action only |      Yes       |          No          |       No       |      No       |
 | Publish a platform changelog                           |     Yes     |       No       |          No          |       No       |      No       |
 | Change another person's preferences                    |     No      |       No       |          No          |       No       |      No       |
 
@@ -65,7 +65,9 @@ domain action
         │     └─ digest  → notification_digest_queue
         ├─ queueAndSendEmail(...) → email_outbox row per recipient transition
         └─ best-effort immediate provider send
-              ├─ ≤ 5 recipients: one message, recipients in To
+              ├─ unsubscribable: one message per recipient, each with its own
+              │     List-Unsubscribe / List-Unsubscribe-Post link
+              ├─ ≤ 5 recipients: one message, recipients in To, seat in CC
               └─ > 5 recipients: platform identity in To, audience in Bcc, 40 per message
                     └─ on failure / no provider: stays queued for /api/cron/dispatch
 ```
@@ -87,13 +89,13 @@ class and coalescing window. The classes:
 
 | Class           | Meaning                                              | Examples                                                                                                    |
 | --------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `never`         | In-app only                                          | Chat, compute progress, routine booking confirmation, onboarding received / office review                   |
+| `never`         | In-app only                                          | Chat, compute progress, routine booking confirmation                                                      |
 | `digest`        | Digest only, usually opt-in                          | Announcements, event published/cancelled, task assigned, deadline reminders, changelog                      |
-| `workflow`      | Formal workflow mail; unsubscribable                 | Leave/claim submitted, approval waiting, meeting invitation, booking request, minutes submitted, bug report |
+| `workflow`      | Formal workflow mail; unsubscribable                 | Leave/claim submitted, approval waiting, meeting invitation, booking request, minutes submitted, bug report, onboarding office review |
 | `decision`      | Formal decision record; cannot be unsubscribed       | Leave/claim/minutes decision                                                                                |
 | `statutory`     | Office/deadline notice; bypasses cap and quiet hours | Academic calendar notice, freeze warning                                                                    |
 | `security`      | Security alert; bypasses cap and quiet hours         | Role/seat change, sign-in/security alert                                                                    |
-| `transactional` | Account recovery / OTP; bypasses everything          | `account.otp`, `account.recovery`                                                                           |
+| `transactional` | Account recovery / OTP; bypasses everything          | `account.otp`, `account.recovery`, onboarding acknowledgement                                              |
 
 The template→event map (`TEMPLATE_EVENT_KEYS`) is what lets existing call sites keep passing a
 template name such as `leave-decision` while the policy engine applies the right class. Every
@@ -109,11 +111,12 @@ not a morning digest), `bug-report` → `system.bug-report` and `academic-calend
 | Daily non-statutory email cap | chair 15, office 30, prof 10, super_admin 10, scholar 5, other 5                                 |
 | Quiet hours                   | 20:00–08:00 IST; non-exempt mail waits for the next 08:00                                        |
 | Coalescing                    | Same event key to the same person within 5 minutes is **folded into a digest item**, not dropped |
-| Dedupe                        | `email_outbox.idempotency_key` unique; `notifications (user_id, event_key)` unique               |
+| Dedupe                        | `email_outbox.idempotency_key` unique; `notifications (org_id, user_id, event_key)` unique (0072) |
 | Dedupe identity               | event + recipient + **record transition** (record id + fingerprint of subject/body + attempt)    |
 | Digest slot                   | Every 15 minutes while awake; otherwise 08:00 IST                                                |
 | Recipient cap                 | 500 per event; provider message 40; BCC above 5 recipients                                       |
 | Suppression                   | A hard-bounced address gets no further mail; in-app delivery continues                           |
+| Unsubscribe                   | Routine mail carries a signed one-click link; the opt-out is durable and never blocks a decision  |
 | External recipient            | Email is the only channel; a digest-only opt-in event is skipped                                 |
 
 A cap breach delays the message, never drops it: a person with the digest on receives it in the
@@ -129,8 +132,16 @@ three messages, while a retried action is still one row (audit 06 C1).
 - A row is created for every portal recipient whose plan allows in-app.
 - Decision and security categories cannot turn in-app off; the preference action forces them on.
 - `/notifications` lists newest first, filters all/unread/category, and lets the person mark one or
-  all read. The list currently has no cursor control (see §8).
-- The bell count is a real `count(*)` of unread own rows; `99+` above 99.
+  all read. “Load older” follows a `created_at` keyset cursor, so a person with more than one page
+  can reach every row.
+- Office, chair and the platform owner also see aggregate delivery counts. `queued` is the live
+  backlog; `sent`, `failed`, `suppressed` are the last seven days; `bounced` comes from
+  `email_events` over the same window. The panel is counts only: no address, subject or body.
+- The bell count is a real `count(*)` of unread own rows, painted from the layout on first render
+  and refreshed by `GET /api/notifications/count`. The handler is per-user, returns `401` for an
+  anonymous caller, `503` rather than a false zero on a failed read, and answers `304` against a
+  per-person `ETag`; the client polls one minute while visible, backs off to five minutes at zero,
+  and does not fetch while the tab is hidden. `99+` is the badge label above 99.
 - Office/chair do **not** get a role-based branch to read someone else's notifications. RLS allows
   only `user_id = auth.uid()`.
 
@@ -180,6 +191,9 @@ three messages, while a retried action is still one row (audit 06 C1).
   the platform owner) get an in-app alert with the address masked. No mail is sent to the office
   about a broken mailbox.
 - Retryable failures stay `failed` and are retried by the dispatcher up to five attempts.
+- A routine unsubscribe is **not** a suppression: it is a preference plus a durable
+  `email_unsubscribes` row. Pending routine outbox rows and the pending digest are stopped at the
+  click; a decision or security row is untouched.
 - There is no provider webhook ingestion: `bounced`/`complained` are recorded from the synchronous
   send result, not from a feedback loop.
 
@@ -187,7 +201,7 @@ three messages, while a retried action is still one row (audit 06 C1).
 
 | Route                                                     | Purpose                                                           | Actions / reads                                                                                                                               |
 | --------------------------------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/notifications` — `src/app/(app)/notifications/page.tsx` | List, filter, mark read                                           | `listNotifications`, `markNotificationRead`, `markAllNotificationsRead`, `getUnreadNotificationCount` (`src/server/actions/notifications.ts`) |
+| `/notifications` — `src/app/(app)/notifications/page.tsx` | List, filter, mark read, paged | `listNotifications`, `markNotificationRead`, `markAllNotificationsRead`, `getUnreadNotificationCount`, `getDeliveryMetrics` (`src/server/actions/notifications.ts`) |
 | `/settings`                                               | One channel matrix per category                                   | `readNotificationPreferences` / `updateNotificationPreferences` (`notifications.ts`); `signOutEverywhereAction` (`profile.ts`)                |
 | `/announcements`                                          | List, publish/archive, detail                                     | `createAnnouncement`, `updateAnnouncement`, `publishAnnouncement`, `archiveAnnouncement` (`src/server/actions/announcements.ts`)              |
 | `/announcements/new`                                      | Authoring form                                                    | `createAnnouncement`                                                                                                                          |
@@ -196,6 +210,8 @@ three messages, while a retried action is still one row (audit 06 C1).
 | `/api/cron/dispatch`                                      | Digest drain + outbox dispatcher (`CRON_SECRET`)                  | `processEmailOutbox(20)` (`src/server/email/queue.ts`)                                                                                        |
 | `/api/cron/inbound`                                       | IMAP connectivity probe (`CRON_SECRET`)                           | `getInboundProvider().fetchSince(null, 1)`; stores nothing                                                                                    |
 | `/api/action`                                             | Signed leave decision (GET confirm / POST commit)                 | `src/app/api/action/route.ts`                                                                                                                 |
+| `/api/unsubscribe`                                        | One-click unsubscribe (GET describes, POST opts out)              | `src/app/api/unsubscribe/route.ts`; `src/server/email/unsubscribe.ts`                                                                          |
+| `/api/notifications/count`                                | Unread count for the bell (`ETag`/`304`, `401`/`503`)             | `src/app/api/notifications/count/route.ts`; `src/lib/notification-bell.ts`                                                                     |
 | `/api/mail/probe`                                         | End-to-end mail test (`MAIL_PROBE_SECRET`, allowlist, rate limit) | `src/app/api/mail/probe/route.ts`                                                                                                             |
 | `/api/email-preview/[template]`                           | Render a template sample (`EMAIL_PREVIEW_SECRET`)                 | `src/app/api/email-preview/[template]/route.ts`                                                                                               |
 | `/api/push/subscribe`                                     | Store a browser push subscription                                 | `src/app/api/push/subscribe/route.ts`                                                                                                         |
@@ -216,7 +232,8 @@ the platform changelog are the user-facing composition surfaces.
 | `email_outbox`                                                         | One row per recipient transition: template, subject, payload, idempotency key, status, attempts, schedule, error.                                                             |
 | `email_events`                                                         | Delivery history per address: sent, failed, bounced, suppressed, deferred. Worker-only.                                                                                       |
 | `email_suppressions`                                                   | Suppressed addresses with org, reason, source and timestamp; a gate before every send.                                                                                        |
-| `email_action_tokens`                                                  | Single-use leave-decision nonce, stage, approver, decision, expiry, `used_at`.                                                                                                |
+| `email_unsubscribes`                                                   | Durable routine-email opt-out from the one-click link; read as a gate and never written by a client.                                                                          |
+| `email_action_tokens`                                                  | Single-use leave-decision nonce, stage, approver, decision, expiry, `used_at`. The table and `/api/action` are present but **dormant**: no call site mints a token.             |
 | `digests`, `digest_preferences`                                        | Digest records and the retired daily/weekly preference table. The settings page no longer reads it; the legacy read/update actions remain in `profile.ts` but have no caller. |
 | `email_messages`, `email_threads`, `email_attachments`, `email_triage` | Email ledger/triage schema. No current UI or runtime writes the ledger; the inbound route is a probe.                                                                         |
 | `announcements`, `announcement_targets`, `announcement_reads`          | Announcement, audience targets, read state.                                                                                                                                   |
@@ -234,6 +251,8 @@ RLS:
   applied (see §8).
 - `email_events`: no client policy at all; service-role writes and operations reads only.
 - `email_suppressions`: office/chair/super-admin may read; the service role writes.
+- `email_unsubscribes`: office/chair/super-admin may read the audit trail; the service role writes
+  and the settings action clears a person's own row after an explicit re-enable.
 - Announcement read/write: audience-aware via `app.can_view_announcement`, org-scoped; the
   changelog policies are super-admin-only for write and any member for a published changelog.
 - Audit rows are hash-chained; see [data-and-security.md](./data-and-security.md).
@@ -268,11 +287,17 @@ The intended hierarchy is defined in `src/lib/notification-policy.ts` (`RECIPIEN
   that it calls `buildBroadcastMessages` with the platform identity in `To` and the audience in
   `Bcc`, at most 40 recipients per provider message. Announcements, event mail and academic
   notices can no longer disclose the audience list.
-- **CC is not populated.** `recipientPlanFor()` still has **no runtime caller**. The To/CC/BCC table
-  is policy data; only the BCC half is realised, and it is decided by recipient count rather than
-  by role.
-- `src/server/email/compose.ts` contains an older To/CC leave composition; the live workflow uses
-  `sendPortalEmail`, not `compose.ts`.
+- **CC carries the seat roles.** `src/server/email/cc.ts` reads the event's plan and adds a
+  resolvable `office_seat`/`chair_seat` holder to `CC`, deduplicated against `To`. A guide,
+  applicant, invitee or audience is known only to the call site and is not guessed, so the `CC`
+  column is applied for the seat slots and left to the caller for person slots. Two events are
+  excluded because their copy is conditional on record context (`meeting.invite` — chair for an
+  org meeting; `system.bug-report` — office for a school-impacting incident): the call site decides
+  those.
+- **One-click unsubscribe is live.** Routine mail carries `List-Unsubscribe` and
+  `List-Unsubscribe-Post`; `/api/unsubscribe` acts without a session, and the durable
+  `email_unsubscribes` row plus preference rows stop later routine mail. Decision, security and
+  statutory mail ignores the opt-out and keeps sending.
 - **Recipients are seat-aware.** Every caller resolves the office, chair, guide, committee, group
   and project audience through `src/server/email/recipients.ts`. A live seat holder wins; the legacy
   global role is a bridge only while no live seat row exists; a vacant seat falls back to the same
@@ -286,9 +311,9 @@ Adopted rules that **are** enforced by code:
 
 - Only active profiles are resolved; an external email is addressed directly.
 - One message per (event, recipient, record transition) via the outbox idempotency key.
-- Non-statutory mail links to `/settings#notifications`; decision/security/statutory mail cannot be
-  switched off. The link requires a signed-in session; there is no one-click tokenised unsubscribe
-  endpoint and no `List-Unsubscribe` header.
+- Non-statutory mail carries a signed one-click unsubscribe header and links to
+  `/settings#notifications`; decision/security/statutory mail cannot be switched off. Both the
+  header and the settings page are available; the header does not require a session.
 - No body carries a balance, diagnosis, bank detail, receipt content, OTP code or password. Bodies
   carry reference, dates, titles, statuses and the decision-maker's own note.
 - Every interpolated paragraph is HTML-escaped; the plain-text alternative carries the same words.
@@ -313,7 +338,7 @@ Adopted rules that **are** enforced by code:
 | Notification insert fails                | Logged; the domain action is not rolled back.                                                                     |
 | Announcement audience cannot be resolved | Sends to nobody rather than everyone.                                                                             |
 | Changelog                                | In-app for all; digest only for a person with an explicit digest preference.                                      |
-| Mail probe                               | Refused without `MAIL_PROBE_SECRET` or over the rate limit; the allowlist is advisory unless configured (see §8). |
+| Mail probe                               | Refused without `MAIL_PROBE_SECRET`; refused when `MAIL_PROBE_ALLOWLIST` is empty; over the database-backed rate limit → 429. |
 | Email preview                            | 404 when the preview secret is unset; 401 on a wrong secret.                                                      |
 | Inbound route                            | Probe only: reads one message, stores nothing. It is not the ledger pipeline.                                     |
 
@@ -322,28 +347,20 @@ schedule; the current runtime does not send one automatically.
 
 ## 8. Known limitations and out of scope
 
-- **CC is not applied and To is chosen by count, not by role.** Bulk audiences are BCC-protected,
-  but `recipientPlanFor` has no runtime caller, so a decision mail has no guide/office CC line.
-- **No `List-Unsubscribe` header or one-click unsubscribe.** The footer link is an authenticated
-  settings page; a person without a session cannot unsubscribe from the mail.
+- **CC covers the seat slots only.** The office/chair seat is applied automatically; a guide,
+  applicant, invitee or audience copy is left to the call site because the runtime has no record
+  context.
 - **No provider webhook ingestion.** Bounce/complaint is inferred from a synchronous permanent
   failure; there is no delivery/open feedback loop and no retry backoff beyond five attempts.
-- **Onboarding acknowledgement mail is still dead code.** `onboarding.received` and
-  `onboarding.office-review` are `never`, so their `queueAndSendEmail` calls resolve to in-app only.
-  Either the class or the call site has to change; the code currently does neither.
 - **Free text can travel in mail.** A return/reject body includes the approver's own note
   (`Approver comments: …`). The stricter "reference + link only" rule in
   `docs/NOTIFICATIONS_AND_SCALE.md` is not enforced, and the outbox payload stores the rendered
   body, which office/chair can read.
-- **The mail probe fails open on an empty allowlist** and its one-per-minute throttle is per
-  process, so a restart clears it.
-- **The outbox ledger is not org-scoped.** `email_outbox` has no `org_id` and its select policy has
-  no org predicate; office/chair can read the stored body, including a decision-maker's note.
-- **No observability beyond logs.** Queue age, backlog, bounce count and duplicate count are not
-  exposed by `/api/health` or a dashboard. The dispatcher runs every two minutes from a systemd
-  timer, so deferred mail can wait up to that long.
-- **The notification list has no pagination control** and the bell polls a server action every 60
-  seconds per tab.
+- **Metrics are aggregate counts.** `/notifications` shows queued/sent/failed/bounced/suppressed
+  for seven days to office/chair/platform-owner; there is no queue-age histogram or alerting.
+- **The bell still polls.** It is now a cacheable `GET /api/notifications/count` with a per-user
+  `ETag` (304 when unchanged), visible-tab only, one minute normally and five minutes at zero;
+  there is no push-to-bell channel, so a notification can take up to a minute to appear.
 - **The email ledger is not built out.** `email_messages`, `email_threads`, `email_attachments`
   and `email_triage` exist in schema; no screen reads them and the inbound route does not write
   them. There is no raw `.eml` download and no mail-thread viewer.
@@ -358,9 +375,10 @@ schedule; the current runtime does not send one automatically.
 - **The retired digest preference table is still present.** The settings page reads only
   `notification_preferences`, but `profile.ts` keeps uncalled read/update actions for
   `digest_preferences`.
-- **`src/server/email/compose.ts` and `notifyChangelogPublished` in `src/server/email/changelog.ts`
-  are dead code**; the live changelog fan-out is a private function in `platform.ts` plus
-  `enqueueChangelogDigests`.
+- **The outbox ledger body is still stored** for most templates; free-text redaction is not
+  applied. `email_outbox` carries `org_id`, and 0068 made its select policy
+  `super_admin` or the live office/chair seat of the row's org, so the body is not cross-tenant
+  readable — but it is readable by those seats.
 - **No per-org sender identity UI.** `org_units.office_email`/`chair_email` stay NULL; the
   platform Gmail identity sends everything.
 
@@ -405,9 +423,20 @@ schedule; the current runtime does not send one automatically.
 14. **Outbox recovery.** Stop the mail provider (or leave credentials unset), trigger a workflow
     mail, then restore credentials and call `/api/cron/dispatch` with the cron secret. The queued
     row must be sent and marked `sent`.
-15. **Mail probe and preview.** Call `/api/mail/probe` without the probe secret: `401`. With the
-    secret and an allowlisted address, one message must arrive. Render
+15. **Mail probe and preview.** Call `/api/mail/probe` without the probe secret: `401`. With an
+    empty `MAIL_PROBE_ALLOWLIST`: `403`. With the secret and an allowlisted address, one message
+    must arrive; a second call inside sixty seconds is `429`. Render
     `/api/email-preview/leave-decision` with and without the preview secret; expect HTML only with
     the secret, `401`/`404` otherwise.
 16. **Inbound probe.** Call `/api/cron/inbound` with the cron secret. It must report the provider,
     read at most one message, and persist nothing.
+17. **One-click unsubscribe.** Open a routine message's `List-Unsubscribe` URL in a browser with no
+    session: the GET page changes nothing. Post the form (or post
+    `List-Unsubscribe=One-Click`): routine mail stops, a pending digest disappears, and
+    `email_unsubscribes` contains the address. Approve a leave request afterwards: the decision
+    still arrives. Turn “Approvals waiting” email back on in settings: routine mail resumes.
+18. **CC routing.** Approve a scholar's leave request with the office seat held. The applicant is in
+    `To`; the office seat is in `CC`; the guide gets the same message when the call site supplied
+    it. Transfer the office seat and repeat: the new holder is in `CC`.
+19. **Notification pagination.** Seed more than 40 notifications for one person. `/notifications`
+    shows 40 and “Load older”; following it reaches the next page without repeating a row.

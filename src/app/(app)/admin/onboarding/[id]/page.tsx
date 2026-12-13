@@ -8,6 +8,7 @@ import { canCreateRole } from '@/components/admin/permissions'
 import { formatDateTime, formatDay } from '@/components/admin/format'
 import { OnboardingDecisionForm } from '@/components/onboarding/admin-decision-form'
 import { OnboardingReleasePanel } from '@/components/onboarding/admin-release-button'
+import { OnboardingGuideResend } from '@/components/onboarding/admin-resend-guide'
 import { OnboardingRemoveButton } from '@/components/onboarding/admin-remove-button'
 import { OnboardingScriptPanel } from '@/components/onboarding/admin-script-panel'
 import {
@@ -38,6 +39,7 @@ import { isRoleKey } from '@/lib/rbac'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
 import { loadOnboardingApplication } from '@/server/queries/onboarding'
+import { administeredOrgIds } from '@/server/services/org-scope'
 import type { Json } from '@/types/database'
 
 export const metadata: Metadata = {
@@ -119,7 +121,17 @@ export default async function AdminOnboardingApplicationPage({
   const copy = onboardingAdminCopy.detail
   const supabase = await createClient()
 
-  const { row } = await loadOnboardingApplication(id)
+  // The detail read uses the service-role client, so it must narrow by the orgs
+  // this actor administers; RLS is not in the path. A platform super-admin
+  // stays org-less and sees every application.
+  const administered = administeredOrgIds(session.orgs)
+  const { row } = await loadOnboardingApplication(id, {
+    orgIds: session.isSuperAdmin
+      ? undefined
+      : administered.length > 0
+        ? administered
+        : undefined,
+  })
 
   if (!row) notFound()
 
@@ -512,6 +524,13 @@ export default async function AdminOnboardingApplicationPage({
                 <DetailField label={copy.guideApproved}>
                   {row.guide_approved_at ? formatDateTime(row.guide_approved_at) : '—'}
                 </DetailField>
+                <DetailField label={copy.guideLink}>
+                  {row.guide_token
+                    ? row.guide_token_expires_at
+                      ? `Valid until ${formatDateTime(row.guide_token_expires_at)}`
+                      : 'Issued without an expiry; resend to renew'
+                    : '—'}
+                </DetailField>
                 <DetailField label={copy.guideNote}>{dash(row.guide_note)}</DetailField>
                 <DetailField label={copy.provisioningStatus}>
                   <StatusStamp variant={provisioningVariant(row.provisioning_status)}>
@@ -588,6 +607,20 @@ export default async function AdminOnboardingApplicationPage({
               )}
             </CardContent>
           </Card>
+
+          {row.status === 'guide_pending' && row.office_decision === null ? (
+            <Card>
+              <CardHeader>
+                <CardTitle>{onboardingAdminCopy.resend.title}</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <OnboardingGuideResend
+                  applicationId={row.id}
+                  hasGuide={row.guide_id !== null}
+                />
+              </CardContent>
+            </Card>
+          ) : null}
 
           <OnboardingReleasePanel
             applicationId={row.id}

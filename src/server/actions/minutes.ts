@@ -3,6 +3,10 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 
+import {
+  minutesRevisionMode,
+  type MinutesRevisionStatus,
+} from '@/components/meetings/minutes-policy'
 import { hasAnyRole, type RoleKey } from '@/lib/rbac'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
@@ -52,6 +56,17 @@ const decideMinutesSchema = z.object({
   note: z.string().trim().max(1000).optional(),
 })
 
+const reviseMinutesSchema = z.object({
+  minutesId: z.string().regex(UUID),
+  summary: z
+    .string()
+    .trim()
+    .min(10, 'Write at least 10 characters for the minutes.')
+    .max(10000),
+  decisions: z.string().trim().max(4000).optional(),
+  actionItems: z.string().trim().max(4000).optional(),
+})
+
 interface MinutesTarget {
   kind: 'meeting' | 'event'
   id: string
@@ -76,7 +91,7 @@ async function loadTarget(input: {
       .maybeSingle()
 
     if (!meeting) return { error: 'That meeting could not be found.' }
-    if (meeting.status !== 'scheduled') {
+    if (meeting.status === 'cancelled') {
       return {
         error:
           'Minutes can only be filed for a meeting that took place. A cancelled meeting has none.',
@@ -144,6 +159,62 @@ async function nextVersion(input: {
 
   const latest = data?.[0]?.version
   return typeof latest === 'number' ? latest + 1 : 1
+}
+
+/**
+ * Tell whoever can approve that a draft (or a corrected version) exists.
+ *
+ * The conductor approves; when the conductor is the submitter they cannot also
+ * approve, so the chair and the office are asked instead. A zero-recipient
+ * audience is logged loudly: a misconfigured seat set must be visible to
+ * operations, not a silently unapprovable row.
+ */
+async function notifyMinutesApprovers(options: {
+  target: MinutesTarget
+  submitterId: string
+  minutesId: string
+  revision: boolean
+}): Promise<void> {
+  const { target, submitterId, minutesId, revision } = options
+  const submitter = await profileRecipient(submitterId)
+  const conductors =
+    target.conductorId !== submitterId
+      ? await profileRecipient(target.conductorId).then((person) =>
+          person ? [person] : [],
+        )
+      : [...(await chairRecipients()), ...(await officeRecipients())]
+
+  const recipients = [
+    ...new Map(conductors.map((person) => [person.id, person])).values(),
+  ].filter((person) => person.id !== submitterId)
+
+  if (recipients.length === 0) {
+    console.error(
+      `minutes: no approver resolved for ${target.kind} ${target.id}`,
+    )
+    return
+  }
+
+  const action = revision ? 'revised the minutes for' : 'submitted minutes for'
+
+  await sendPortalEmail({
+    to: recipients.map((person) => ({ email: person.email, name: person.name })),
+    subject: target.reference
+      ? `[CQST/${target.reference}] Minutes awaiting approval`
+      : '[CQST] Minutes awaiting approval',
+    eyebrow: 'Minutes',
+    reference: target.reference,
+    paragraphs: [
+      `${submitter?.name ?? 'A participant'} ${action} "${target.title}".`,
+      target.conductorId === submitterId
+        ? `The session conductor ${revision ? 'revised' : 'wrote'} these minutes, so the chair or the office approves them.`
+        : 'They are waiting for your approval.',
+    ],
+    action: { label: 'Review minutes', path: target.path },
+    template: 'minutes-submitted',
+    entityType: 'meeting_minutes',
+    entityId: minutesId,
+  })
 }
 
 export async function submitMinutesAction(
@@ -217,52 +288,183 @@ export async function submitMinutesAction(
   // conductor is the submitter they cannot also approve, so the chair and the
   // office are asked instead — otherwise the row would sit unapproved for ever.
   try {
-    const submitter = await profileRecipient(session.id)
-    const conductors =
-      target.conductorId !== session.id
-        ? await profileRecipient(target.conductorId).then((person) => (person ? [person] : []))
-        : [
-            ...(await chairRecipients()),
-            ...(await officeRecipients()),
-          ].filter((person) => person.id !== session.id)
-
-    const recipients = [
-      ...new Map(conductors.map((person) => [person.id, person])).values(),
-    ].filter((person) => person.id !== session.id)
-
-    if (recipients.length === 0) {
-      // Fail loudly in the log: a misconfigured seat set must be visible to
-      // operations, not a silently unapprovable row.
-      console.error(
-        `submitMinutesAction: no approver resolved for ${target.kind} ${target.id}`,
-      )
-    }
-
-    if (recipients.length > 0) {
-      await sendPortalEmail({
-        to: recipients.map((person) => ({ email: person.email, name: person.name })),
-        subject: target.reference
-          ? `[CQST/${target.reference}] Minutes awaiting approval`
-          : '[CQST] Minutes awaiting approval',
-        eyebrow: 'Minutes',
-        reference: target.reference,
-        paragraphs: [
-          `${submitter?.name ?? 'A participant'} submitted minutes for "${target.title}".`,
-          target.conductorId === session.id
-            ? 'The session conductor wrote these minutes, so the chair or the office approves them.'
-            : 'They are waiting for your approval.',
-        ],
-        action: { label: 'Review minutes', path: target.path },
-        template: 'minutes-submitted',
-        entityType: 'meeting_minutes',
-        entityId: data.id,
-      })
-    }
+    await notifyMinutesApprovers({
+      target,
+      submitterId: session.id,
+      minutesId: data.id,
+      revision: false,
+    })
   } catch {
     // Notifications are best-effort.
   }
 
   return { ok: true, id: data.id }
+}
+
+/**
+ * Correct minutes without deleting history.
+ *
+ * A pending draft is fixed in place (the 0025 policy allows the submitter to do
+ * this, and two pending rows would compete for one approval). Anything already
+ * decided, or corrected by someone other than its author, becomes a new version
+ * linked to the row it replaces. The panel offers the same choice through
+ * `minutesRevisionMode`, so the button always describes what will happen.
+ */
+export async function reviseMinutesAction(input: unknown): Promise<
+  | { ok: true; id: string; version: number; mode: 'in-place' | 'new-version' }
+  | { ok: false; message: string }
+> {
+  const session = await getSession()
+  if (!session || session.status !== 'active') {
+    return { ok: false, message: 'Active session required.' }
+  }
+
+  const parsed = reviseMinutesSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Invalid minutes.' }
+  }
+
+  const admin = createAdminClient()
+  const { data: current } = await admin
+    .from('meeting_minutes')
+    .select('id, meeting_id, event_id, submitted_by, status, version')
+    .eq('id', parsed.data.minutesId)
+    .maybeSingle()
+
+  if (!current) {
+    return { ok: false, message: 'Minutes entry not found.' }
+  }
+
+  const target = await loadTarget({
+    meetingId: current.meeting_id ?? undefined,
+    eventId: current.event_id ?? undefined,
+  })
+
+  if ('error' in target) {
+    return { ok: false, message: target.error }
+  }
+
+  const canManage =
+    hasAnyRole(session.roles, APPROVERS) || target.conductorId === session.id
+
+  const mode = minutesRevisionMode(
+    {
+      status: current.status as MinutesRevisionStatus,
+      submittedBy: current.submitted_by,
+      canManage,
+    },
+    session.id,
+  )
+
+  if (mode === 'forbidden') {
+    return {
+      ok: false,
+      message:
+        'Only the person who submitted these minutes, the convener of the session, or the chair and office can correct them.',
+    }
+  }
+
+  const supabase = await createClient()
+
+  if (mode === 'in-place') {
+    const { data, error } = await supabase
+      .from('meeting_minutes')
+      .update({
+        summary: parsed.data.summary,
+        decisions: parsed.data.decisions ?? null,
+        action_items: parsed.data.actionItems ?? null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', current.id)
+      .eq('submitted_by', session.id)
+      .eq('status', 'pending_approval')
+      .select('id, version')
+
+    if (error) {
+      if (error.code === '42501') {
+        return {
+          ok: false,
+          message:
+            'These minutes are no longer awaiting approval, so a correction must be a new version.',
+        }
+      }
+      console.error('reviseMinutesAction (in place) failed', error.message)
+      return { ok: false, message: 'The correction could not be saved. Try again.' }
+    }
+
+    const saved = data?.[0]
+    if (!saved) {
+      return {
+        ok: false,
+        message: 'These minutes were decided by someone else. Reload and correct again.',
+      }
+    }
+
+    if (current.meeting_id) revalidatePath(`/meetings/${current.meeting_id}`)
+    if (current.event_id) revalidatePath('/calendar')
+
+    return {
+      ok: true,
+      id: saved.id,
+      version: saved.version,
+      mode: 'in-place',
+    }
+  }
+
+  const version = await nextVersion({
+    meetingId: current.meeting_id ?? undefined,
+    eventId: current.event_id ?? undefined,
+  })
+
+  const { data, error } = await supabase
+    .from('meeting_minutes')
+    .insert({
+      meeting_id: current.meeting_id,
+      event_id: current.event_id,
+      submitted_by: session.id,
+      summary: parsed.data.summary,
+      decisions: parsed.data.decisions ?? null,
+      action_items: parsed.data.actionItems ?? null,
+      status: 'pending_approval',
+      version,
+      revises_id: current.id,
+    })
+    .select('id, version')
+    .single()
+
+  if (error || !data) {
+    if (error?.code === '23505') {
+      return {
+        ok: false,
+        message: 'Someone corrected these minutes at the same time. Reload and try again.',
+      }
+    }
+    if (error?.code === '42501') {
+      return {
+        ok: false,
+        message:
+          'Only participants of that session, the convener, or the chair and office can correct its minutes.',
+      }
+    }
+    console.error('reviseMinutesAction failed', error?.message)
+    return { ok: false, message: 'The correction could not be saved. Try again.' }
+  }
+
+  if (current.meeting_id) revalidatePath(`/meetings/${current.meeting_id}`)
+  if (current.event_id) revalidatePath('/calendar')
+
+  try {
+    await notifyMinutesApprovers({
+      target,
+      submitterId: session.id,
+      minutesId: data.id,
+      revision: true,
+    })
+  } catch {
+    // Notifications are best-effort.
+  }
+
+  return { ok: true, id: data.id, version: data.version, mode: 'new-version' }
 }
 
 export async function decideMinutesAction(

@@ -101,15 +101,39 @@ describe('admin permissions — role grants & revokes', () => {
 })
 
 describe('admin permissions — status moderation & chair transfer', () => {
-  it('allows office to moderate statuses below super_admin, including chair', () => {
+  it('lets office moderate non-chair accounts but never the chair or a super admin', () => {
     const off = actor('u-off', 'office')
+    const scholar = target('u-scholar', 'active', 'mtech')
     const ch = target('u-chair', 'active', 'chair')
+    const seatChair: AdminTargetShape = {
+      ...target('u-seat-chair', 'active'),
+      isChairHolder: true,
+    }
     const sa = target('u-sa', 'active', 'super_admin')
 
-    expect(canSetStatus(off, ch, 'on_hold')).toBe(true)
-    expect(canSetStatus(off, ch, 'blocked')).toBe(true)
+    expect(canSetStatus(off, scholar, 'on_hold')).toBe(true)
+    expect(canSetStatus(off, scholar, 'blocked')).toBe(true)
+    expect(canSetStatus(off, scholar, 'alumni')).toBe(true)
+    expect(canSetStatus(off, scholar, 'suspended')).toBe(false)
+
+    expect(canSetStatus(off, ch, 'on_hold')).toBe(false)
+    expect(canSetStatus(off, ch, 'blocked')).toBe(false)
+    expect(canSetStatus(off, seatChair, 'blocked')).toBe(false)
     expect(canSetStatus(off, sa, 'blocked')).toBe(false)
     expect(canSetStatus(off, target('u-off', 'active', 'office'), 'blocked')).toBe(false)
+  })
+
+  it('treats alumni as terminal and only graduates an active account', () => {
+    const sa = actor('u-sa', 'super_admin')
+    const active = target('u-1', 'active', 'phd')
+    const held = target('u-2', 'on_hold', 'phd')
+    const alumni = target('u-3', 'alumni', 'phd')
+
+    expect(canSetStatus(sa, alumni, 'active')).toBe(false)
+    expect(canSetStatus(sa, alumni, 'on_hold')).toBe(false)
+    expect(canSetStatus(sa, held, 'alumni')).toBe(false)
+    expect(canSetStatus(sa, active, 'alumni')).toBe(true)
+    expect(canGrant(sa, alumni, 'prof')).toBe(false)
   })
 
   it('restricts chair to holding active accounts and releasing on_hold accounts (never blocking)', () => {
@@ -121,12 +145,13 @@ describe('admin permissions — status moderation & chair transfer', () => {
 
     expect(canSetStatus(ch, activeScholar, 'on_hold')).toBe(true)
     expect(canSetStatus(ch, activeScholar, 'blocked')).toBe(false)
+    expect(canSetStatus(ch, activeScholar, 'alumni')).toBe(false)
     expect(canSetStatus(ch, heldScholar, 'active')).toBe(true)
     expect(canSetStatus(ch, blockedScholar, 'active')).toBe(false)
     expect(canSetStatus(ch, saTarget, 'on_hold')).toBe(false)
   })
 
-  it('allows only office and super_admin to transfer chair to an active non-chair/non-admin user', () => {
+  it('allows only a chair or super_admin to transfer the chair seat (0071)', () => {
     const off = actor('u-off', 'office')
     const sa = actor('u-sa', 'super_admin')
     const ch = actor('u-chair', 'chair')
@@ -137,13 +162,15 @@ describe('admin permissions — status moderation & chair transfer', () => {
     const currentChair = target('u-c1', 'active', 'chair')
     const saTarget = target('u-sa2', 'active', 'super_admin')
 
-    expect(canTransferChair(off, activeProf)).toBe(true)
+    // The office may not install a chair above its own authority; the chair
+    // may hand the seat over, and the platform admin may act anywhere.
+    expect(canTransferChair(off, activeProf)).toBe(false)
     expect(canTransferChair(sa, activeProf)).toBe(true)
     expect(canTransferChair(off, target('u-off', 'active', 'office'))).toBe(false)
     expect(canTransferChair(off, heldProf)).toBe(false)
     expect(canTransferChair(off, currentChair)).toBe(false)
     expect(canTransferChair(off, saTarget)).toBe(false)
-    expect(canTransferChair(ch, activeProf)).toBe(false)
+    expect(canTransferChair(ch, activeProf)).toBe(true)
     expect(canTransferChair(pr, activeProf)).toBe(false)
   })
 
@@ -152,8 +179,14 @@ describe('admin permissions — status moderation & chair transfer', () => {
     expect(offCaps.grantableRoles).toEqual([])
     expect(offCaps.revocableRoles).toEqual([])
     expect(offCaps.canBlock).toBe(true)
-    expect(offCaps.canTransferChair).toBe(true)
+    expect(offCaps.canSuspend).toBe(false)
+    expect(offCaps.canAlumni).toBe(true)
+    expect(offCaps.canTransferChair).toBe(false)
     expect(hasAccountActions(offCaps)).toBe(true)
+
+    const saCaps = accountCapabilities(actor('u-sa', 'super_admin'), target('u-p1', 'active', 'prof'))
+    expect(saCaps.canSuspend).toBe(true)
+    expect(saCaps.canAlumni).toBe(true)
 
     const profCaps = accountCapabilities(actor('u-p0', 'prof'), target('u-p1', 'active', 'mtech'))
     expect(hasAccountActions(profCaps)).toBe(false)
@@ -192,15 +225,14 @@ describe('admin permissions — org scope', () => {
     const prof = orgTarget(target('u-p1', 'active', 'prof'), [orgA])
     const profElsewhere = orgTarget(target('u-p2', 'active', 'prof'), [orgB])
 
-    expect(canTransferChair(officeHere, prof)).toBe(true)
+    expect(canTransferChair(officeHere, prof)).toBe(false)
     expect(canTransferChair(officeHere, profElsewhere)).toBe(false)
     expect(canTransferChair(memberOnly, prof)).toBe(false)
-    // The chair of the org may hand the seat over; a global chair role with no
-    // seat in that org may not.
+    // The chair of the org may hand the seat over; a chair role with no seat in
+    // that org may not.
     expect(canTransferChair(chairHere, prof)).toBe(true)
-    expect(
-      canTransferChair(actor('u-chair', 'chair'), orgTarget(target('u-p3', 'active', 'prof'), [orgA])),
-    ).toBe(false)
+    const chairNoSeat = withOrgs(actor('u-chair', 'chair'), orgAuthority([orgA], [], []))
+    expect(canTransferChair(chairNoSeat, prof)).toBe(false)
   })
 
   it('keeps the platform super_admin outside the org plane', () => {
@@ -217,7 +249,8 @@ describe('admin permissions — org scope', () => {
     const prof = target('u-p1', 'active', 'prof')
 
     expect(canSetStatus(off, prof, 'on_hold')).toBe(true)
-    expect(canTransferChair(off, prof)).toBe(true)
-    expect(accountCapabilities(off, prof).canTransferChair).toBe(true)
+    expect(canTransferChair(off, prof)).toBe(false)
+    expect(accountCapabilities(off, prof).canTransferChair).toBe(false)
+    expect(canTransferChair(actor('u-chair', 'chair'), prof)).toBe(true)
   })
 })

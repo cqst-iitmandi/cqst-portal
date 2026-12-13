@@ -83,8 +83,7 @@ export function isOnboardingRole(value: unknown): value is OnboardingRoleKey {
 /** True only for the roles a member of the public may apply for. */
 export function isPublicOnboardingRole(value: unknown): value is OnboardingRoleKey {
   return (
-    typeof value === 'string' &&
-    (PUBLIC_ROLE_KEYS as readonly string[]).includes(value)
+    typeof value === 'string' && (PUBLIC_ROLE_KEYS as readonly string[]).includes(value)
   )
 }
 
@@ -124,10 +123,7 @@ export function hasResearcherProfile(role: string): boolean {
 }
 
 export function roleLabel(role: string): string {
-  return (
-    ALL_ROLE_OPTIONS.find((option) => option.roleKey === role)?.label ??
-    role
-  )
+  return ALL_ROLE_OPTIONS.find((option) => option.roleKey === role)?.label ?? role
 }
 
 // ── Affiliation ────────────────────────────────────────────────────────────
@@ -195,9 +191,7 @@ export function isAffiliationCode(value: unknown): value is string {
 }
 
 /** True when a stored affiliation names the default (CQST) unit. */
-export function isDefaultOrgAffiliation(
-  value: string | null | undefined,
-): boolean {
+export function isDefaultOrgAffiliation(value: string | null | undefined): boolean {
   return (
     typeof value === 'string' &&
     normaliseAffiliation(value) === DEFAULT_ORG_CODE.toLowerCase()
@@ -227,6 +221,38 @@ export function orgMemberTypeForRole(role: string): OrgMemberType {
   if (role === 'project_staff') return 'project_staff'
   if (role === 'intern') return 'intern'
   return 'scholar'
+}
+
+// ── Project membership ─────────────────────────────────────────────────────
+
+/** Mirrors the `project_members_role` check in `0001_schema.sql`. */
+export type ProjectMemberRole = 'jrf' | 'srf' | 'ra' | 'staff'
+
+/**
+ * The `project_members.member_role` an approval writes.
+ *
+ * A project-funded appointment is not generic staff: a JRF/SRF/RA must show up
+ * in every view and policy that keys on those roles (audit 04 M10). The public
+ * form records `project_staff` plus a funding source; a free-text academic rank
+ * is used when an older application happens to carry one. Only an unknown
+ * project-staff appointment falls back to `staff`, which is what the column's
+ * default already means.
+ */
+export function projectMemberRoleForApplication(input: {
+  roleKey: string
+  fundingSource?: string | null
+  academicRank?: string | null
+}): ProjectMemberRole {
+  if (input.roleKey !== 'project_staff') return 'staff'
+
+  const rank = (input.academicRank ?? '').trim().toLowerCase()
+  if (rank.includes('srf') || rank.includes('senior research')) return 'srf'
+  if (rank.includes('jrf') || rank.includes('junior research')) return 'jrf'
+  if (rank.includes('ra') || rank.includes('research associate')) return 'ra'
+
+  if (input.fundingSource === 'project_jrf_srf') return 'jrf'
+  if (input.fundingSource === 'institute_project_staff') return 'ra'
+  return 'staff'
 }
 
 // ── Faculty branch ─────────────────────────────────────────────────────────
@@ -274,7 +300,12 @@ export const FUNDING_SOURCES = [
 
 export type FundingSource = (typeof FUNDING_SOURCES)[number]['value']
 
-export const GENDER_VALUES = ['male', 'female', 'non_binary', 'prefer_not_to_say'] as const
+export const GENDER_VALUES = [
+  'male',
+  'female',
+  'non_binary',
+  'prefer_not_to_say',
+] as const
 
 export type OnboardingGender = (typeof GENDER_VALUES)[number]
 

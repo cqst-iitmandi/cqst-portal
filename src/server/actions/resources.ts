@@ -5,16 +5,106 @@ import { z } from 'zod'
 
 import { istStamp, parseIstLocalInput } from '@/lib/datetime'
 import { hasAnyRole, isRoleKey } from '@/lib/rbac'
-import { createClient } from '@/lib/supabase/server'
-import { getSession } from '@/server/auth/session'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { getSession, type SessionUser } from '@/server/auth/session'
 import {
   profileRecipient,
-  resourceManagerRecipients,
   sendPortalEmail,
 } from '@/server/email/notify'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const RESOURCE_MANAGERS = ['resources_manager', 'chair', 'super_admin'] as const
+
+/** Rows one org's team scan may page through. */
+const ORG_MEMBER_SCAN = 500
+
+/**
+ * A resource link is rendered as an `href` on /resources, so only the two web
+ * schemes are stored: `javascript:`, `data:` and friends never reach the page
+ * (audit 09 F5).
+ */
+const HTTP_URL = /^https?:\/\/[^\s]+$/i
+
+/**
+ * Resource authority: the global `resources_manager` secondary role, a live
+ * chair seat in the active org, or the platform super admin. Mirrors
+ * `resources_write` / `resource_requests_update` (0070).
+ */
+function canManageResources(session: SessionUser): boolean {
+  return (
+    session.isSuperAdmin ||
+    session.isOrgChair ||
+    hasAnyRole(session.roles, ['resources_manager'])
+  )
+}
+
+interface ManagerRecipient {
+  id: string
+  email: string
+  name: string
+}
+
+/**
+ * The people who decide resource requests for one org: its live chair seat
+ * holder plus the `resources_manager` holders who are members of that org. The
+ * global role table alone mailed every tenant's managers (audit 09 F2).
+ */
+async function resourceManagersForOrg(orgId: string | null): Promise<ManagerRecipient[]> {
+  if (!orgId) return []
+
+  const admin = createAdminClient()
+  const today = new Date().toISOString().slice(0, 10)
+
+  const [{ data: seats }, { data: members }] = await Promise.all([
+    admin
+      .from('org_role_seats')
+      .select('holder_id, starts_on, ends_on')
+      .eq('org_id', orgId)
+      .eq('role_key', 'chair'),
+    admin
+      .from('org_memberships')
+      .select('user_id')
+      .eq('org_id', orgId)
+      .eq('status', 'active')
+      .limit(ORG_MEMBER_SCAN),
+  ])
+
+  const memberIds = new Set((members ?? []).map((row) => row.user_id))
+  if (memberIds.size === 0) return []
+
+  const ids = new Set<string>(
+    (seats ?? [])
+      .filter((seat) => seat.starts_on <= today && (seat.ends_on === null || seat.ends_on > today))
+      .map((seat) => seat.holder_id)
+      .filter((id): id is string => id !== null),
+  )
+
+  const { data: grants } = await admin
+    .from('user_roles')
+    .select('user_id, expires_at')
+    .eq('role_key', 'resources_manager')
+    .limit(ORG_MEMBER_SCAN * 4)
+
+  const now = Date.now()
+  for (const grant of grants ?? []) {
+    if (grant.expires_at !== null && Date.parse(grant.expires_at) <= now) continue
+    if (!memberIds.has(grant.user_id)) continue
+    ids.add(grant.user_id)
+  }
+
+  if (ids.size === 0) return []
+
+  const { data: profiles } = await admin
+    .from('profiles')
+    .select('id, email, full_name')
+    .in('id', [...ids])
+    .eq('status', 'active')
+
+  return (profiles ?? []).map((profile) => ({
+    id: profile.id,
+    email: profile.email,
+    name: profile.full_name,
+  }))
+}
 
 const createResourceSchema = z.object({
   code: z.string().trim().min(2).max(40),
@@ -31,7 +121,15 @@ const createResourceSchema = z.object({
     'other',
   ]),
   description: z.string().trim().max(2000).optional(),
-  resourceUrl: z.string().trim().max(1000).optional(),
+  resourceUrl: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z
+      .string()
+      .trim()
+      .max(1000)
+      .refine((value) => HTTP_URL.test(value), 'Use a full https:// address.')
+      .optional(),
+  ),
   accessScope: z.enum(['common', 'role_based', 'user_specific']),
   allowedRoles: z.array(z.string()).default([]),
   allowedUserIds: z.array(z.string().regex(UUID)).default([]),
@@ -61,7 +159,7 @@ export async function createResourceAction(
   if (!session || session.status !== 'active') {
     return { ok: false, message: 'Active session required.' }
   }
-  if (!hasAnyRole(session.roles, RESOURCE_MANAGERS)) {
+  if (!canManageResources(session)) {
     return {
       ok: false,
       message: 'Only a Resources Manager, Chair, or Super Admin can create resources.',
@@ -74,6 +172,29 @@ export async function createResourceAction(
   }
 
   const validRoles = parsed.data.allowedRoles.filter(isRoleKey)
+
+  // A per-user grant is meaningful only inside the org that owns the resource.
+  // A foreign id would be a dangling grant (and an audit trail pointing at
+  // someone who can never open it).
+  const allowedUserIds = parsed.data.allowedUserIds
+  if (allowedUserIds.length > 0 && session.orgId) {
+    const admin = createAdminClient()
+    const { data: members } = await admin
+      .from('org_memberships')
+      .select('user_id')
+      .eq('org_id', session.orgId)
+      .eq('status', 'active')
+      .in('user_id', allowedUserIds)
+
+    const memberIds = new Set((members ?? []).map((row) => row.user_id))
+    if (allowedUserIds.some((id) => !memberIds.has(id))) {
+      return {
+        ok: false,
+        message: 'Every named user must be an active member of this organisation.',
+      }
+    }
+  }
+
   const supabase = await createClient()
 
   const { data, error } = await supabase
@@ -86,7 +207,7 @@ export async function createResourceAction(
       resource_url: parsed.data.resourceUrl ?? null,
       access_scope: parsed.data.accessScope,
       allowed_roles: validRoles,
-      allowed_user_ids: parsed.data.allowedUserIds,
+      allowed_user_ids: allowedUserIds,
       requires_approval: parsed.data.requiresApproval,
       managed_by: session.id,
       created_by: session.id,
@@ -96,7 +217,8 @@ export async function createResourceAction(
     .single()
 
   if (error || !data) {
-    return { ok: false, message: error?.message ?? 'Could not create resource.' }
+    if (error) console.error('resource insert failed:', error.code ?? 'unknown', error.message)
+    return { ok: false, message: 'Could not create the resource. Please try again.' }
   }
 
   revalidatePath('/resources')
@@ -126,11 +248,24 @@ export async function requestResourceAction(
   }
 
   const supabase = await createClient()
-  const { data: resource } = await supabase
+  const { data: resourceRows } = await supabase
     .from('resources')
-    .select('id, code, name, requires_approval, active')
+    .select('id, code, name, requires_approval, active, org_id')
     .eq('id', parsed.data.resourceId)
-    .maybeSingle()
+    .limit(1)
+    .overrideTypes<
+      {
+        id: string
+        code: string
+        name: string
+        requires_approval: boolean
+        active: boolean
+        org_id: string | null
+      }[],
+      { merge: false }
+    >()
+
+  const resource = resourceRows?.[0] ?? null
 
   if (!resource || !resource.active) {
     return { ok: false, message: 'Resource not found or not accessible to your role.' }
@@ -152,7 +287,10 @@ export async function requestResourceAction(
     .single()
 
   if (error || !data) {
-    return { ok: false, message: error?.message ?? 'Could not submit resource request.' }
+    if (error) {
+      console.error('resource request failed:', error.code ?? 'unknown', error.message)
+    }
+    return { ok: false, message: 'Could not submit the resource request. Please try again.' }
   }
 
   const window = `${istStamp(startsIso)} to ${istStamp(endsIso)} IST`
@@ -161,7 +299,7 @@ export async function requestResourceAction(
     const requester = await profileRecipient(session.id)
 
     if (status === 'pending') {
-      const managers = await resourceManagerRecipients()
+      const managers = await resourceManagersForOrg(resource.org_id)
       await sendPortalEmail({
         to: managers
           .filter((recipient) => recipient.id !== session.id)
@@ -219,7 +357,7 @@ export async function decideResourceRequestAction(
     return { ok: false, message: parsed.error.issues[0]?.message ?? 'Invalid decision.' }
   }
 
-  const isManager = hasAnyRole(session.roles, RESOURCE_MANAGERS)
+  const isManager = canManageResources(session)
   if (!isManager && parsed.data.status !== 'cancelled') {
     return {
       ok: false,
@@ -267,7 +405,10 @@ export async function decideResourceRequestAction(
     .eq('status', request.status)
     .select('id')
 
-  if (error) return { ok: false, message: error.message }
+  if (error) {
+    console.error('resource decision failed:', error.code ?? 'unknown', error.message)
+    return { ok: false, message: 'The decision could not be saved. Reload and try again.' }
+  }
   if (!changed || changed.length === 0) {
     return { ok: false, message: 'The request changed while you were deciding. Reload.' }
   }

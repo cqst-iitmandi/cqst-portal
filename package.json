@@ -13,6 +13,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:rls": "node tests/rls/rls-suite.mjs",
+    "test:e2e": "playwright test",
+    "test:e2e:list": "playwright test --list",
     "bootstrap:admin": "node --env-file=.env.local scripts/bootstrap-superadmin.mjs"
   },
   "dependencies": {
@@ -38,6 +40,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.0",
     "@tailwindcss/postcss": "4.3.5",
     "@types/node": "26.6.11",
     "@types/nodemailer": "8.0.2",

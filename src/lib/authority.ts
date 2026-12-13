@@ -35,6 +35,22 @@ export function canManageOrg(actor: OrgAuthorityFacts): boolean {
 }
 
 /**
+ * Office/chair authority in a named org, for an action that has already loaded
+ * the record (a meeting, a booking). The active-org flags are not enough when a
+ * member holds seats in two orgs and acts on the other one.
+ */
+export interface OrgSeatListFacts {
+  isSuperAdmin: boolean
+  orgs: readonly { id: string; office: boolean; chair: boolean }[]
+}
+
+export function canManageOrgId(actor: OrgSeatListFacts, orgId: string | null): boolean {
+  if (actor.isSuperAdmin) return true
+  if (!orgId) return false
+  return actor.orgs.some((org) => org.id === orgId && (org.office || org.chair))
+}
+
+/**
  * Office authority only. The chair is deliberately excluded: the office
  * raise-back and proxy-entry paths are the office's job, and a chair deciding a
  * request goes through the ordinary chair stage instead.

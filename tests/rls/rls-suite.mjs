@@ -26,6 +26,24 @@ const client = new Client({
 let passed = 0
 let failed = 0
 let savepointSeq = 0
+// The seeded actor map is assigned inside the fixture transaction but the
+// two-org fixture helper (declared below) reads it too.
+let u = null
+// The last statement a check ran, so a failed allow/deny assertion names the
+// exact SQL instead of only the check title.
+let lastStatement = ''
+const rawQuery = client.query.bind(client)
+client.query = (...args) => {
+  const first = args[0]
+  const text =
+    typeof first === 'string' ? first : (first && typeof first === 'object' && first.text) || ''
+  // Ignore the suite's own savepoint/claim bookkeeping so the message names the
+  // statement the check actually ran.
+  if (text && !/^\s*(savepoint|release savepoint|rollback to savepoint|reset role|select set_config\('request\.jwt\.claims')/i.test(text)) {
+    lastStatement = text
+  }
+  return rawQuery(...args)
+}
 
 function nextSp() {
   savepointSeq += 1
@@ -44,23 +62,40 @@ async function test(name, fn) {
   }
 }
 
-async function asUser(userId, fn) {
+async function asUser(userId, fn, options = {}) {
   const sp = nextSp()
   await client.query(`savepoint ${sp}`)
   try {
     await client.query(`select set_config('request.jwt.claims', $1, true)`, [
       JSON.stringify({ sub: userId, role: 'authenticated' }),
     ])
+    // 0061 reads the active org from `request.headers -> 'x-org-id'`, the GUC
+    // PostgREST populates from the real request. A test sets the same GUC so a
+    // header-scoped write is exercised exactly as the proxy's header would be.
+    if (options.headers !== undefined) {
+      await client.query(`select set_config('request.headers', $1, true)`, [
+        JSON.stringify(options.headers),
+      ])
+    }
     await client.query('set local role authenticated')
     const result = await fn()
     await client.query('reset role')
     await client.query(`select set_config('request.jwt.claims', '', true)`)
+    if (options.headers !== undefined) {
+      await client.query(`select set_config('request.headers', '', true)`)
+    }
     await client.query(`release savepoint ${sp}`)
     return result
   } catch (err) {
     await client.query(`rollback to savepoint ${sp}`)
     await client.query(`release savepoint ${sp}`)
     await client.query('reset role')
+    await client.query(`select set_config('request.jwt.claims', '', true)`)
+    // A leaked header would scope every later statement of that actor to an org
+    // the test did not ask for, so clear it on the failure path too.
+    if (options.headers !== undefined) {
+      await client.query(`select set_config('request.headers', '', true)`)
+    }
     throw err
   }
 }
@@ -84,10 +119,31 @@ async function asAnon(fn) {
   }
 }
 
+/**
+ * Contain a statement that is expected to fail. `asUser()` already owns a
+ * savepoint for a role-scoped check; a privileged statement (a duplicate key,
+ * a cross-tenant insert run as the owner) needs its own, or the raised error
+ * aborts the whole assertion transaction and every later check fails with
+ * `25P02`.
+ */
+async function withSavepoint(fn) {
+  const sp = nextSp()
+  await client.query(`savepoint ${sp}`)
+  try {
+    const result = await fn()
+    await client.query(`release savepoint ${sp}`)
+    return result
+  } catch (err) {
+    await client.query(`rollback to savepoint ${sp}`)
+    await client.query(`release savepoint ${sp}`)
+    throw err
+  }
+}
+
 async function expectDeny(fn, expectedCodes = ['42501', '23P01', '22023', '42883']) {
   let threw = false
   try {
-    await fn()
+    await withSavepoint(fn)
   } catch (err) {
     threw = true
     const code = err && typeof err === 'object' ? err.code : undefined
@@ -96,7 +152,7 @@ async function expectDeny(fn, expectedCodes = ['42501', '23P01', '22023', '42883
       `Expected Postgres error in [${expectedCodes.join(', ')}], got ${code}: ${err.message}`,
     )
   }
-  assert.ok(threw, 'Expected query/RPC to be denied with a Postgres error, but it succeeded')
+  assert.ok(threw, `Expected query/RPC to be denied with a Postgres error, but it succeeded: ${lastStatement.replace(/\s+/g, ' ').slice(0, 240)}`)
 }
 
 /**
@@ -109,6 +165,32 @@ async function expectNoRows(fn) {
     result?.rowCount,
     0,
     `Expected the statement to affect no rows, but it affected ${result?.rowCount}`,
+  )
+  return result
+}
+
+/**
+ * A cross-tenant write may be refused in two shapes: a RESTRICTIVE policy with
+ * `with check` raises `42501`, while the older `using`-only policies filter the
+ * row so the statement affects nothing. Both mean "the other org's row is
+ * untouchable"; a statement that changed a row is the failure.
+ */
+async function expectDeniedOrNoRows(fn) {
+  let result
+  try {
+    result = await withSavepoint(fn)
+  } catch (err) {
+    const code = err && typeof err === 'object' ? err.code : undefined
+    assert.ok(
+      ['42501', '23P01', '22023', '23514'].includes(code),
+      `Expected a denial (42501/23P01/22023/23514) or zero affected rows, got ${code}: ${err.message}`,
+    )
+    return { rowCount: 0 }
+  }
+  assert.equal(
+    result?.rowCount,
+    0,
+    `A cross-tenant write reached a row: it affected ${result?.rowCount}`,
   )
   return result
 }
@@ -148,7 +230,486 @@ function seasonDate(offsetDays = 0) {
   return base.toISOString().slice(0, 10)
 }
 
+/**
+ * One second organisation with a member, an office seat, a chair seat, a peer
+ * and a dual-org member, plus one row in **every** table that acquired `org_id`
+ * (0045, 0048, 0059 and 0060). It is created lazily inside the rolled-back
+ * assertion transaction, so the shared database never sees it.
+ *
+ * The rows are written by the plain database role (the suite connects as the
+ * owner, like the service role), which is the only way to seed a second org
+ * without first being a member of it. Every assertion afterwards runs through
+ * `asUser()` so RLS is the thing under test.
+ *
+ * Where a table's *permissive* rule is still keyed on a legacy global role
+ * (`bug_reports`, `email_*`, `server_provisioning`), the fixture also adds a
+ * cross-org relationship row (an invitee, an assignee, a committee member) so
+ * the deny assertion fails on the tenant boundary, not on a missing role.
+ */
+let twoOrgFixturePromise = null
+
+function twoOrgFixture() {
+  if (!twoOrgFixturePromise) twoOrgFixturePromise = createTwoOrgFixture()
+  return twoOrgFixturePromise
+}
+
+async function createTwoOrgFixture() {
+  const one = async (sql, params) => (await client.query(sql, params)).rows[0]
+
+  const cqst = await one(`select id from public.org_units where code = 'CQST'`)
+  assert.ok(cqst, 'the seed must contain the CQST org (run supabase db reset)')
+  const cqstOrgId = cqst.id
+
+  const org = await one(
+    `insert into public.org_units (code, name, kind)
+     values ('RLS-EXT', 'RLS Extended Centre', 'centre') returning id`,
+  )
+  const orgId = org.id
+
+  // Seat-only office/chair: the shape `setup_org()` produces, and the shape the
+  // 0054/0055/0058 seat tests were written for. The chair also holds `prof`
+  // because 0054 hands the chair a professor rank rather than a global role.
+  const scholar = await seedUser('rls-ext-scholar@local.test', 'RLS Org2 Scholar', 'active', ['phd'])
+  const office = await seedUser('rls-ext-office@local.test', 'RLS Org2 Office', 'active', [])
+  const chair = await seedUser('rls-ext-chair@local.test', 'RLS Org2 Chair', 'active', ['prof'])
+  const peer = await seedUser('rls-ext-peer@local.test', 'RLS Org2 Peer', 'active', ['phd'])
+  const dual = await seedUser('rls-ext-dual@local.test', 'RLS Org2 Dual', 'active', ['mtech'])
+  // Eligible seat targets (0074): the office needs staff/faculty membership and
+  // the chair needs the professor rank.
+  const staff2 = await seedUser('rls-ext-staff@local.test', 'RLS Org2 Staff', 'active', [])
+  const prof2 = await seedUser('rls-ext-prof@local.test', 'RLS Org2 Prof', 'active', ['prof'])
+
+  await client.query(`update public.profiles set org_id = $1 where id = any($2::uuid[])`, [
+    orgId,
+    [scholar, office, chair, peer, staff2, prof2],
+  ])
+
+  // Primary membership is what `app.active_org_id()` falls back to when no
+  // request header is present (0061).
+  for (const [userId, memberType, isPrimary] of [
+    [scholar, 'scholar', true],
+    [office, 'staff', true],
+    [chair, 'faculty', true],
+    [peer, 'scholar', true],
+    [staff2, 'staff', true],
+    [prof2, 'faculty', true],
+    // The dual member's primary stays CQST; org 2 is a deliberate second home.
+    [dual, 'scholar', false],
+  ]) {
+    await client.query(
+      `insert into public.org_memberships
+         (org_id, user_id, member_type, is_primary, status, effective_from)
+       values ($1, $2, $3, $4, 'active', current_date)`,
+      [orgId, userId, memberType, isPrimary],
+    )
+  }
+  await client.query(
+    `insert into public.org_memberships
+       (org_id, user_id, member_type, is_primary, status, effective_from)
+     values ($1, $2, 'scholar', true, 'active', current_date)`,
+    [cqstOrgId, dual],
+  )
+
+  // A CQST seat-only member, used where an allow-side assertion must be
+  // seat-correct instead of relying on the legacy global-role bridge (which is
+  // switched off the moment any live CQST seat exists).
+  const cqstSeat = await seedUser('rls-ext-cqst-seat@local.test', 'RLS Ext CQST Seat', 'active', [])
+  await client.query(
+    `insert into public.org_memberships
+       (org_id, user_id, member_type, is_primary, status, effective_from)
+     values ($1, $2, 'staff', true, 'active', current_date)`,
+    [cqstOrgId, cqstSeat],
+  )
+
+  await client.query(
+    `insert into public.org_role_seats (org_id, role_key, holder_id, starts_on)
+     values ($1, 'office', $2, current_date), ($1, 'chair', $3, current_date)`,
+    [orgId, office, chair],
+  )
+
+  // The chair is the scholar's primary guide inside the second org, so the
+  // committee and progress rows below have a real relationship to read.
+  await client.query(
+    `insert into public.advisor_assignments (student_id, advisor_id, is_primary, created_by)
+     values ($1, $2, true, $3)`,
+    [scholar, chair, office],
+  )
+
+  const orgRoom = await one(
+    `insert into public.rooms (name, capacity, org_id) values ('RLS Org2 Room', 8, $1) returning id`,
+    [orgId],
+  )
+  const cqstRoom = await one(
+    `insert into public.rooms (name, capacity, org_id) values ('RLS CQST Room', 8, $1) returning id`,
+    [cqstOrgId],
+  )
+
+  // ── one row per newly scoped table, for each org ──────────────────────────
+  const event = await one(
+    `insert into public.events
+       (org_id, slug, title, kind, audience, status, starts_at, published_at, created_by)
+     values ($1, 'rls-org2-public-seminar', 'RLS Org2 Public Seminar', 'seminar', 'public',
+             'published', now() - interval '2 days', now() - interval '3 days', $2)
+     returning id`,
+    [orgId, chair],
+  )
+  const cqstEvent = await one(
+    `insert into public.events
+       (org_id, slug, title, kind, audience, status, starts_at, published_at, created_by)
+     values ($1, 'rls-cqst-public-seminar', 'RLS CQST Public Seminar', 'seminar', 'public',
+             'published', now() - interval '2 days', now() - interval '3 days', $2)
+     returning id`,
+    [cqstOrgId, u.profAdvisor],
+  )
+
+  const project = await one(
+    `insert into public.projects (org_id, code, title, status, pi_id)
+     values ($1, 'RLS-ORG2-01', 'RLS Org2 Project', 'active', $2) returning id`,
+    [orgId, chair],
+  )
+
+  const meeting = await one(
+    `insert into public.meetings (org_id, title, starts_at, ends_at, status, called_by)
+     values ($1, 'RLS Org2 Review', now() - interval '1 day',
+             now() - interval '1 day' + interval '1 hour', 'scheduled', $2)
+     returning id`,
+    [orgId, chair],
+  )
+  const cqstMeeting = await one(
+    `insert into public.meetings (org_id, title, starts_at, ends_at, status, called_by)
+     values ($1, 'RLS CQST Review', now() - interval '1 day',
+             now() - interval '1 day' + interval '1 hour', 'scheduled', $2)
+     returning id`,
+    [cqstOrgId, u.profAdvisor],
+  )
+  await client.query(
+    `insert into public.meeting_invitees (org_id, meeting_id, user_id)
+     values ($1, $2, $3), ($1, $4, $5)`,
+    [orgId, meeting.id, scholar, meeting.id, u.mtech],
+  )
+  await client.query(
+    `insert into public.meeting_invitees (org_id, meeting_id, user_id)
+     values ($1, $2, $3), ($1, $4, $5)`,
+    [cqstOrgId, cqstMeeting.id, u.mtech, cqstMeeting.id, peer],
+  )
+
+  const minutes = await one(
+    `insert into public.meeting_minutes (org_id, meeting_id, submitted_by, summary)
+     values ($1, $2, $3, 'Org 2 minutes recorded for the isolation fixture.')
+     returning id`,
+    [orgId, meeting.id, scholar],
+  )
+  const cqstMinutes = await one(
+    `insert into public.meeting_minutes (org_id, meeting_id, submitted_by, summary)
+     values ($1, $2, $3, 'CQST minutes recorded for the isolation fixture.')
+     returning id`,
+    [cqstOrgId, cqstMeeting.id, u.mtech],
+  )
+
+  // 0076: the compute queue joined the org plane. One job per org so a
+  // resources_manager (a global role) can be proved to stay inside its tenant.
+  const computeJob = await one(
+    `insert into public.compute_jobs (org_id, submitted_by, title, command_summary)
+     values ($1, $2, 'Org 2 compute job', 'python train.py') returning id`,
+    [orgId, scholar],
+  )
+  const cqstComputeJob = await one(
+    `insert into public.compute_jobs (org_id, submitted_by, title, command_summary)
+     values ($1, $2, 'CQST compute job', 'python eval.py') returning id`,
+    [cqstOrgId, u.mtech],
+  )
+
+  const committee = await one(
+    `insert into public.scholar_committees (org_id, scholar_id, kind, created_by)
+     values ($1, $2, 'dc', $3) returning id`,
+    [orgId, scholar, chair],
+  )
+  await client.query(
+    `insert into public.scholar_committee_members (org_id, committee_id, user_id, member_role, added_by)
+     values ($1, $2, $3, 'member', $4)`,
+    [orgId, committee.id, u.profOther, chair],
+  )
+  // The mirror image, so the reverse direction has a real relationship to deny.
+  const cqstCommittee = await one(
+    `insert into public.scholar_committees (org_id, scholar_id, kind, created_by)
+     values ($1, $2, 'dc', $3) returning id`,
+    [cqstOrgId, u.phd, u.profAdvisor],
+  )
+  await client.query(
+    `insert into public.scholar_committee_members (org_id, committee_id, user_id, member_role, added_by)
+     values ($1, $2, $3, 'member', $4)`,
+    [cqstOrgId, cqstCommittee.id, peer, u.profAdvisor],
+  )
+
+  const report = await one(
+    `insert into public.scholar_progress_reports
+       (org_id, scholar_id, period_label, summary, status, guide_id, approved_at)
+     values ($1, $2, 'Jul-Dec 2027', 'Org 2 progress report for the isolation fixture.',
+             'approved', $3, now())
+     returning id`,
+    [orgId, scholar, chair],
+  )
+  const cqstReport = await one(
+    `insert into public.scholar_progress_reports
+       (org_id, scholar_id, period_label, summary, status, guide_id, approved_at)
+     values ($1, $2, 'Jul-Dec 2027', 'CQST progress report for the isolation fixture.',
+             'approved', $3, now())
+     returning id`,
+    [cqstOrgId, u.phd, u.profAdvisor],
+  )
+
+  // The notification carries the reader (a CQST member) but the second org's
+  // id, so only the tenant boundary can refuse it.
+  const notification = await one(
+    `insert into public.notifications (org_id, user_id, title, body, event_key)
+     values ($1, $2, 'Org 2 notice', 'Isolation fixture notice.', 'rls.org2.fixture')
+     returning id`,
+    [orgId, u.mtech],
+  )
+  const orgNotification = await one(
+    `insert into public.notifications (org_id, user_id, title, body, event_key)
+     values ($1, $2, 'Org 2 own notice', 'Isolation fixture notice.', 'rls.org2.own')
+     returning id`,
+    [orgId, scholar],
+  )
+  await one(
+    `insert into public.notifications (org_id, user_id, title, body, event_key)
+     values ($1, $2, 'CQST notice', 'Isolation fixture notice.', 'rls.cqst.fixture')
+     returning id`,
+    [cqstOrgId, u.mtech],
+  )
+
+  const channel = await one(
+    `insert into public.chat_channels (org_id, channel_type, name, created_by)
+     values ($1, 'group', 'RLS Org2 Channel', $2) returning id`,
+    [orgId, chair],
+  )
+  const cqstChannel = await one(
+    `insert into public.chat_channels (org_id, channel_type, name, created_by)
+     values ($1, 'group', 'RLS CQST Channel', $2) returning id`,
+    [cqstOrgId, u.profAdvisor],
+  )
+  await client.query(
+    `insert into public.chat_channel_members (org_id, channel_id, user_id, added_by)
+     values ($1, $2, $3, $4), ($1, $2, $5, $4)`,
+    [orgId, channel.id, scholar, chair, u.mtech],
+  )
+  await client.query(
+    `insert into public.chat_channel_members (org_id, channel_id, user_id, added_by)
+     values ($1, $2, $3, $4)`,
+    [cqstOrgId, cqstChannel.id, peer, u.profAdvisor],
+  )
+  // The creator-membership trigger runs without a JWT, so its row takes the
+  // default org. Pin every membership row to its channel's org.
+  await client.query(
+    `update public.chat_channel_members m set org_id = c.org_id
+       from public.chat_channels c where c.id = m.channel_id`,
+  )
+  const message = await one(
+    `insert into public.chat_messages (org_id, channel_id, sender_id, body)
+     values ($1, $2, $3, 'Org 2 channel message.') returning id`,
+    [orgId, channel.id, scholar],
+  )
+  const cqstMessage = await one(
+    `insert into public.chat_messages (org_id, channel_id, sender_id, body)
+     values ($1, $2, $3, 'CQST channel message.') returning id`,
+    [cqstOrgId, cqstChannel.id, u.profAdvisor],
+  )
+
+  const emailThread = await one(
+    `insert into public.email_threads (org_id, subject_key)
+     values ($1, 'rls-org2-thread') returning id`,
+    [orgId],
+  )
+  const emailMessage = await one(
+    `insert into public.email_messages
+       (org_id, direction, message_id, from_email, to_emails, subject, hash, thread_id)
+     values ($1, 'inbound', '<rls-org2@local.test>', 'office@org2.test',
+             array['office@org2.test']::citext[], 'Org 2 ledger message', 'hash-org2-1', $2)
+     returning id`,
+    [orgId, emailThread.id],
+  )
+  const emailOutbox = await one(
+    `insert into public.email_outbox (org_id, template, to_email, subject)
+     values ($1, 'rls-fixture', 'office@org2.test', 'Org 2 outbox message') returning id`,
+    [orgId],
+  )
+  const cqstThread = await one(
+    `insert into public.email_threads (org_id, subject_key)
+     values ($1, 'rls-cqst-thread') returning id`,
+    [cqstOrgId],
+  )
+  const cqstEmailMessage = await one(
+    `insert into public.email_messages
+       (org_id, direction, message_id, from_email, to_emails, subject, hash, thread_id)
+     values ($1, 'inbound', '<rls-cqst@local.test>', 'office@cqst.test',
+             array['office@cqst.test']::citext[], 'CQST ledger message', 'hash-cqst-1', $2)
+     returning id`,
+    [cqstOrgId, cqstThread.id],
+  )
+  const cqstOutbox = await one(
+    `insert into public.email_outbox (org_id, template, to_email, subject)
+     values ($1, 'rls-fixture', 'office@cqst.test', 'CQST outbox message') returning id`,
+    [cqstOrgId],
+  )
+  const emailTriage = await one(
+    `insert into public.email_triage (org_id, message_id, reason)
+     values ($1, $2, 'rls fixture triage') returning id`,
+    [orgId, emailMessage.id],
+  )
+
+  const application = await one(
+    `insert into public.onboarding_applications
+       (org_id, full_name, institute_email, personal_email, phone, role_key, affiliation, status)
+     values ($1, 'RLS Org2 Applicant', 'rls-org2-applicant@org2.test',
+             'rls.org2.applicant@example.com', '9876500000', 'phd', 'cqst', 'office_review')
+     returning id`,
+    [orgId],
+  )
+  const cqstApplication = await one(
+    `insert into public.onboarding_applications
+       (org_id, full_name, institute_email, personal_email, phone, role_key, affiliation, status)
+     values ($1, 'RLS CQST Applicant', 'rls-cqst-applicant@cqst.test',
+             'rls.cqst.applicant@example.com', '9876500001', 'phd', 'cqst', 'office_review')
+     returning id`,
+    [cqstOrgId],
+  )
+
+  const bug = await one(
+    `insert into public.bug_reports (org_id, title, description, created_by, assigned_to)
+     values ($1, 'Org 2 bug', 'Reported inside the second organisation.', $2, $3) returning id`,
+    [orgId, scholar, u.mtech],
+  )
+  const cqstBug = await one(
+    `insert into public.bug_reports (org_id, title, description, created_by, assigned_to)
+     values ($1, 'CQST bug', 'Reported inside CQST.', $2, $3) returning id`,
+    [cqstOrgId, u.mtech, peer],
+  )
+
+  const conference = await one(
+    `insert into public.conference_requests
+       (org_id, applicant_id, conference_name, starts_on, ends_on, status)
+     values ($1, $2, 'RLS Org2 Conference', current_date + 30, current_date + 33, 'draft')
+     returning id`,
+    [orgId, scholar],
+  )
+  const reimbursement = await one(
+    `insert into public.reimbursements (org_id, request_id, claimant_id, claimed_amount)
+     values ($1, $2, $3, 5000) returning id`,
+    [orgId, conference.id, scholar],
+  )
+  const cqstConference = await one(
+    `insert into public.conference_requests
+       (org_id, applicant_id, conference_name, starts_on, ends_on, status)
+     values ($1, $2, 'RLS CQST Conference', current_date + 30, current_date + 33, 'draft')
+     returning id`,
+    [cqstOrgId, u.mtech],
+  )
+  const cqstReimbursement = await one(
+    `insert into public.reimbursements (org_id, request_id, claimant_id, claimed_amount)
+     values ($1, $2, $3, 4000) returning id`,
+    [cqstOrgId, cqstConference.id, u.mtech],
+  )
+
+  const provisioning = await one(
+    `insert into public.server_provisioning (org_id, user_id, linux_username, compute_tier, status)
+     values ($1, $2, 'rls-org2-scholar', 'cpu', 'pending') returning id`,
+    [orgId, scholar],
+  )
+  const cqstProvisioning = await one(
+    `insert into public.server_provisioning (org_id, user_id, linux_username, compute_tier, status)
+     values ($1, $2, 'rls-cqst-provision', 'cpu', 'pending') returning id`,
+    [cqstOrgId, u.phd],
+  )
+
+  return {
+    cqstOrgId,
+    orgId,
+    scholar,
+    office,
+    chair,
+    peer,
+    dual,
+    staff2,
+    prof2,
+    cqstSeat,
+    roomId: orgRoom.id,
+    cqstRoomId: cqstRoom.id,
+    rows: {
+      event: event.id,
+      cqstEvent: cqstEvent.id,
+      project: project.id,
+      meeting: meeting.id,
+      cqstMeeting: cqstMeeting.id,
+      minutes: minutes.id,
+      cqstMinutes: cqstMinutes.id,
+      computeJob: computeJob.id,
+      cqstComputeJob: cqstComputeJob.id,
+      committee: committee.id,
+      cqstCommittee: cqstCommittee.id,
+      report: report.id,
+      cqstReport: cqstReport.id,
+      notification: notification.id,
+      orgNotification: orgNotification.id,
+      channel: channel.id,
+      cqstChannel: cqstChannel.id,
+      message: message.id,
+      cqstMessage: cqstMessage.id,
+      emailThread: emailThread.id,
+      emailMessage: emailMessage.id,
+      emailOutbox: emailOutbox.id,
+      cqstThread: cqstThread.id,
+      cqstMessage: cqstMessage.id,
+      cqstEmailMessage: cqstEmailMessage.id,
+      cqstOutbox: cqstOutbox.id,
+      emailTriage: emailTriage.id,
+      application: application.id,
+      cqstApplication: cqstApplication.id,
+      bug: bug.id,
+      cqstBug: cqstBug.id,
+      conference: conference.id,
+      reimbursement: reimbursement.id,
+      cqstConference: cqstConference.id,
+      cqstReimbursement: cqstReimbursement.id,
+      provisioning: provisioning.id,
+      cqstProvisioning: cqstProvisioning.id,
+    },
+  }
+}
+
 await client.connect()
+
+/**
+ * The suite's legacy-role fixtures assume the org plane has no live CQST seat:
+ * while no seat exists, `app.is_org_office/chairs` honours the global
+ * `office`/`chair` role (the 0045 bridge). A live seat switches that bridge off
+ * for the whole run, so every legacy-role check would fail for the wrong
+ * reason — most visibly when an E2E seed shares this database and installs
+ * CQST seats. Fail once, with the fix, instead of 17 confusing failures.
+ */
+async function preflight() {
+  const { rows } = await client.query(
+    `select s.role_key, p.email
+       from public.org_role_seats s
+       left join public.profiles p on p.id = s.holder_id
+      where s.org_id = (select id from public.org_units where code = 'CQST')
+        and s.starts_on <= current_date
+        and (s.ends_on is null or s.ends_on > current_date)`,
+  )
+  if (rows.length === 0) return
+
+  const describe = rows.map((r) => `${r.role_key} (${r.email ?? 'no holder'})`).join(', ')
+  process.stderr.write(
+    `\nPreflight failed: live CQST seat(s) exist: ${describe}.\n` +
+      'The suite tests the legacy global-role bridge, which any live seat disables.\n' +
+      'Run it against a database that only has the seed:\n\n' +
+      '  npx supabase db reset && npm run test:rls\n\n' +
+      'If another suite (e.g. E2E) seeded this database, use a separate database\n' +
+      'or reset before running the RLS gate.\n\n',
+  )
+  await client.end()
+  process.exit(2)
+}
 
 /**
  * Remove every row this suite seeds.  The suite now seeds in a committed
@@ -172,6 +733,7 @@ async function cleanup() {
 }
 
 try {
+  await preflight()
   await cleanup()
 
   // Preserve any real chair grant that this deterministic suite has to hide.
@@ -185,7 +747,7 @@ try {
   await client.query(`delete from public.user_roles where role_key = 'chair'`)
 
   // Seed isolated test actors across all 7 roles + dual-role + delegates + all 5 states
-  const u = {
+  u = {
     superAdmin: await seedUser('rls-sa@local.test', 'RLS Super Admin', 'active', ['super_admin']),
     // 0021: chair and prof are mutually exclusive, so the chair holds only 'chair'.
     chair: await seedUser('rls-chair@local.test', 'RLS Chair', 'active', ['chair']),
@@ -457,7 +1019,7 @@ try {
     const ok = await asUser(u.office, () =>
       client.query(
         `insert into public.advisor_assignments (student_id, advisor_id, is_primary, created_by)
-         values ($1, $2, true, $3) returning id`,
+         values ($1, $2, false, $3) returning id`,
         [u.projStaff, u.profOther, u.office],
       ),
     )
@@ -1141,9 +1703,9 @@ try {
     const { rows } = await asUser(u.office, () =>
       client.query(
         `insert into public.claims
-           (claimant_id, raised_by, on_behalf_of, title, incurred_on,
+           (claimant_id, raised_by, on_behalf_of, raised_by_note, title, incurred_on,
             route, stage, status, submitted_at)
-         values ($1, $2, $1, 'Proxy raised conference bill', current_date,
+         values ($1, $2, $1, 'Office raising on the scholar''s behalf', 'Proxy raised conference bill', current_date,
                  'guide_chair', 1, 'submitted', now())
          returning id`,
         [u.mtech, u.office],
@@ -1152,8 +1714,11 @@ try {
     const proxyClaimId = rows[0].id
 
     // 0055: the person who raised the claim on behalf of another cannot move
-    // the route/stage/status, even though the row policy lets them edit it.
-    await expectDeny(() =>
+    // the route/stage/status. The stage change is denied twice: the restrictive
+    // `claims_stage_one_relationship_only` policy filters the row (zero rows)
+    // and the 0055 guard raises if a policy ever lets it through, so accept
+    // either a denial or no affected rows.
+    await expectDeniedOrNoRows(() =>
       asUser(u.office, () =>
         client.query(`update public.claims set stage = 2 where id = $1 returning id`, [
           proxyClaimId,
@@ -1161,8 +1726,10 @@ try {
       ),
     )
 
-    // Nor can they close it directly.
-    await expectDeny(() =>
+    // Nor can they close it directly. A stage-1 relationship claim is already
+    // filtered by `claims_stage_one_relationship_only` (zero rows); if a policy
+    // ever admits the row, the 0055 proxy guard raises. Accept either.
+    await expectDeniedOrNoRows(() =>
       asUser(u.office, () =>
         client.query(
           `update public.claims set status = 'approved', decided_by = $2, decided_at = now() where id = $1`,
@@ -1482,6 +2049,261 @@ try {
           [meetingId, u.mtech],
         ),
       ),
+    )
+  })
+
+  await test('0063: a meeting can be rescheduled and have its guest list changed in one call', async () => {
+    const { rows } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `select app.create_meeting('Editable meeting', 'Agenda',
+           '2027-09-01 10:00+05:30', '2027-09-01 11:00+05:30',
+           $1, null, array[$2]::uuid[]) as payload`,
+        [roomId, u.phd],
+      ),
+    )
+    const payload = rows[0].payload
+
+    const { rows: updated } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `select app.update_meeting($1, 'Editable meeting v2', 'Agenda v2',
+           '2027-09-01 12:00+05:30', '2027-09-01 13:00+05:30',
+           $2, null, array[$3]::uuid[]) as payload`,
+        [payload.id, roomId, u.mtech],
+      ),
+    )
+    const after = updated[0].payload
+
+    // Same room keeps the same hold, and a professor's hold stays a request.
+    assert.equal(after.room_booking_id, payload.room_booking_id)
+    assert.equal(after.room_hold_status, 'requested')
+    assert.deepEqual(after.added, [u.mtech])
+    assert.deepEqual(after.removed, [u.phd])
+
+    const { rows: holdRows } = await client.query(
+      `select status, starts_at, title from public.hall_bookings where id = $1`,
+      [payload.room_booking_id],
+    )
+    assert.equal(holdRows[0].status, 'requested')
+    assert.equal(holdRows[0].title, 'Editable meeting v2')
+    assert.equal(
+      new Date(holdRows[0].starts_at).toISOString(),
+      new Date('2027-09-01T12:00:00+05:30').toISOString(),
+    )
+
+    const { rows: meetingRows } = await client.query(
+      `select title, agenda, room_booking_id from public.meetings where id = $1`,
+      [payload.id],
+    )
+    assert.equal(meetingRows[0].title, 'Editable meeting v2')
+    assert.equal(meetingRows[0].agenda, 'Agenda v2')
+    assert.equal(meetingRows[0].room_booking_id, payload.room_booking_id)
+
+    // A stranger cannot rewrite someone else's meeting.
+    await expectDeny(
+      () =>
+        asUser(u.phd, () =>
+          client.query(
+            `select app.update_meeting($1, 'Hijacked', null,
+               '2027-09-02 10:00+05:30', '2027-09-02 11:00+05:30',
+               null, null, array[]::uuid[])`,
+            [payload.id],
+          ),
+        ),
+      ['42501'],
+    )
+
+    // Once cancelled there is nothing left to edit.
+    await asUser(u.profAdvisor, () =>
+      client.query(`select app.cancel_meeting($1)`, [payload.id]),
+    )
+    await expectDeny(
+      () =>
+        asUser(u.profAdvisor, () =>
+          client.query(
+            `select app.update_meeting($1, 'Too late', null,
+               '2027-09-03 10:00+05:30', '2027-09-03 11:00+05:30',
+               null, null, array[]::uuid[])`,
+            [payload.id],
+          ),
+        ),
+      ['22023'],
+    )
+  })
+
+  await test('0063: a meeting edit cannot take a room that is already held', async () => {
+    const { rows } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `select app.create_meeting('Roomless meeting', null,
+           '2027-09-05 10:00+05:30', '2027-09-05 11:00+05:30',
+           null, null, array[]::uuid[]) as payload`,
+      ),
+    )
+    const meetingId = rows[0].payload.id
+
+    await asUser(u.office, () =>
+      client.query(
+        `insert into public.hall_bookings (room_id, requested_by, title, starts_at, ends_at, status, decided_by)
+         values ($1, $2, 'Confirmed slot', '2027-09-05 15:00+05:30', '2027-09-05 16:00+05:30', 'confirmed', $2)`,
+        [roomId, u.office],
+      ),
+    )
+
+    await expectDeny(
+      () =>
+        asUser(u.profAdvisor, () =>
+          client.query(
+            `select app.update_meeting($1, 'Clashing meeting', null,
+               '2027-09-05 15:00+05:30', '2027-09-05 16:00+05:30',
+               $2, null, array[]::uuid[])`,
+            [meetingId, roomId],
+          ),
+        ),
+      ['23P01'],
+    )
+
+    const { rows: unchanged } = await client.query(
+      `select room_id, room_booking_id from public.meetings where id = $1`,
+      [meetingId],
+    )
+    assert.equal(unchanged[0].room_id, null)
+    assert.equal(unchanged[0].room_booking_id, null)
+  })
+
+  await test('0063: a meeting that has ended can be completed with its hold; a future one cannot', async () => {
+    const { rows } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `select app.create_meeting('Past meeting', null,
+           now() - interval '2 hours', now() - interval '1 hour',
+           $1, null, array[]::uuid[]) as payload`,
+        [roomId],
+      ),
+    )
+    const payload = rows[0].payload
+
+    const { rows: done } = await asUser(u.profAdvisor, () =>
+      client.query(`select app.complete_meeting($1) as payload`, [payload.id]),
+    )
+    assert.equal(done[0].payload.hold_completed, 1)
+
+    const { rows: meetingRows } = await client.query(
+      `select status from public.meetings where id = $1`,
+      [payload.id],
+    )
+    assert.equal(meetingRows[0].status, 'completed')
+
+    const { rows: holdRows } = await client.query(
+      `select status from public.hall_bookings where id = $1`,
+      [payload.room_booking_id],
+    )
+    assert.equal(holdRows[0].status, 'completed')
+
+    const { rows: future } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `select app.create_meeting('Future meeting', null,
+           now() + interval '2 days', now() + interval '2 days' + interval '1 hour',
+           null, null, array[]::uuid[]) as payload`,
+      ),
+    )
+    await expectDeny(
+      () =>
+        asUser(u.profAdvisor, () =>
+          client.query(`select app.complete_meeting($1)`, [future[0].payload.id]),
+        ),
+      ['22023'],
+    )
+  })
+
+  await test('0063: a past confirmed booking can be completed by its owner or the office only', async () => {
+    const { rows } = await asUser(u.mtech, () =>
+      client.query(
+        `insert into public.hall_bookings (room_id, requested_by, title, starts_at, ends_at, status)
+         values ($1, $2, 'Past held slot', now() - interval '3 hours', now() - interval '2 hours', 'requested')
+         returning id`,
+        [roomId, u.mtech],
+      ),
+    )
+    const bookingId = rows[0].id
+
+    await asUser(u.office, () =>
+      client.query(
+        `update public.hall_bookings set status = 'confirmed', decided_by = $2 where id = $1`,
+        [bookingId, u.office],
+      ),
+    )
+
+    // An unrelated scholar cannot close someone else's record.
+    await expectDeny(
+      () =>
+        asUser(u.phd, () =>
+          client.query(`select app.complete_booking($1)`, [bookingId]),
+        ),
+      ['42501'],
+    )
+
+    await asUser(u.office, () =>
+      client.query(`select app.complete_booking($1)`, [bookingId]),
+    )
+
+    const { rows: after } = await client.query(
+      `select status from public.hall_bookings where id = $1`,
+      [bookingId],
+    )
+    assert.equal(after[0].status, 'completed')
+  })
+
+  await test('0063: minutes stay fileable and correctable after the meeting is completed', async () => {
+    const { rows } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `select app.create_meeting('Completed minutes meeting', null,
+           now() - interval '3 hours', now() - interval '2 hours',
+           null, null, array[$1]::uuid[]) as payload`,
+        [u.mtech],
+      ),
+    )
+    const meetingId = rows[0].payload.id
+
+    await asUser(u.profAdvisor, () =>
+      client.query(`select app.complete_meeting($1)`, [meetingId]),
+    )
+
+    const { rows: first } = await asUser(u.mtech, () =>
+      client.query(
+        `insert into public.meeting_minutes (meeting_id, submitted_by, summary, version)
+         values ($1, $2, 'First draft of the minutes.', 1) returning id`,
+        [meetingId, u.mtech],
+      ),
+    )
+
+    // The author may fix their own pending draft in place.
+    const fixed = await asUser(u.mtech, () =>
+      client.query(
+        `update public.meeting_minutes set summary = 'Corrected first draft.' where id = $1 returning id`,
+        [first[0].id],
+      ),
+    )
+    assert.equal(fixed.rowCount, 1)
+
+    // A convener correction is a new version that names the row it replaces.
+    const { rows: second } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.meeting_minutes (meeting_id, submitted_by, summary, version, revises_id)
+         values ($1, $2, 'Convener correction of the minutes.', 2, $3) returning id, version, revises_id`,
+        [meetingId, u.profAdvisor, first[0].id],
+      ),
+    )
+    assert.equal(second[0].version, 2)
+    assert.equal(second[0].revises_id, first[0].id)
+
+    // The unique (meeting_id, version) guard still refuses a duplicate version.
+    await expectDeny(() =>
+      asUser(u.profAdvisor, () =>
+        client.query(
+          `insert into public.meeting_minutes (meeting_id, submitted_by, summary, version)
+           values ($1, $2, 'Duplicate version of the minutes.', 2)`,
+          [meetingId, u.profAdvisor],
+        ),
+      ),
+      ['23505'],
     )
   })
 
@@ -1871,7 +2693,7 @@ try {
     const { rows: mtgRows } = await asUser(u.profAdvisor, () =>
       client.query(
         `insert into public.meetings (title, starts_at, ends_at, status, called_by)
-         values ('RLS minutes meeting', '2027-09-10 15:00+05:30', '2027-09-10 16:00+05:30', 'scheduled', $1) returning id`,
+         values ('RLS minutes meeting', now() - interval '2 hours', now() - interval '1 hour', 'scheduled', $1) returning id`,
         [u.profAdvisor],
       ),
     )
@@ -2379,6 +3201,1204 @@ try {
     )
   })
 
+  // ── 10c. Deep-audit tenant boundary across every org-scoped table ─────────
+  //
+  // 0060 put a RESTRICTIVE `*_org_scope` policy on every table that gained
+  // `org_id`, and 0045/0048/0049/0059 embedded the same predicate in their own
+  // policies. The checks below walk the full list, in both directions, so a
+  // new table that forgets the boundary fails here rather than in production.
+  //
+  // The foreign reader is always someone the *permissive* rule would admit
+  // (an invitee, an assignee, a committee member, a global office), so a green
+  // assertion means the org predicate — not a missing role — did the denying.
+  const fx = await twoOrgFixture()
+  const row = fx.rows
+
+  async function assertScopedRead(label, sql, ownId, ownActor, foreignId, foreignActor, message) {
+    const own = await asUser(ownActor, () => client.query(sql, [ownId]))
+    assert.equal(own.rowCount, 1, `${label}: the owning org must still read its own row`)
+    const foreign = await asUser(foreignActor, () => client.query(sql, [foreignId]))
+    assert.equal(foreign.rowCount, 0, `${label}: ${message}`)
+  }
+
+  await test('multi-org: events are readable only inside their org', async () => {
+    const sql = `select id from public.events where id = $1`
+    await assertScopedRead(
+      'events (CQST → org 2)',
+      sql,
+      row.event,
+      fx.scholar,
+      row.event,
+      u.mtech,
+      'a CQST member must not read a published org-2 event',
+    )
+    await assertScopedRead(
+      'events (org 2 → CQST)',
+      sql,
+      row.cqstEvent,
+      u.mtech,
+      row.cqstEvent,
+      fx.peer,
+      'an org-2 member must not read a published CQST event',
+    )
+  })
+
+  await test('multi-org: projects and project rosters are readable only inside their org', async () => {
+    // A cross-org roster row on the CQST project: the permissive rule
+    // (`can_view_project`) admits the member, the tenant boundary does not.
+    await client.query(
+      `insert into public.project_members
+         (org_id, project_id, user_id, member_role, status, approved_by, approved_at)
+       values ($1, $2, $3, 'jrf', 'active', $4, now())
+       on conflict (project_id, user_id) do nothing`,
+      [fx.cqstOrgId, projectId, fx.peer, u.profAdvisor],
+    )
+
+    await assertScopedRead(
+      'projects (CQST → org 2)',
+      `select id from public.projects where id = $1`,
+      row.project,
+      fx.chair,
+      row.project,
+      u.office,
+      'the CQST office (a global-role reader) must not read an org-2 project',
+    )
+    await assertScopedRead(
+      'projects (org 2 → CQST)',
+      `select id from public.projects where id = $1`,
+      projectId,
+      u.profAdvisor,
+      projectId,
+      fx.peer,
+      'an org-2 member of a CQST project must not read it across the boundary',
+    )
+    const roster = await asUser(fx.peer, () =>
+      client.query(`select id from public.project_members where project_id = $1 and user_id = $2`, [
+        projectId,
+        fx.peer,
+      ]),
+    )
+    assert.equal(
+      roster.rowCount,
+      0,
+      'a cross-org roster row must not be readable by the person it names',
+    )
+  })
+
+  await test('multi-org: meetings and invites do not cross the tenant boundary', async () => {
+    await assertScopedRead(
+      'meetings (CQST → org 2)',
+      `select id from public.meetings where id = $1`,
+      row.meeting,
+      fx.scholar,
+      row.meeting,
+      u.mtech,
+      'a CQST invitee must not read an org-2 meeting',
+    )
+    await assertScopedRead(
+      'meetings (org 2 → CQST)',
+      `select id from public.meetings where id = $1`,
+      row.cqstMeeting,
+      u.mtech,
+      row.cqstMeeting,
+      fx.peer,
+      'an org-2 invitee must not read a CQST meeting',
+    )
+  })
+
+  await test('multi-org: meeting minutes are readable only inside their org', async () => {
+    await assertScopedRead(
+      'minutes (CQST → org 2)',
+      `select id from public.meeting_minutes where id = $1`,
+      row.minutes,
+      fx.scholar,
+      row.minutes,
+      u.mtech,
+      'a CQST invitee must not read org-2 minutes',
+    )
+    await assertScopedRead(
+      'minutes (org 2 → CQST)',
+      `select id from public.meeting_minutes where id = $1`,
+      row.cqstMinutes,
+      u.mtech,
+      row.cqstMinutes,
+      fx.peer,
+      'an org-2 invitee must not read CQST minutes',
+    )
+  })
+
+  await test('multi-org: committees and their membership are readable only inside their org', async () => {
+    await assertScopedRead(
+      'committees (CQST → org 2)',
+      `select id from public.scholar_committees where id = $1`,
+      row.committee,
+      fx.scholar,
+      row.committee,
+      u.chair,
+      'the CQST chair (a global-role reader) must not read an org-2 committee',
+    )
+    await assertScopedRead(
+      'committees (org 2 → CQST)',
+      `select id from public.scholar_committees where id = $1`,
+      row.cqstCommittee,
+      u.phd,
+      row.cqstCommittee,
+      fx.peer,
+      'an org-2 committee member must not read a CQST committee',
+    )
+  })
+
+  await test('multi-org: progress reports are readable only inside their org', async () => {
+    await assertScopedRead(
+      'progress (CQST → org 2)',
+      `select id from public.scholar_progress_reports where id = $1`,
+      row.report,
+      fx.scholar,
+      row.report,
+      u.office,
+      'the CQST office must not read an org-2 progress report',
+    )
+    await assertScopedRead(
+      'progress (org 2 → CQST)',
+      `select id from public.scholar_progress_reports where id = $1`,
+      row.cqstReport,
+      u.phd,
+      row.cqstReport,
+      fx.peer,
+      'an org-2 committee member must not read an approved CQST report',
+    )
+  })
+
+  await test('multi-org: chat channels and messages are readable only inside their org', async () => {
+    await assertScopedRead(
+      'chat channel (CQST → org 2)',
+      `select id from public.chat_channels where id = $1`,
+      row.channel,
+      fx.scholar,
+      row.channel,
+      u.mtech,
+      'a CQST member of an org-2 channel must not read it',
+    )
+    await assertScopedRead(
+      'chat channel (org 2 → CQST)',
+      `select id from public.chat_channels where id = $1`,
+      row.cqstChannel,
+      u.profAdvisor,
+      row.cqstChannel,
+      fx.peer,
+      'an org-2 member of a CQST channel must not read it',
+    )
+    await assertScopedRead(
+      'chat message (CQST → org 2)',
+      `select id from public.chat_messages where id = $1`,
+      row.message,
+      fx.scholar,
+      row.message,
+      u.mtech,
+      'a CQST member must not read an org-2 channel message',
+    )
+    await assertScopedRead(
+      'chat message (org 2 → CQST)',
+      `select id from public.chat_messages where id = $1`,
+      row.cqstMessage,
+      u.profAdvisor,
+      row.cqstMessage,
+      fx.peer,
+      'an org-2 member must not read a CQST channel message',
+    )
+  })
+
+  await test('multi-org: the email ledger is readable only inside its org', async () => {
+    // The ledger's allow side is the CQST office reading CQST rows; the
+    // seat-only org-2 office is covered by the seat-authority test below (0068).
+    const thread = `select id from public.email_threads where id = $1`
+    await assertScopedRead(
+      'email thread',
+      thread,
+      row.cqstThread,
+      u.office,
+      row.emailThread,
+      u.office,
+      'the CQST office must not read an org-2 mail thread',
+    )
+    await assertScopedRead(
+      'email message',
+      `select id from public.email_messages where id = $1`,
+      row.cqstEmailMessage,
+      u.office,
+      row.emailMessage,
+      u.office,
+      'the CQST office must not read an org-2 mail message',
+    )
+    await assertScopedRead(
+      'email outbox',
+      `select id from public.email_outbox where id = $1`,
+      row.cqstOutbox,
+      u.office,
+      row.emailOutbox,
+      u.office,
+      'the CQST office must not read an org-2 outbox row',
+    )
+    assert.equal(
+      (
+        await asUser(fx.office, () =>
+          client.query(`select id from public.email_threads where id = $1`, [row.cqstThread]),
+        )
+      ).rowCount,
+      0,
+      'the org-2 office must not read a CQST mail thread',
+    )
+  })
+
+  await test('multi-org: onboarding applications are readable only inside their org', async () => {
+    await assertScopedRead(
+      'onboarding (CQST → org 2)',
+      `select id from public.onboarding_applications where id = $1`,
+      row.application,
+      fx.office,
+      row.application,
+      u.office,
+      'the CQST office must not read an org-2 application',
+    )
+
+    // The CQST side is asserted with a live CQST seat, not the legacy bridge:
+    // the bridge is off as soon as any real seat exists, so a fixture that
+    // relied on it would pass only on an empty database. The seat is installed
+    // inside a savepoint so the shared state is untouched.
+    const sp = nextSp()
+    await client.query(`savepoint ${sp}`)
+    try {
+      await asUser(u.superAdmin, () =>
+        client.query(`select public.transfer_org_seat($1, 'office', $2, current_date, 'rls fixture')`, [
+          fx.cqstOrgId,
+          fx.cqstSeat,
+        ]),
+      )
+      await assertScopedRead(
+        'onboarding (org 2 → CQST)',
+        `select id from public.onboarding_applications where id = $1`,
+        row.cqstApplication,
+        fx.cqstSeat,
+        row.cqstApplication,
+        fx.office,
+        'the org-2 office must not read a CQST application',
+      )
+    } finally {
+      await client.query(`rollback to savepoint ${sp}`)
+      await client.query(`release savepoint ${sp}`)
+    }
+  })
+
+  await test('multi-org: compute jobs are readable only inside their org, even for a resources manager', async () => {
+    await assertScopedRead(
+      'compute (CQST → org 2)',
+      `select id from public.compute_jobs where id = $1`,
+      row.cqstComputeJob,
+      u.mtech,
+      row.computeJob,
+      u.resourcesManager,
+      'a CQST resources manager must not read an org-2 compute job',
+    )
+    await assertScopedRead(
+      'compute (org 2 → CQST)',
+      `select id from public.compute_jobs where id = $1`,
+      row.computeJob,
+      fx.office,
+      row.cqstComputeJob,
+      fx.office,
+      'the org-2 office seat must not read a CQST compute job',
+    )
+
+    // A cross-org update reaches no row: the restrictive boundary filters it.
+    assert.equal(
+      (
+        await asUser(u.resourcesManager, () =>
+          client.query(
+            `update public.compute_jobs set manager_note = 'cross-org' where id = $1 returning id`,
+            [row.computeJob],
+          ),
+        )
+      ).rowCount,
+      0,
+      'a resources manager cannot schedule or cancel a foreign compute job',
+    )
+  })
+
+  await test('multi-org: bug reports are readable only inside their org', async () => {
+    await assertScopedRead(
+      'bug (CQST → org 2)',
+      `select id from public.bug_reports where id = $1`,
+      row.bug,
+      fx.scholar,
+      row.bug,
+      u.mtech,
+      'a CQST assignee must not read an org-2 bug report',
+    )
+    await assertScopedRead(
+      'bug (org 2 → CQST)',
+      `select id from public.bug_reports where id = $1`,
+      row.cqstBug,
+      u.mtech,
+      row.cqstBug,
+      fx.peer,
+      'an org-2 assignee must not read a CQST bug report',
+    )
+  })
+
+  await test('multi-org: conference requests and reimbursements stay inside their org', async () => {
+    await assertScopedRead(
+      'conference (CQST → org 2)',
+      `select id from public.conference_requests where id = $1`,
+      row.conference,
+      fx.scholar,
+      row.conference,
+      u.chair,
+      'the CQST chair must not read an org-2 conference request',
+    )
+    await assertScopedRead(
+      'conference (org 2 → CQST)',
+      `select id from public.conference_requests where id = $1`,
+      row.cqstConference,
+      u.mtech,
+      row.cqstConference,
+      fx.office,
+      'the org-2 office must not read a CQST conference request',
+    )
+    await assertScopedRead(
+      'reimbursement (CQST → org 2)',
+      `select id from public.reimbursements where id = $1`,
+      row.reimbursement,
+      fx.scholar,
+      row.reimbursement,
+      u.office,
+      'the CQST office must not read an org-2 reimbursement',
+    )
+    await assertScopedRead(
+      'reimbursement (org 2 → CQST)',
+      `select id from public.reimbursements where id = $1`,
+      row.cqstReimbursement,
+      u.mtech,
+      row.cqstReimbursement,
+      fx.office,
+      'the org-2 office must not read a CQST reimbursement',
+    )
+  })
+
+  await test('multi-org: server provisioning is readable only inside its org', async () => {
+    await assertScopedRead(
+      'provisioning (CQST → org 2)',
+      `select id from public.server_provisioning where id = $1`,
+      row.cqstProvisioning,
+      u.office,
+      row.provisioning,
+      u.office,
+      'the CQST office must not read an org-2 provisioning row',
+    )
+    assert.equal(
+      (
+        await asUser(fx.office, () =>
+          client.query(`select id from public.server_provisioning where id = $1`, [
+            row.cqstProvisioning,
+          ]),
+        )
+      ).rowCount,
+      0,
+      'the org-2 office must not read a CQST provisioning row',
+    )
+  })
+
+  await test('multi-org: a notification is readable only by its owner in its org', async () => {
+    assert.equal(
+      (
+        await asUser(fx.scholar, () =>
+          client.query(`select id from public.notifications where id = $1`, [
+            row.orgNotification,
+          ]),
+        )
+      ).rowCount,
+      1,
+      'the owner must read their own org-2 notification',
+    )
+    assert.equal(
+      (
+        await asUser(u.mtech, () =>
+          client.query(`select id from public.notifications where id = $1`, [row.notification]),
+        )
+      ).rowCount,
+      0,
+      'a CQST user must not read a notification filed in another org, even when named',
+    )
+    assert.equal(
+      (
+        await asUser(u.mtech, () =>
+          client.query(`select id from public.notifications where event_key = 'rls.cqst.fixture'`),
+        )
+      ).rowCount,
+      1,
+      'the same user must still read their own notification in their own org',
+    )
+  })
+
+  await test('email unsubscribes: office reads the audit, an ordinary member cannot', async () => {
+    const email = 'rls-unsubscribe@example.test'
+    await client.query(`delete from public.email_unsubscribes where email = $1`, [email])
+
+    try {
+      await client.query(
+        `insert into public.email_unsubscribes (email, user_id, scope, reason)
+         values ($1, $2, 'routine', 'rls fixture')`,
+        [email, u.mtech],
+      )
+
+      assert.equal(
+        (
+          await asUser(u.office, () =>
+            client.query(`select email from public.email_unsubscribes where email = $1`, [email]),
+          )
+        ).rowCount,
+        1,
+        'the office must read a routine opt-out so the ledger is auditable',
+      )
+
+      assert.equal(
+        (
+          await asUser(u.mtech, () =>
+            client.query(`select email from public.email_unsubscribes where email = $1`, [email]),
+          )
+        ).rowCount,
+        0,
+        'an ordinary member must not read the unsubscribe ledger',
+      )
+
+      await expectDeniedOrNoRows(() =>
+        asUser(u.mtech, () =>
+          client.query(
+            `update public.email_unsubscribes set reason = 'forged' where email = $1`,
+            [email],
+          ),
+        ),
+      )
+    } finally {
+      await client.query(`delete from public.email_unsubscribes where email = $1`, [email])
+    }
+  })
+
+  await test('multi-org: a seat-only org-2 office reads its own ledger and provisioning', async () => {
+    // 0068 gave these tables the same seat-first rule as the rest of the
+    // tenant plane: the org boundary from 0060 stays, and a live office seat in
+    // its own org is enough. This was a documented gap until 0068.
+    const isOffice = await asUser(fx.office, () =>
+      client.query(`select app.is_org_office($1) as ok`, [fx.orgId]),
+    )
+    assert.equal(isOffice.rows[0].ok, true, 'the org-2 office seat must be live')
+
+    assert.equal(
+      (
+        await asUser(fx.office, () =>
+          client.query(`select id from public.email_outbox where id = $1`, [row.emailOutbox]),
+        )
+      ).rowCount,
+      1,
+      'the org-2 office seat must read its own ledger',
+    )
+    assert.equal(
+      (
+        await asUser(fx.office, () =>
+          client.query(`select id from public.server_provisioning where id = $1`, [
+            row.provisioning,
+          ]),
+        )
+      ).rowCount,
+      1,
+      'the org-2 office seat must read its own provisioning',
+    )
+  })
+
+  await test('multi-org: a cross-org update reaches no row on any org-scoped table', async () => {
+    const writes = [
+      ['events', `update public.events set title = title where id = $1`, row.event, u.office],
+      ['projects', `update public.projects set title = title where id = $1`, row.project, u.office],
+      ['meetings', `update public.meetings set title = title where id = $1`, row.meeting, u.office],
+      [
+        'meeting minutes',
+        `update public.meeting_minutes set summary = summary where id = $1`,
+        row.minutes,
+        u.office,
+      ],
+      [
+        'committees',
+        `update public.scholar_committees set status = status where id = $1`,
+        row.committee,
+        u.chair,
+      ],
+      [
+        'progress reports',
+        `update public.scholar_progress_reports set summary = summary where id = $1`,
+        row.report,
+        u.office,
+      ],
+      [
+        'chat channels',
+        `update public.chat_channels set name = name where id = $1`,
+        row.channel,
+        u.mtech,
+      ],
+      [
+        'chat messages',
+        `update public.chat_messages set body = body where id = $1`,
+        row.message,
+        u.mtech,
+      ],
+      [
+        'email triage',
+        `update public.email_triage set reason = reason where id = $1`,
+        row.emailTriage,
+        u.office,
+      ],
+      [
+        'onboarding applications',
+        `update public.onboarding_applications set office_note = office_note where id = $1`,
+        row.application,
+        u.office,
+      ],
+      ['bug reports', `update public.bug_reports set severity = severity where id = $1`, row.bug, u.mtech],
+      [
+        'conference requests',
+        `update public.conference_requests set venue = venue where id = $1`,
+        row.conference,
+        u.chair,
+      ],
+      [
+        'reimbursements',
+        `update public.reimbursements set notes = notes where id = $1`,
+        row.reimbursement,
+        u.office,
+      ],
+      [
+        'server provisioning',
+        `update public.server_provisioning set notes = notes where id = $1`,
+        row.provisioning,
+        u.office,
+      ],
+      [
+        'notifications',
+        `update public.notifications set read_at = read_at where id = $1`,
+        row.notification,
+        u.mtech,
+      ],
+    ]
+
+    for (const [label, sql, id, actor] of writes) {
+      try {
+        await expectDeniedOrNoRows(() => asUser(actor, () => client.query(sql, [id])))
+      } catch (err) {
+        err.message = `${label}: ${err.message}`
+        throw err
+      }
+    }
+  })
+
+  await test('multi-org: a write defaults to the active org and only a real membership can move it', async () => {
+    // No header: the primary membership decides (0061 step 2).
+    const primary = await asUser(fx.dual, () =>
+      client.query(`select app.active_org_id() as org`),
+    )
+    assert.equal(primary.rows[0].org, fx.cqstOrgId, 'the dual member defaults to the primary org')
+
+    const withoutHeader = await asUser(fx.dual, () =>
+      client.query(
+        `insert into public.bug_reports (title, description, created_by)
+         values ('Dual write without header', 'Lands in the primary org.', $1)
+         returning org_id`,
+        [fx.dual],
+      ),
+    )
+    assert.equal(
+      withoutHeader.rows[0].org_id,
+      fx.cqstOrgId,
+      'an omitted org_id must land in the primary org, not a guessed one',
+    )
+
+    // With the proxy header the same member writes into org 2.
+    const withHeader = await asUser(
+      fx.dual,
+      async () => {
+        const active = await client.query(`select app.active_org_id() as org`)
+        const inserted = await client.query(
+          `insert into public.bug_reports (title, description, created_by)
+           values ('Dual write with header', 'Lands in the selected org.', $1)
+           returning org_id`,
+          [fx.dual],
+        )
+        return { active: active.rows[0].org, org: inserted.rows[0].org_id }
+      },
+      { headers: { 'x-org-id': fx.orgId } },
+    )
+    assert.equal(withHeader.active, fx.orgId, 'x-org-id must resolve the active org')
+    assert.equal(withHeader.org, fx.orgId, 'the insert must follow the active org')
+
+    // A header naming an org the caller does not belong to is only a suggestion.
+    const forged = await asUser(
+      u.mtech,
+      async () => {
+        const active = await client.query(`select app.active_org_id() as org`)
+        const inserted = await client.query(
+          `insert into public.bug_reports (title, description, created_by)
+           values ('Forged header', 'Must stay in CQST.', $1)
+           returning org_id`,
+          [u.mtech],
+        )
+        return { active: active.rows[0].org, org: inserted.rows[0].org_id }
+      },
+      { headers: { 'x-org-id': fx.orgId } },
+    )
+    assert.equal(forged.active, fx.cqstOrgId, 'a foreign x-org-id must be ignored')
+    assert.equal(forged.org, fx.cqstOrgId, 'the write must stay in the caller own org')
+
+    // A malformed header degrades to "no choice", never to an error.
+    const malformed = await asUser(
+      u.mtech,
+      () => client.query(`select app.active_org_id() as org, app.request_org_id() as requested`),
+      { headers: { 'x-org-id': 'not-a-uuid' } },
+    )
+    assert.equal(malformed.rows[0].requested, null)
+    assert.equal(malformed.rows[0].org, fx.cqstOrgId)
+
+    // An explicit foreign org_id is refused by the restrictive check even when
+    // the caller has the insert grant.
+    await expectDeny(() =>
+      asUser(u.mtech, () =>
+        client.query(
+          `insert into public.bug_reports (org_id, title, description, created_by)
+           values ($1, 'Explicit foreign org', 'Must be refused.', $2)`,
+          [fx.orgId, u.mtech],
+        ),
+      ),
+    )
+
+    // 0069: the slug namespace is per org. The second org may reuse CQST's
+    // slug; a duplicate inside the same org is still refused.
+    await client.query(
+      `insert into public.events (org_id, slug, title, starts_at, created_by)
+       values ($1, 'rls-cqst-public-seminar', 'Same slug in the second org', now(), $2)`,
+      [fx.orgId, fx.chair],
+    )
+    await expectDeny(
+      () =>
+        client.query(
+          `insert into public.events (org_id, slug, title, starts_at, created_by)
+           values ($1, 'rls-cqst-public-seminar', 'Duplicate inside one org', now(), $2)`,
+          [fx.orgId, fx.chair],
+        ),
+      ['23505'],
+    )
+  })
+
+  await test('multi-org: seat transfer authority is org-local and never moves the CQST marker', async () => {
+    const sp = nextSp()
+    await client.query(`savepoint ${sp}`)
+    try {
+      // Another org's office has no authority here, even with a global role.
+      await expectDeny(() =>
+        asUser(u.office, () =>
+          client.query(`select public.transfer_org_seat($1, 'office', $2, current_date, 'test')`, [
+            fx.orgId,
+            fx.peer,
+          ]),
+        ),
+      )
+      // The CQST chair cannot move the second org's chair either.
+      await expectDeny(() =>
+        asUser(u.chair, () =>
+          client.query(`select public.transfer_org_seat($1, 'chair', $2, current_date, 'test')`, [
+            fx.orgId,
+            fx.peer,
+          ]),
+        ),
+      )
+
+      // The org-2 office may hand its own office seat over to staff.
+      await asUser(fx.office, () =>
+        client.query(`select public.transfer_org_seat($1, 'office', $2, current_date, 'handover')`, [
+          fx.orgId,
+          fx.staff2,
+        ]),
+      )
+
+      // Authority followed the seat: the old holder can no longer write the
+      // org's rooms, the new holder can.
+      assert.equal(
+        (
+          await asUser(fx.office, () =>
+            client.query(`update public.rooms set capacity = capacity where id = $1 returning id`, [
+              fx.roomId,
+            ]),
+          )
+        ).rowCount,
+        0,
+        'the transferred-out office must lose the org write',
+      )
+      assert.equal(
+        (
+          await asUser(fx.staff2, () =>
+            client.query(`update public.rooms set capacity = capacity where id = $1 returning id`, [
+              fx.roomId,
+            ]),
+          )
+        ).rowCount,
+        1,
+        'the incoming office must gain the org write',
+      )
+
+      // The chair seat needs chair authority in that org.
+      await expectDeny(() =>
+        asUser(fx.peer, () =>
+          client.query(`select public.transfer_org_seat($1, 'chair', $2, current_date, 'test')`, [
+            fx.orgId,
+            fx.office,
+          ]),
+        ),
+      )
+      await asUser(fx.chair, () =>
+        client.query(`select public.transfer_org_seat($1, 'chair', $2, current_date, 'handover')`, [
+          fx.orgId,
+          fx.prof2,
+        ]),
+      )
+
+      // A platform super admin may move any org's seat.
+      await asUser(u.superAdmin, () =>
+        client.query(`select public.transfer_org_seat($1, 'office', $2, current_date, 'platform')`, [
+          fx.orgId,
+          fx.office,
+        ]),
+      )
+
+      // 0074: the generic path also refuses an ineligible target. A scholar
+      // cannot be installed as chair (needs the professor rank) or as office
+      // (needs staff/faculty membership), even for a platform super admin.
+      await expectDeny(
+        () =>
+          asUser(u.superAdmin, () =>
+            client.query(
+              `select public.transfer_org_seat($1, 'chair', $2, current_date, 'ineligible')`,
+              [fx.orgId, fx.scholar],
+            ),
+          ),
+        ['22023'],
+      )
+      await expectDeny(
+        () =>
+          asUser(u.superAdmin, () =>
+            client.query(
+              `select public.transfer_org_seat($1, 'office', $2, current_date, 'ineligible')`,
+              [fx.orgId, fx.scholar],
+            ),
+          ),
+        ['22023'],
+      )
+
+      // transfer_chair cannot mint authority for someone without the professor
+      // rank, and it is audited with the org it belongs to.
+      await expectDeny(
+        () =>
+          asUser(fx.peer, () =>
+            client.query(`select public.transfer_chair($1, 'Chair rotation', $2)`, [
+              fx.scholar,
+              fx.orgId,
+            ]),
+          ),
+        ['42501', '22023'],
+      )
+
+      const { rows: auditRows } = await client.query(
+        `select org_id, action from public.audit_log
+          where action = 'org.seat.transfer' and org_id = $1`,
+        [fx.orgId],
+      )
+      assert.ok(auditRows.length >= 3, 'every transfer must append an org-scoped audit row')
+
+      // Only CQST owns the legacy global marker: a transfer in the second org
+      // must not add one to its holders, and must not move the CQST office.
+      const { rows: markers } = await client.query(
+        `select user_id, role_key from public.user_roles
+          where role_key in ('office', 'chair') and user_id = any($1::uuid[])`,
+        [[fx.office, fx.staff2, fx.prof2, fx.chair]],
+      )
+      assert.equal(
+        markers.length,
+        0,
+        'a second-org seat must not create a legacy global office/chair marker',
+      )
+      const { rows: cqstOffice } = await client.query(
+        `select 1 from public.user_roles where user_id = $1 and role_key = 'office'`,
+        [u.office],
+      )
+      assert.equal(cqstOffice.length, 1, 'the CQST office marker must not move on an org-2 transfer')
+    } finally {
+      await client.query(`rollback to savepoint ${sp}`)
+      await client.query(`release savepoint ${sp}`)
+    }
+  })
+
+  await test('multi-org: the unique keys that blocked a second org now admit one per org', async () => {
+    const sp = nextSp()
+    await client.query(`savepoint ${sp}`)
+    try {
+      const year = new Date().getUTCFullYear()
+
+      // claim_cycles: (org_id, year, scope_type, scope) — the same year and
+      // scope may exist in both orgs.
+      await client.query(
+        `insert into public.claim_cycles (org_id, year, scope_type, opens_on, closes_on, created_by)
+         values ($1, $2, 'org', current_date, current_date + 30, $3),
+                ($4, $2, 'org', current_date, current_date + 30, $3)`,
+        [fx.cqstOrgId, year, u.office, fx.orgId],
+      )
+      await expectDeny(
+        () =>
+          client.query(
+            `insert into public.claim_cycles (org_id, year, scope_type, opens_on, closes_on, created_by)
+             values ($1, $2, 'org', current_date, current_date + 30, $3)`,
+            [fx.orgId, year, u.office],
+          ),
+        ['23505'],
+      )
+
+      // ta_incharge: one live incharge per org, not one in the database. The
+      // handover trigger closes only the live row of the incoming holder's own
+      // org, so a CQST appointment is untouched by an org-2 handover.
+      await client.query(
+        `insert into public.ta_incharge_assignments (org_id, holder_id, starts_on, created_by)
+         values ($1, $2, current_date, $3)`,
+        [fx.cqstOrgId, u.profOther, u.office],
+      )
+      await client.query(
+        `insert into public.ta_incharge_assignments (org_id, holder_id, starts_on, created_by)
+         values ($1, $2, current_date, $3)`,
+        [fx.orgId, fx.chair, u.office],
+      )
+      // A back-dated second live row cannot be reconciled by the handover
+      // trigger, so the per-org unique key is what refuses it (0060 rebuilt
+      // `ta_incharge_one_live_idx` on `org_id`).
+      await expectDeny(
+        () =>
+          client.query(
+            `insert into public.ta_incharge_assignments (org_id, holder_id, starts_on, created_by)
+             values ($1, $2, current_date - 1, $3)`,
+            [fx.orgId, fx.chair, u.office],
+          ),
+        ['23505'],
+      )
+      const { rows: cqstIncharge } = await client.query(
+        `select count(*)::int as n from public.ta_incharge_assignments
+          where org_id = $1 and holder_id = $2 and ends_on is null`,
+        [fx.cqstOrgId, u.profOther],
+      )
+      assert.equal(
+        cqstIncharge[0].n,
+        1,
+        'an org-2 incharge appointment must leave the CQST incharge live',
+      )
+      const { rows: orgIncharge } = await client.query(
+        `select holder_id, org_id from public.ta_incharge_assignments
+          where org_id = $1 and ends_on is null`,
+        [fx.orgId],
+      )
+      assert.equal(orgIncharge.length, 1, 'each org keeps its own live incharge')
+      assert.equal(orgIncharge[0].holder_id, fx.chair, 'the org-2 incharge is the org-2 holder')
+
+      // rooms: every org may own a "Seminar Hall" with the same name.
+      await client.query(
+        `insert into public.rooms (org_id, name, capacity) values ($1, 'Seminar Hall', 40), ($2, 'Seminar Hall', 40)`,
+        [fx.cqstOrgId, fx.orgId],
+      )
+      await expectDeny(
+        () =>
+          client.query(
+            `insert into public.rooms (org_id, name, capacity) values ($1, 'Seminar Hall', 40)`,
+            [fx.orgId],
+          ),
+        ['23505'],
+      )
+
+      // digests: a daily digest is per org and period.
+      await client.query(
+        `insert into public.digests (org_id, kind, period_start, period_end)
+         values ($1, 'daily', current_date, current_date), ($2, 'daily', current_date, current_date)`,
+        [fx.cqstOrgId, fx.orgId],
+      )
+      await expectDeny(
+        () =>
+          client.query(
+            `insert into public.digests (org_id, kind, period_start, period_end)
+             values ($1, 'daily', current_date, current_date)`,
+            [fx.orgId],
+          ),
+        ['23505'],
+      )
+    } finally {
+      await client.query(`rollback to savepoint ${sp}`)
+      await client.query(`release savepoint ${sp}`)
+    }
+  })
+
+  await test('audit: a member cannot forge a ledger row; write_audit derives actor and org', async () => {
+    // Deep-audit H5: 0060 revoked the direct INSERT grant. Even a well-formed
+    // row attributed to the caller is refused.
+    await expectDeny(() =>
+      asUser(u.office, () =>
+        client.query(
+          `insert into public.audit_log (actor_id, actor_role, action, entity_type, entity_id)
+           values ($1, 'office', 'leave.approve', 'leave_request', 'forged')`,
+          [u.office],
+        ),
+      ),
+    )
+
+    // The supported writer refuses an org the caller does not belong to.
+    await expectDeny(() =>
+      asUser(u.office, () =>
+        client.query(`select public.write_audit('leave.approve', 'leave_request', 'x', null, null, $1)`, [
+          fx.orgId,
+        ]),
+      ),
+    )
+
+    // And stamping the actor is not a caller decision.
+    const written = await asUser(u.office, () =>
+      client.query(
+        `select public.write_audit('rls.fixture.check', 'test', 'rls-1', null, '{"ok":true}'::jsonb, $1) as id`,
+        [fx.cqstOrgId],
+      ),
+    )
+    const { rows: stamped } = await client.query(
+      `select actor_id, org_id from public.audit_log where id = $1`,
+      [written.rows[0].id],
+    )
+    assert.equal(stamped[0].actor_id, u.office, 'write_audit must stamp the signed-in actor')
+    assert.equal(stamped[0].org_id, fx.cqstOrgId, 'write_audit must stamp the requested org')
+
+    // The other org's office cannot write into CQST either.
+    await expectDeny(() =>
+      asUser(fx.office, () =>
+        client.query(`select public.write_audit('rls.fixture.check', 'test', 'rls-2', null, null, $1)`, [
+          fx.cqstOrgId,
+        ]),
+      ),
+    )
+
+    // A platform row is org-less by construction: a member cannot mint one,
+    // because write_audit always stamps their own org.
+    await asUser(u.office, () =>
+      client.query(`select public.write_audit('platform.break_glass.start', 'platform', null)`),
+    )
+    const { rows: forgedPlatform } = await client.query(
+      `select org_id from public.audit_log
+        where actor_id = $1 and action = 'platform.break_glass.start'`,
+      [u.office],
+    )
+    assert.ok(forgedPlatform.length >= 1, 'the row is written')
+    for (const row of forgedPlatform) {
+      assert.equal(
+        row.org_id,
+        fx.cqstOrgId,
+        'a member cannot mint an org-less platform grant',
+      )
+    }
+
+    // The platform role may append an org-less row, and only it.
+    await asUser(u.superAdmin, () =>
+      client.query(`select public.write_audit('platform.rls.check', 'platform', null)`),
+    )
+    const { rows: platformRows } = await client.query(
+      `select org_id from public.audit_log
+        where actor_id = $1 and action = 'platform.rls.check'`,
+      [u.superAdmin],
+    )
+    assert.equal(platformRows.length, 1)
+    assert.equal(platformRows[0].org_id, null, 'the platform row stays org-less')
+  })
+
+  await test('exports: my_org_ids is the allow-list, and a platform admin has no implicit org', async () => {
+    // C2: the export routes read through the service role, so RLS cannot scope
+    // them. The list they must filter on is `app.my_org_ids()`.
+    const { rows: officeOrgs } = await asUser(u.office, () =>
+      client.query(`select app.my_org_ids() as orgs`),
+    )
+    assert.deepEqual(officeOrgs[0].orgs, [fx.cqstOrgId], 'a CQST office must resolve one org')
+
+    const { rows: orgOffices } = await asUser(fx.office, () =>
+      client.query(`select app.my_org_ids() as orgs`),
+    )
+    assert.deepEqual(orgOffices[0].orgs, [fx.orgId], 'the org-2 office must resolve only org 2')
+
+    const { rows: dualOrgs } = await asUser(fx.dual, () =>
+      client.query(`select app.my_org_ids() as orgs`),
+    )
+    assert.equal(dualOrgs[0].orgs.length, 2, 'the dual member resolves both memberships')
+
+    const { rows: saOrgs } = await asUser(u.superAdmin, () =>
+      client.query(`select app.my_org_ids() as orgs, app.active_org_id() as active`),
+    )
+    assert.deepEqual(saOrgs[0].orgs, [], 'a platform super admin has no member org')
+    assert.equal(
+      saOrgs[0].active,
+      null,
+      'a platform super admin must name an org explicitly rather than inherit one',
+    )
+
+    // A CQST member filtering by its own allow-list can never match org 2, and
+    // it still sees its own org's rows. `events` is used because a published
+    // event is readable by any member, so this assertion tests the allow-list
+    // rather than a staff policy.
+    const { rows: scopedForeign } = await asUser(u.mtech, () =>
+      client.query(
+        `select count(*)::int as n from public.events
+          where org_id = $1 and org_id = any(app.my_org_ids())`,
+        [fx.orgId],
+      ),
+    )
+    assert.equal(scopedForeign[0].n, 0, 'the allow-list query must never match org 2')
+    const { rows: scopedOwn } = await asUser(u.mtech, () =>
+      client.query(
+        `select count(*)::int as n from public.events
+          where org_id = any(app.my_org_ids())`,
+      ),
+    )
+    assert.ok(scopedOwn[0].n > 0, 'the allow-list query must return the caller own org rows')
+
+    // The residual risk is explicit: the service role (this connection) is not
+    // constrained, which is why the export must add the filter above.
+    const { rows: allRows } = await client.query(
+      `select org_id, count(*)::int as n from public.events
+        where org_id in ($1, $2) group by org_id`,
+      [fx.cqstOrgId, fx.orgId],
+    )
+    assert.equal(allRows.length, 2, 'the service role sees both orgs; the export must filter')
+    for (const row of allRows) {
+      assert.ok(row.n >= 1, `the service role can read ${row.n} rows of an org it was not scoped to`)
+    }
+  })
+
+
+  await test('active org (0061): a dual-org member writes into the org the request names, reads both', async () => {
+    const fx = await twoOrgFixture()
+
+    // 1. No x-org-id: the primary membership scopes the write (pre-0061).
+    const { rows: primaryWrite } = await asUser(fx.dual, () =>
+      client.query(
+        `insert into public.bug_reports (title, description, created_by)
+         values ('Dual org, no header', 'Written without an active-org header.', $1)
+         returning org_id`,
+        [fx.dual],
+      ),
+    )
+    assert.equal(
+      primaryWrite[0].org_id,
+      fx.cqstOrgId,
+      'without a header a defaulted org_id must be the primary membership',
+    )
+
+    // 2. x-org-id naming the second org: the row lands there, not in the primary.
+    const { rows: scopedWrite } = await asUser(
+      fx.dual,
+      () =>
+        client.query(
+          `insert into public.bug_reports (title, description, created_by)
+           values ('Dual org, second header', 'Written with the second org selected.', $1)
+           returning org_id`,
+          [fx.dual],
+        ),
+      { headers: { 'x-org-id': fx.orgId } },
+    )
+    assert.equal(
+      scopedWrite[0].org_id,
+      fx.orgId,
+      'a validated x-org-id must move the defaulted org_id to the active org',
+    )
+
+    // 3. A stale/unknown or malformed header falls back to the primary org
+    //    instead of erroring or landing nowhere.
+    for (const bad of [randomUUID(), 'not-a-uuid', '']) {
+      const { rows } = await asUser(
+        fx.dual,
+        () =>
+          client.query(
+            `insert into public.bug_reports (title, description, created_by)
+             values ('Dual org, bad header', 'Written with an unusable org header.', $1)
+             returning org_id`,
+            [fx.dual],
+          ),
+        { headers: { 'x-org-id': bad } },
+      )
+      assert.equal(
+        rows[0].org_id,
+        fx.cqstOrgId,
+        `an invalid x-org-id (${JSON.stringify(bad)}) must fall back to the primary org`,
+      )
+    }
+
+    // 4. The header is a choice, not a grant: a CQST-only member naming the
+    //    second org still writes into CQST.
+    const { rows: foreign } = await asUser(
+      u.mtech,
+      () =>
+        client.query(
+          `insert into public.bug_reports (title, description, created_by)
+           values ('Foreign org header', 'A header must not grant another tenant.', $1)
+           returning org_id`,
+          [u.mtech],
+        ),
+      { headers: { 'x-org-id': fx.orgId } },
+    )
+    assert.equal(
+      foreign[0].org_id,
+      fx.cqstOrgId,
+      'an x-org-id for an org the caller does not belong to must be ignored',
+    )
+
+    // 5. Reads still union every live membership: the dual member sees the
+    //    rooms of both orgs under either selection.
+    for (const orgHeader of [undefined, fx.orgId, fx.cqstOrgId]) {
+      const { rows: rooms } = await asUser(
+        fx.dual,
+        () =>
+          client.query(
+            `select id from public.rooms where id = any($1::uuid[])`,
+            [[fx.cqstRoomId, fx.roomId]],
+          ),
+        orgHeader ? { headers: { 'x-org-id': orgHeader } } : {},
+      )
+      assert.equal(
+        rooms.length,
+        2,
+        "a dual-org member must read both orgs' rooms whichever org is active",
+      )
+    }
+
+    // 6. The seat/authority view agrees with the write scope: the second org's
+    //    office seat is live, CQST's global marker does not reach into it.
+    const { rows: scope } = await asUser(
+      fx.office,
+      () =>
+        client.query(
+          `select app.active_org_id() as active,
+                  app.is_org_office($1) as office_here,
+                  app.is_org_office($2) as office_elsewhere`,
+          [fx.orgId, fx.cqstOrgId],
+        ),
+      { headers: { 'x-org-id': fx.orgId } },
+    )
+    assert.equal(scope[0].active, fx.orgId, 'the header must be the active org')
+    assert.equal(scope[0].office_here, true, 'a live seat in the active org is authority')
+    assert.equal(
+      scope[0].office_elsewhere,
+      false,
+      'a seat in one org must not read as office in another',
+    )
+  })
+
   await test('office requests: any member raises, peers support, office decides', async () => {
     const { rows } = await asUser(u.mtech, () =>
       client.query(
@@ -2713,7 +4733,7 @@ try {
        values ($1, $2, 'semester', 'RLS second duty', current_date, current_date + 30, 8,
                'proposed', $3)
        returning id`,
-      [u.mtech, inchargeId, u.office],
+      [u.phd, inchargeId, u.office],
     )
 
     // A professor who is not the incharge cannot sign it off.
@@ -2751,11 +4771,22 @@ try {
     )
     await expectDeny(() =>
       asUser(u.chair, () =>
-        client.query(`select public.transfer_chair($1, 'Self transfer attempt')`, [u.profAdvisor]),
+        client.query(`select public.transfer_chair($1, 'Self transfer attempt')`, [u.chair]),
       ),
     )
 
-    await asUser(u.office, () =>
+    // 0071: the office seat may not install a chair above its own authority.
+    await expectDeny(
+      () =>
+        asUser(u.office, () =>
+          client.query(`select public.transfer_chair($1, 'Office chair attempt')`, [
+            u.profAdvisor,
+          ]),
+        ),
+      ['42501'],
+    )
+
+    await asUser(u.chair, () =>
       client.query(`select public.transfer_chair($1, 'Scheduled CQST chair rotation')`, [
         u.profAdvisor,
       ]),
@@ -2784,6 +4815,236 @@ try {
       [u.profAdvisor],
     )
     assert.equal(auditRows.length, 1)
+  })
+  // ── 12. Platform completion (0066): account, org and break-glass lifecycle ──
+  await test('account lifecycle: compare-and-set, suspension is platform-only, alumni is terminal and the chair is protected', async () => {
+    const sp = nextSp()
+    await client.query(`savepoint ${sp}`)
+
+    try {
+      const scholar = await seedUser(
+        'rls-lifecycle-scholar@local.test',
+        'RLS Lifecycle Scholar',
+        'active',
+        ['phd'],
+      )
+
+      const { rows: orgRows } = await client.query(
+        `select id from public.org_units where code = 'CQST'`,
+      )
+      const orgId = orgRows[0].id
+      await client.query(
+        `insert into public.org_memberships
+           (org_id, user_id, member_type, is_primary, status, effective_from)
+         values ($1, $2, 'scholar', false, 'active', current_date)`,
+        [orgId, scholar],
+      )
+
+      // Suspension is the platform role's decision, not the office's.
+      await expectDeny(
+        () =>
+          asUser(u.office, () =>
+            client.query(
+              `select public.set_account_status($1, 'suspended', 'Office suspension attempt')`,
+              [scholar],
+            ),
+          ),
+        ['42501'],
+      )
+
+      // The office may hold, and the row is written with its audit entry.
+      await asUser(u.office, () =>
+        client.query(
+          `select public.set_account_status($1, 'on_hold', 'Office hold with a reason')`,
+          [scholar],
+        ),
+      )
+
+      // A stale expected state is a compare-and-set failure, not a lost update.
+      await expectDeny(
+        () =>
+          asUser(u.office, () =>
+            client.query(
+              `select public.set_account_status($1, 'blocked', 'Stale compare attempt', 'active')`,
+              [scholar],
+            ),
+          ),
+        ['40001'],
+      )
+
+      // The platform role suspends and reinstates.
+      await asUser(u.superAdmin, () =>
+        client.query(
+          `select public.set_account_status($1, 'suspended', 'Platform suspension with a reason')`,
+          [scholar],
+        ),
+      )
+      await asUser(u.superAdmin, () =>
+        client.query(
+          `select public.set_account_status($1, 'active', null, 'suspended')`,
+          [scholar],
+        ),
+      )
+
+      // `u.profAdvisor` holds the live chair seat created by the transfer test
+      // above; the office must not block the chair.
+      await expectDeny(
+        () =>
+          asUser(u.office, () =>
+            client.query(
+              `select public.set_account_status($1, 'blocked', 'Office blocks the chair attempt')`,
+              [u.profAdvisor],
+            ),
+          ),
+        ['42501'],
+      )
+
+      // Alumni is a graduation of an active account, then terminal.
+      await asUser(u.office, () =>
+        client.query(
+          `select public.set_account_status($1, 'alumni', 'Graduated after thesis defence')`,
+          [scholar],
+        ),
+      )
+      await expectDeny(
+        () =>
+          asUser(u.superAdmin, () =>
+            client.query(
+              `select public.set_account_status($1, 'active', 'Reopen an alumni account')`,
+              [scholar],
+            ),
+          ),
+        ['42501'],
+      )
+
+      const { rows: auditRows } = await client.query(
+        `select after from public.audit_log
+          where action = 'account.status.change'
+            and entity_id = $1::text
+          order by id desc
+          limit 1`,
+        [scholar],
+      )
+      assert.equal(auditRows.length, 1)
+      assert.equal(auditRows[0].after.status, 'alumni')
+      assert.equal(auditRows[0].after.reason, 'Graduated after thesis defence')
+    } finally {
+      await client.query(`rollback to savepoint ${sp}`)
+      await client.query(`release savepoint ${sp}`)
+    }
+  })
+
+  await test('organisation lifecycle: only a super admin changes state and the home org is protected', async () => {
+    const { rows: cqstRows } = await client.query(
+      `select id from public.org_units where code = 'CQST'`,
+    )
+    const cqstId = cqstRows[0].id
+
+    await expectDeny(
+      () =>
+        asUser(u.office, () =>
+          client.query(`select public.set_org_active($1, false, 'Office retire attempt')`, [
+            cqstId,
+          ]),
+        ),
+      ['42501'],
+    )
+
+    await expectDeny(
+      () =>
+        asUser(u.superAdmin, () =>
+          client.query(
+            `select public.set_org_active($1, false, 'Retire the home organisation')`,
+            [cqstId],
+          ),
+        ),
+      ['22023'],
+    )
+
+    const { rows: orgRows } = await client.query(
+      `insert into public.org_units (code, name, kind)
+       values ('LIFE', 'Lifecycle Centre', 'centre') returning id`,
+    )
+    const orgId = orgRows[0].id
+
+    await expectDeny(
+      () =>
+        asUser(u.superAdmin, () =>
+          client.query(`select public.set_org_active($1, false, 'no')`, [orgId]),
+        ),
+      ['22023'],
+    )
+
+    await asUser(u.superAdmin, () =>
+      client.query(
+        `select public.set_org_active($1, false, 'Merged into the main centre')`,
+        [orgId],
+      ),
+    )
+
+    const { rows: after } = await client.query(
+      `select active from public.org_units where id = $1`,
+      [orgId],
+    )
+    assert.equal(after[0].active, false)
+
+    const { rows: auditRows } = await client.query(
+      `select action from public.audit_log
+        where action = 'org.deactivate' and entity_id = $1::text`,
+      [orgId],
+    )
+    assert.equal(auditRows.length, 1)
+  })
+
+  await test('break-glass: reasoned, time-bounded, super-admin-only and endable', async () => {
+    await expectDeny(
+      () =>
+        asUser(u.office, () =>
+          client.query(
+            `select public.request_platform_break_glass('Office wants the leave queue', 15)`,
+          ),
+        ),
+      ['42501'],
+    )
+
+    await expectDeny(
+      () =>
+        asUser(u.superAdmin, () =>
+          client.query(`select public.request_platform_break_glass('short', 15)`),
+        ),
+      ['22023'],
+    )
+
+    await expectDeny(
+      () =>
+        asUser(u.superAdmin, () =>
+          client.query(
+            `select public.request_platform_break_glass('A valid reason for access', 3)`,
+          ),
+        ),
+      ['22023'],
+    )
+
+    const { rows: granted } = await asUser(u.superAdmin, () =>
+      client.query(
+        `select public.request_platform_break_glass('Investigating a leave data issue', 30) as expires`,
+      ),
+    )
+    assert.ok(new Date(granted[0].expires) > new Date())
+
+    const { rows: active } = await asUser(u.superAdmin, () =>
+      client.query(`select app.platform_break_glass_active() as active`),
+    )
+    assert.equal(active[0].active, true)
+
+    await asUser(u.superAdmin, () =>
+      client.query(`select public.end_platform_break_glass()`),
+    )
+
+    const { rows: ended } = await asUser(u.superAdmin, () =>
+      client.query(`select app.platform_break_glass_active() as active`),
+    )
+    assert.equal(ended[0].active, false)
   })
 } finally {
   await client.query('rollback').catch(() => {})

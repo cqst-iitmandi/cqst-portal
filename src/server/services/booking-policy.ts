@@ -32,11 +32,15 @@ export const BOOKING_STATUSES = [
 
 export type BookingStatus = (typeof BOOKING_STATUSES)[number]
 
-/** These occupy the room. A rejected or cancelled booking frees it immediately. */
+/**
+ * These occupy the room. A rejected or cancelled booking frees it immediately,
+ * and so does a completed one: completion is only allowed after the window has
+ * passed (0063), and `hall_no_overlap` excludes `completed` (0010). Keeping the
+ * two in step means the pre-flight refuses exactly what the constraint refuses.
+ */
 export const OCCUPYING_STATUSES: ReadonlySet<BookingStatus> = new Set([
   'requested',
   'confirmed',
-  'completed',
 ])
 
 /** Default turnaround between two bookings in the same room. */

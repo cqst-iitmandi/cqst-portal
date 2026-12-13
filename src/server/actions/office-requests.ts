@@ -7,11 +7,12 @@ import { requestCategoryLabel, requestStatusLabel } from '@/components/requests/
 import { requestDay, requestMoney } from '@/components/requests/format'
 import { env } from '@/lib/env'
 import { escapeHtml, escapeHtmlMultiline } from '@/lib/escape-html'
-import { hasAnyRole, type RoleKey } from '@/lib/rbac'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { canManageOrg } from '@/server/auth/authority'
 import { getSession, type SessionUser } from '@/server/auth/session'
 import { brandedEmail } from '@/server/email/brand'
 import { queueAndSendEmail } from '@/server/email/queue'
+import { writeAuditRow, type AuditClient } from '@/server/services/audit-writer'
 
 /**
  * Arrangement / procurement requests to the CQST office.
@@ -30,7 +31,8 @@ export type OfficeRequestActionResult =
 const UUID = z.uuid('Choose a valid request.')
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 const OFFICE_EMAIL_CAP = 10
-const DECIDER_ROLES: readonly RoleKey[] = ['office', 'chair', 'super_admin']
+/** One org's membership rows; well above any centre-sized team. */
+const ORG_MEMBER_SCAN = 500
 const CATEGORIES = ['arrangement', 'procurement', 'maintenance', 'it', 'other'] as const
 
 const blank = (value: unknown): unknown =>
@@ -120,10 +122,14 @@ type MemberGate =
   | { ok: false; message: string }
 
 /**
- * Active account whose org membership (or default org) is CQST — the portal
- * account and CQST membership are not the same thing (SPS/SCEE/SMSS members
- * also sign in). Membership is the authority; the free-text `affiliation`
- * column is display-only and is not consulted.
+ * Active account acting **in** CQST.
+ *
+ * The request is written into the caller's *active* org (0061: the ordinate
+ * `org_id` default and the `office_requests_insert` check both use
+ * `app.active_org_id()`), so membership anywhere is not enough: a person who
+ * belongs to CQST and to another centre, while acting as that centre, would
+ * otherwise have a CQST-looking request filed in the other tenant's ledger and
+ * mailed to the wrong office (audit 09 F3).
  */
 async function requireCqstMember(): Promise<MemberGate> {
   const session = await getSession()
@@ -134,14 +140,12 @@ async function requireCqstMember(): Promise<MemberGate> {
     return { ok: false, message: 'Only active CQST members can use the request ledger.' }
   }
 
-  const belongsToCqst =
-    session.orgs.some((org) => org.code.trim().toUpperCase() === 'CQST') ||
-    (session.orgCode?.trim().toUpperCase() ?? '') === 'CQST'
-
-  if (!belongsToCqst) {
+  const active = session.orgs.find((org) => org.id === session.orgId)
+  if (!active || active.code.trim().toUpperCase() !== 'CQST') {
     return {
       ok: false,
-      message: 'Only CQST members can raise or support requests to the office.',
+      message:
+        'Switch to the CQST organisation before raising or supporting a request to the office.',
     }
   }
 
@@ -152,7 +156,9 @@ async function requireDecider(): Promise<MemberGate> {
   const gate = await requireCqstMember()
   if (!gate.ok) return gate
 
-  if (!hasAnyRole(gate.session.roles, DECIDER_ROLES)) {
+  // Seat-aware: mirrors `office_requests_update` (0070), which accepts a live
+  // office or chair seat as well as the platform super admin.
+  if (!canManageOrg(gate.session)) {
     return {
       ok: false,
       message: 'Only the office, the chair or a super administrator may decide a request.',
@@ -210,23 +216,64 @@ function dedupeRecipients(rows: readonly MailRecipient[]): MailRecipient[] {
   return recipients
 }
 
-/** Live `office` grants, active accounts, deduplicated and capped. */
-async function loadOfficeRecipients(): Promise<MailRecipient[]> {
+/**
+ * Live office recipients for one org.
+ *
+ * `org_role_seats` names the holder; while the org has no live seat, the legacy
+ * `office` grant held by a member of that org is the bridge (0045 §4). Loading
+ * `user_roles` alone mailed every tenant's office a request from another tenant
+ * (audit 09 F2).
+ */
+async function loadOfficeRecipients(orgId: string | null): Promise<MailRecipient[]> {
+  if (!orgId) return []
+
   const admin = createAdminClient()
-  const now = Date.now()
+  const today = new Date().toISOString().slice(0, 10)
 
-  const { data: grants } = await admin
-    .from('user_roles')
-    .select('user_id, expires_at')
-    .eq('role_key', 'office')
+  const [{ data: seats }, { data: members }] = await Promise.all([
+    admin
+      .from('org_role_seats')
+      .select('holder_id, starts_on, ends_on')
+      .eq('org_id', orgId)
+      .eq('role_key', 'office'),
+    admin
+      .from('org_memberships')
+      .select('user_id')
+      .eq('org_id', orgId)
+      .eq('status', 'active')
+      .limit(ORG_MEMBER_SCAN),
+  ])
 
-  const ids = [
-    ...new Set(
-      (grants ?? [])
-        .filter((grant) => grant.expires_at === null || Date.parse(grant.expires_at) > now)
-        .map((grant) => grant.user_id),
-    ),
-  ]
+  const memberIds = new Set((members ?? []).map((row) => row.user_id))
+  if (memberIds.size === 0) return []
+
+  const liveHolders = new Set(
+    (seats ?? [])
+      .filter((seat) => seat.starts_on <= today && (seat.ends_on === null || seat.ends_on > today))
+      .map((seat) => seat.holder_id)
+      .filter((id): id is string => id !== null),
+  )
+
+  let ids: string[]
+  if (liveHolders.size > 0) {
+    ids = [...liveHolders]
+  } else {
+    const { data: grants } = await admin
+      .from('user_roles')
+      .select('user_id, expires_at')
+      .eq('role_key', 'office')
+
+    const now = Date.now()
+    ids = [
+      ...new Set(
+        (grants ?? [])
+          .filter((grant) => grant.expires_at === null || Date.parse(grant.expires_at) > now)
+          .map((grant) => grant.user_id)
+          .filter((id) => memberIds.has(id)),
+      ),
+    ]
+  }
+
   if (ids.length === 0) return []
 
   const { data: profiles } = await admin
@@ -313,18 +360,29 @@ async function writeAudit(
   before: Record<string, string | null> | null,
   after: Record<string, string | null>,
 ): Promise<void> {
+  // Through `public.write_audit` (0060 §6): the actor comes from the request and
+  // the row is stamped with the request's org. The old service-role insert left
+  // `org_id = null`, which the ledger reads as a platform-only row that the org's
+  // own office cannot see (audit 09 F4).
   try {
-    const admin = createAdminClient()
-    const { error } = await admin.from('audit_log').insert({
-      actor_id: actor.id,
-      actor_role: actor.primaryRole,
-      action,
-      entity_type: 'office_request',
-      entity_id: entityId,
-      before,
-      after,
-    })
-    if (error) console.error(`${action} audit write failed:`, error.message)
+    const user = (await createClient()) as unknown as AuditClient
+    const admin = createAdminClient() as unknown as AuditClient
+
+    const ok = await writeAuditRow(
+      {
+        actorId: actor.id,
+        actorRole: actor.primaryRole,
+        action,
+        entityType: 'office_request',
+        entityId,
+        before,
+        after,
+        orgId: actor.orgId,
+      },
+      { user, admin },
+    )
+
+    if (!ok) console.error(`${action} audit write failed`)
   } catch (error) {
     console.error(`${action} audit write failed:`, error)
   }
@@ -378,7 +436,7 @@ export async function createOfficeRequestAction(
     category: created.category,
   })
 
-  const recipients = await loadOfficeRecipients().catch(() => [])
+  const recipients = await loadOfficeRecipients(session.orgId).catch(() => [])
   const text = [
     `${session.fullName} raised a ${requestCategoryLabel(created.category).toLowerCase()} request.`,
     '',

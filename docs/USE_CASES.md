@@ -1,15 +1,18 @@
 # Use cases by role
 
-Status: **target matrix for the standalone CQST build.** It records what each role may do
-and which file is expected to enforce it. Where the code and
-[`REQUIREMENTS_CQST_NEXT.md`](./REQUIREMENTS_CQST_NEXT.md) disagree, the row says so and
-the gap is listed in [Known gaps](#known-gaps). Last reviewed against branch
-`feature/cqst-standalone` (migration `0044_cqst_features.sql`).
+Status: **current matrix for the multi-org build.** It records what each role may do and which
+layer enforces it. Where the code and
+[`REQUIREMENTS_CQST_NEXT.md`](./REQUIREMENTS_CQST_NEXT.md) disagree, the row says so and the gap is
+listed in [Known gaps](#known-gaps). Last reviewed against `fix/deep-audit-p0` at migration
+`0072`, including the seat-first authority wave (0054, 0060, 0067, 0068, 0070, 0071) and the
+per-org keys (0069, 0072).
 
 This matrix does **not** replace the database. The authority order is:
 
-1. **Postgres RLS and SQL helpers** — `supabase/migrations/0002_rls.sql`, later
-   migrations (`0022`, `0024`, `0029`, `0034`, `0037`, `0038`, `0040`–`0044`).
+1. **Postgres RLS and SQL helpers** — `supabase/migrations/0002_rls.sql` and the later
+   migrations, in particular `0045`/`0046` (multi-org and authority freeze), `0054` (seat
+   authority), `0060` (org completeness), `0067`/`0068` (live-suite and seat completion),
+   `0069`/`0072` (per-org keys) and `0070`/`0071` (remaining policies and chair transfer).
 2. **Server actions** — `src/server/actions/*.ts` after `getSession()`, plus
    `src/components/*/data.ts` where a decision needs live rows (advisor, committee).
 3. **Route table** — `src/lib/access.ts`, enforced by
@@ -56,12 +59,14 @@ a result it is named in the notes; it is not a column.
 | Onboarding (apply / approve) | cond.² | cond.³ | allow | deny⁴ | cond.⁵ | cond.⁵ | cond.⁵ | cond.⁵ | cond.⁵ | cond.⁵ | cond.⁵ | cond.⁵ | cond.⁵ | cond.⁵ | `/join` (public), `src/server/actions/onboarding-admin.ts`, `src/lib/onboarding.ts`, RLS `onboarding_applications_*` |
 | Admin console (`/admin*`) | allow⁶ | cond.⁷ | allow | cond.⁸ | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `src/lib/access.ts` `/admin`; `src/components/admin/permissions.ts`; RLS on `user_roles`, `onboarding_applications` |
 
-1. Any invited account may sign in. `blocked` and `suspended` are refused at the guard.
-   `on_hold` and `alumni` sign in read-only. MFA/step-up is required for SA, CH and PR
-   (`isPrivileged` in `src/lib/rbac.ts`), optional but enforced once enrolled for others.
-2. Platform account lifecycle and break-glass only. Requirements §5 say SA must not work
-   the academic/onboarding queue; the route table still lets SA reach `/admin/onboarding`.
-   See gap G4.
+1. Any invited account may sign in. `blocked` and `suspended` are refused at the guard;
+   `on_hold` signs in read-only; `alumni` is terminal. MFA/AAL2 is required for SA, CH, PR and
+   office (`isPrivileged` in `src/lib/rbac.ts`) and for any live office/chair seat
+   (`requiresMfa()` in `src/lib/authority.ts`); optional but enforced once enrolled for others.
+   The platform key is not in the member-only routes (`EVERYONE` in `src/lib/access.ts`).
+2. Platform account lifecycle, flags, org lifecycle, changelog and break-glass. Requirements §5 say
+   SA must not work the academic/onboarding queue, but `/admin` (STAFF) still admits it to
+   `/admin/onboarding`, `/admin/students`, `/admin/requests` and `/admin/bugs`. See gap G4.
 3. Chair may inspect and countersign seats/accounts; requirements give the office the
    operational queue. The action guard is `['super_admin','chair','office']` in
    `onboarding-admin.ts:43`.
@@ -111,9 +116,10 @@ chain to one stage, and do not give project staff a chair stage.
     office enters them on the student's behalf until open item A1 is decided. They read
     their own records (`leave.view.own`).
 12. `intern` has no leave request and no `leave.view.own`; the guide controls the record.
-13. Controller/override path only: `canRaiseFor(['super_admin'])` is true and
-    `leave.override` exists, but requirements §5 require every SA data access to be an
-    explicit audited break-glass action. The audit is not yet implemented for this path.
+13. Controller/override path only: `canRaiseFor(['super_admin'])` is true and `leave.override`
+    exists, but SA is not in the `/leave` or `/claims` route rules, so the path is a database /
+    service-role override rather than a screen. Org data access by the platform role is the
+    audited, time-boxed break-glass grant (0054/0066).
 14. Chair is final for department scholars after the guide recommends, and for
     faculty/office staff leave (requirements §4). Chair never decides their own request.
 15. Office reads every request, returns stage-1 faculty/office requests, and supports
@@ -150,10 +156,10 @@ chain to one stage, and do not give project staff a chair stage.
     included because a project guide owns the review.
 23. Chair is a centre viewer and records the review; the guide remains the academic
     decision maker (requirements §4). Chair does not replace the guide's decision.
-24. `CENTRE_ROLES` (SA, chair, office) read and may approve or return any report; the
-    office also owns the report calendar and window. Requirements §4 make the guide the
-    decision maker and the committee the recorder, so this is broader than the target;
-    see gap G3.
+24. `CENTRE_ROLES` (chair, office) read and may approve or return any report; the office also owns
+    the report calendar and window. The platform role is outside `/progress` (but the action
+    itself would accept `super_admin`); requirements §4 make the guide the decision maker and the
+    committee the recorder, so the centre override is broader than the target. See gap G3.
 25. Professor approves or returns own advisees' reports (`hasAnyRole` + advisor row in
     `progress.ts`). A committee chair may chair several DCs but still decides only as the
     guide for their own students.
@@ -171,23 +177,24 @@ chain to one stage, and do not give project staff a chair stage.
 
 | Use case | SA | CH | OF | PR | PD | PH | IP | JP | MT | MC | BT | MS | PS | IN | Should be enforced in |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|---|
-| Request a hall booking | allow | allow | allow | cond.²⁹ | cond.³⁰ | cond.³⁰ | cond.³⁰ | cond.³⁰ | cond.³⁰ | cond.³⁰ | cond.³⁰ | cond.³⁰ | cond.³⁰ | cond.³⁰ | `src/server/actions/bookings.ts`; `booking-policy.ts`; RLS `bookings_*`, `hall_no_overlap` |
-| Confirm / reject a booking | allow | allow | allow | cond.³¹ | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `DECIDERS`/`ADVISORY` in `bookings.ts`; RLS `bookings_update_*` |
-| Read resources / request access | read | allow | read | read | read | read | read | read | read | read | read | read | read | read | `/resources` in `access.ts`; RLS `resources`, `resource_requests` (`0025`) |
-| Manage resources / grants | allow | allow³² | deny³² | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `RESOURCE_MANAGERS` in `src/server/actions/resources.ts`; `rbac.ts` `resources.manage` |
-| Submit a compute job | allow | allow | cond.³³ | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `src/server/actions/compute.ts`; `/compute`; fair-use caps in `submitJobSchema` |
-| Schedule / manage compute jobs | allow | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `COMPUTE_MANAGERS` in `compute.ts`; `compute.schedule` |
-| Raise a ticket | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `/tickets`; RLS `tickets_insert` (`0025`) |
+| Request a hall booking | deny³⁶ | allow | allow | cond.²⁹ | cond.³⁰ | cond.³⁰ | cond.³⁰ | cond.³⁰ | cond.³⁰ | cond.³⁰ | cond.³⁰ | cond.³⁰ | cond.³⁰ | cond.³⁰ | `src/server/actions/bookings.ts`; `booking-policy.ts`; RLS `bookings_*`, `hall_no_overlap` |
+| Confirm / reject a booking | deny³⁶ | allow | allow | cond.³¹ | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `DECIDERS`/`ADVISORY` in `bookings.ts`; RLS `bookings_update_*` |
+| Read resources / request access | deny³⁶ | allow | read | read | read | read | read | read | read | read | read | read | read | read | `/resources` in `access.ts`; RLS `resources`, `resource_requests` (`0025`) |
+| Manage resources / grants | action only | allow³² | deny³² | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `RESOURCE_MANAGERS` in `src/server/actions/resources.ts`; `rbac.ts` `resources.manage` |
+| Submit a compute job | deny³⁶ | allow | cond.³³ | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `src/server/actions/compute.ts`; `/compute`; fair-use caps in `submitJobSchema` |
+| Schedule / manage compute jobs | action only | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `COMPUTE_MANAGERS` in `compute.ts`; `compute.schedule` |
+| Raise a ticket | deny³⁶ | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `/tickets`; RLS `tickets_insert` (`0025`) |
 | Triage / resolve tickets | allow | allow | allow | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `MANAGERS` in `src/server/actions/tickets.ts`; `tickets.manage` |
-| Raise an office request | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `/requests`; `src/server/actions/office-requests.ts`; RLS `office_requests_*` (`0040`) |
+| Raise an office request | deny³⁶ | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `/requests`; `src/server/actions/office-requests.ts`; RLS `office_requests_*` (`0040`) |
 | Decide an office request | allow | allow | allow | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `DECIDER_ROLES` in `office-requests.ts` |
-| Report a bug | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `/bugs`; RLS `bug_reports_*` (`0041`) |
+| Report a bug | deny³⁶ | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `/bugs`; RLS `bug_reports_*` (`0041`) |
 | Triage a bug report | allow | allow | allow | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `STAFF` in `src/server/actions/bug-reports.ts`; `/admin/bugs` |
 
 29. A professor books like any member; the office confirms, or the professor confirms an
     advisee's request (`ADVISORY`). A professor cannot self-confirm to skip approval.
-30. Any signed-in member may request a slot; a scholar's request needs the office or their
-    guide to confirm (`bookings.ts`). The exclusion constraint is the final authority.
+30. Any member may request a slot; a scholar's request needs the office or their guide to confirm
+    (`bookings.ts`). The platform role has no `/bookings` page. The exclusion constraint is the
+    final authority.
 31. The guide (or chair/SA) may confirm an advisee's booking; office/chair/SA decide all
     others.
 32. Requirements §5 give the office resources and compute allocation, but
@@ -196,7 +203,12 @@ chain to one stage, and do not give project staff a chair stage.
     `super_admin` and `resources_manager` (so the chair's action grant is not in the
     permission matrix either), and `office` has neither. See gap G5.
 33. The compute action checks only an active session, and `ROLE_PERMISSIONS.office` lacks
-    `compute.submit`; the route is open to everyone. UI and action disagree; see gap G5.
+    `compute.submit`; the route is open to every member. UI and action disagree; see gap G5.
+36. The platform `super_admin` is outside `EVERYONE` in `src/lib/access.ts`, so it cannot open the
+    member-only pages (`/bookings`, `/resources`, `/compute`, `/tickets`, `/requests`, `/bugs`,
+    `/chat`, `/progress`). "Action only" means the server action or database would accept the
+    role, but there is no screen for it; the platform account administers these queues from
+    `/admin` where a staff route exists.
 
 ---
 
@@ -204,15 +216,16 @@ chain to one stage, and do not give project staff a chair stage.
 
 | Use case | SA | CH | OF | PR | PD | PH | IP | JP | MT | MC | BT | MS | PS | IN | Should be enforced in |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|---|
-| Chat in visible channels | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `/chat`; `chat_channels`/`chat_messages` RLS (`0026`); `app.can_view_chat_channel()` |
-| Report a chat message | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `chat_reports_insert` in `0044_cqst_features.sql` |
-| Moderate a report / remove content | deny³⁴ | allow | allow | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `chat_reports_read/update`; `chat_messages` moderation policy (`0026`, `0044`) |
+| Chat in visible channels | deny³⁶ | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `/chat`; `chat_channels`/`chat_messages` RLS (`0026`); `app.can_view_chat_channel()` |
+| Report a chat message | deny³⁶ | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `chat_reports_insert` in `0044_cqst_features.sql` |
+| Moderate a report / remove content | deny³⁶ | allow | allow | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `chat_reports_read/update`; `chat_messages` moderation policy (`0026`, `0044`) |
 | Read announcements | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `/announcements`; RLS `announcements_select` |
-| Publish / target an announcement | allow | allow | allow | cond.³⁵ | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `/announcements/new` (ACADEMIC_STAFF); `PUBLISHERS` in `src/server/actions/announcements.ts` |
-| Broadcast to the whole org | allow | allow | allow | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `BROADCASTERS` in `announcements.ts`; RLS `announcements_insert` |
+| Publish / target an announcement | changelog only | allow | allow | cond.³⁵ | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `/announcements/new` (ACADEMIC_STAFF); `PUBLISHERS` in `src/server/actions/announcements.ts` |
+| Broadcast to the whole org | deny³⁶ | allow | allow | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `BROADCASTERS` in `announcements.ts`; RLS `announcements_insert` |
 
-34. Chat moderation is office/chair in RLS (`chat_reports_*`). SA can reach the route but
-    is not a moderator, and requirements §9 require moderation actions to be audited.
+34. Chat moderation is office/chair in RLS (`chat_reports_*`). The platform role is outside the
+    `/chat` route, so it cannot moderate there; requirements §9 also require moderation actions
+    to be audited.
 35. Professors publish to own advisees / a single role, never broadcast; `pinned` is
     dropped for professors (`PINNERS` is chair/SA). Office is a `BROADCASTER` in the
     action although `ROLE_PERMISSIONS.office` omits `announcements.broadcast`; see gap G6.
@@ -226,7 +239,7 @@ This is the deny side of the same matrix; the RLS checklist
 
 | Role | Must always be denied |
 |---|---|
-| SA | Academic decisions and org records without an audited break-glass reason. No silent access to leave/claims/progress queues. |
+| SA | Academic decisions and leave/claims/progress records without an audited break-glass reason. No silent access to those queues. |
 | CH | Deciding their own request; entering their own leave/claim without a defined chain. |
 | OF | The chair signature; deciding their own request; granting roles. |
 | PR | Access to `/admin`, `/admin/users`, `/admin/onboarding`; deciding the chair stage; broadcasting; another professor's advisees. |
@@ -253,10 +266,11 @@ decisions; each needs a source change or an explicit sign-off.
   return a report ("Only the guide (or the office, chair or administrator)"), while
   requirements §4 make the guide the decision maker and the committee the recorder.
   Narrow the action or document the delegation policy.
-- **G4 — SA still in academic routes.** `EVERYONE` in `src/lib/access.ts` includes
-  `super_admin`, so SA reaches `/approvals`, `/leave`, `/claims`, onboarding and progress
-  without a break-glass step. Requirements §1/§5 say SA is platform-only. Either remove SA
-  from those route rules or add an explicit audited override.
+- **G4 — SA still in the staff console.** `EVERYONE` in `src/lib/access.ts` correctly excludes
+  `super_admin`, so the platform account no longer reaches `/leave`, `/claims`, `/approvals`,
+  `/bookings` or `/progress`. But `/admin` is `STAFF` (`super_admin`, `chair`, `office`), so SA
+  still opens `/admin/onboarding`, `/admin/students`, `/admin/requests` and `/admin/bugs` without a
+  break-glass step. Either narrow those paths or declare them platform administration.
 - **G5 — Office resource/compute powers.** Requirements §5 assign the office bookings,
   resources and compute allocation. `RESOURCE_MANAGERS` excludes `office`,
   `ROLE_PERMISSIONS.office` lacks `resources.*` and `compute.submit`,
@@ -266,11 +280,13 @@ decisions; each needs a source change or an explicit sign-off.
 - **G6 — Announcement broadcast matrix drift.** `announcements.ts` lets office broadcast;
   `ROLE_PERMISSIONS.office` has no `announcements.broadcast`. Professor publish is
   narrower than the route (`/announcements/new` would let a professor publish anything).
-- **G7 — No chair-own or intern leave chain.** Open items A1 (course-based) and the
-  chair's own leave are undefined. Do not guess in a server action; resolve in policy.
-- **G8 — `resources_manager` is outside the requirements role list.** Keep it as a
-  secondary grant or fold it into office/chair, but do not let it become a hidden
-  super-role.
+- **G7 — Resolved as a policy decision, not a missing chain.** The chair does not raise their own
+  leave or bills (`/leave/new` and `/claims/new` omit `chair`); course-based students have the
+  office enter leave and have no claim path; interns have neither. There is no hidden chair or
+  intern chain to build, and the routes now say so.
+- **G8 — `resources_manager` is a deliberate secondary role.** It is outside the requirements role
+  list and grants resources/compute only; it is not a staff-console or org authority and should not
+  be folded into `office` or `chair`.
 
 ## Verification
 
@@ -282,16 +298,25 @@ The expectations above are pinned by:
   project staff, two-stage `guide_chair` for department scholars) and the stage helpers.
 - `tests/unit/branding.test.ts` — CQST default mark, unknown-code fallback, institute
   constants.
-- `tests/rls/rls-suite.mjs` — live allow **and** deny checks; the next cases to add are
-  listed in [`ROLE_TEST_CHECKLIST.md`](./ROLE_TEST_CHECKLIST.md).
+- `tests/rls/rls-suite.mjs` — live allow **and** deny checks, including the seat-only and two-org
+  fixtures; the next cases to add are listed in
+  [`ROLE_TEST_CHECKLIST.md`](./ROLE_TEST_CHECKLIST.md).
+- `tests/e2e/` — Playwright covers the eight critical flows (auth, leave, projects, claims,
+  bookings, meetings, onboarding, platform). It is a seeded-local-stack gate, not a production
+  check; see [E2E.md](./E2E.md).
 
-E2E is not wired in this repository (no Playwright config, no `tests/e2e/`). Do not claim
-an E2E gate for these flows until one exists.
-
-Run:
+Run in this order on a disposable local stack:
 
 ```bash
+npx supabase db reset
+npm run test:rls
+npm run test:e2e
+npm test
 npm run typecheck
 npm run lint
-npm test
+npm run build
 ```
+
+`npm run test:e2e:list` proves the specs load with no server or database. The RLS and E2E runs must
+use a database nobody else is using: E2E seeds `E2E ` rows, and the RLS fixture assumes a fresh
+reset.

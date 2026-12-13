@@ -1,6 +1,7 @@
 'use server'
 
 import { randomBytes, randomInt, randomUUID } from 'node:crypto'
+import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 
 import { constantTimeEqual, sha256Hex } from '@/lib/crypto'
@@ -27,11 +28,16 @@ import { createAdminClient } from '@/lib/supabase/server'
 import { brandedEmail } from '@/server/email/brand'
 import { queueAndSendEmail } from '@/server/email/queue'
 import { officeRecipients } from '@/server/email/recipients'
+import { canManageOrg, hasRequiredAal } from '@/server/auth/authority'
+import { requirePageAccess } from '@/server/auth/guard'
 import { clientAddress, enforceRateLimit } from '@/server/security/rate-limit'
 import {
   ABANDONED_RELEASE_NOTE,
+  GUIDE_TOKEN_TTL_MS,
   MAX_ONBOARDING_OTP_ATTEMPTS,
   abandonedReleaseAllowed,
+  guideTokenExpiry,
+  guideTokenOpen,
   intakeClosedBlocks,
   otpAttemptMessage,
   otpAttemptOutcome,
@@ -737,9 +743,11 @@ async function sendGuideInviteEmail(args: {
   guideEmail: string
   guideName: string
   token: string
+  expiresAt: string
 }): Promise<void> {
   const url = `${env.appUrl}/join/guide/${args.token}`
   const lines = applicantLines(args.applicant)
+  const validFor = `${GUIDE_TOKEN_TTL_MS / (24 * 60 * 60 * 1000)} days`
 
   const text = [
     `Hello ${args.guideName},`,
@@ -751,7 +759,8 @@ async function sendGuideInviteEmail(args: {
     'Approve or reject the application:',
     url,
     '',
-    'The link is personal to this application. Do not forward it.',
+    `The link is personal to this application and expires in ${validFor}.`,
+    'You can also decide from Approvals after signing in to the portal.',
   ].join('\n')
 
   const html = brandedEmail(
@@ -759,7 +768,7 @@ async function sendGuideInviteEmail(args: {
       <p>Hello ${escapeHtml(args.guideName)},</p>
       <p><strong>${escapeHtml(args.applicant.fullName)}</strong> has applied to join CQST and named you as their guide.</p>
       <p>${lines.map((line) => escapeHtml(line)).join('<br />')}</p>
-      <p>Use the button below to approve or reject the application. The link is personal to this application; please do not forward it.</p>
+      <p>Use the button below to approve or reject the application. The link is personal to this application, expires in ${escapeHtml(validFor)}, and the same decision is available under <strong>Approvals</strong> after you sign in.</p>
     `,
     {
       eyebrow: 'Guide approval needed',
@@ -1324,6 +1333,7 @@ export async function verifyOnboardingEmailAction(
 
   const faculty = isFacultyRole(application.role_key)
   const guideToken = faculty ? null : randomBytes(24).toString('hex')
+  const guideTokenExpiresAt = guideToken ? guideTokenExpiry() : null
   const nextStatus = faculty ? 'office_review' : 'guide_pending'
 
   const { data: updated, error: updateError } = await admin
@@ -1335,6 +1345,7 @@ export async function verifyOnboardingEmailAction(
       email_otp_expires_at: null,
       email_otp_attempts: 0,
       guide_token: guideToken,
+      guide_token_expires_at: guideTokenExpiresAt,
     })
     .eq('id', application.id)
     .eq('status', 'email_verification')
@@ -1378,13 +1389,20 @@ export async function verifyOnboardingEmailAction(
       .maybeSingle()
 
     if (guide) {
-      await sendGuideInviteEmail({
-        applicant,
-        guideEmail: guide.email,
-        guideName: guide.full_name,
-        token: guideToken,
-      }).catch(() => {})
-      guideSent = true
+      // A mail failure must not leave the row in `guide_pending` with a token
+      // nobody received (M3). Fall through to office review below instead.
+      try {
+        await sendGuideInviteEmail({
+          applicant,
+          guideEmail: guide.email,
+          guideName: guide.full_name,
+          token: guideToken,
+          expiresAt: guideTokenExpiresAt ?? guideTokenExpiry(),
+        })
+        guideSent = true
+      } catch {
+        guideSent = false
+      }
     }
   }
 
@@ -1393,7 +1411,11 @@ export async function verifyOnboardingEmailAction(
     // applicant in a state nothing can advance.
     await admin
       .from('onboarding_applications')
-      .update({ status: 'office_review', guide_token: null })
+      .update({
+        status: 'office_review',
+        guide_token: null,
+        guide_token_expires_at: null,
+      })
       .eq('id', application.id)
       .eq('status', 'guide_pending')
     await sendOfficeNotification({ applicant, reason: 'verified' }).catch(() => {})
@@ -1477,63 +1499,51 @@ export async function resendOnboardingOtpAction(
 
 // ── 4. Guide decision ──────────────────────────────────────────────────────
 
-export async function decideOnboardingGuideAction(
-  token: string,
+interface GuideDecisionApplication {
+  id: string
+  ref: string | null
+  status: string
+  role_key: string
+  affiliation: string
+  full_name: string
+  institute_email: string
+  personal_email: string
+  joined_on: string | null
+  tenure_end: string | null
+  guide_id: string | null
+  guide_approved_at: string | null
+}
+
+/**
+ * One guarded decision, shared by the emailed link and the signed-in queue.
+ *
+ * The update is still guarded on `status = guide_pending`, so two tabs cannot
+ * both decide. Clearing the token here is what retires the mailed link (M7):
+ * the public page no longer shows the applicant after a decision, and the
+ * office resend action can mint a fresh one.
+ */
+async function recordGuideDecision(
+  application: GuideDecisionApplication,
   decision: 'approve' | 'reject',
-  note?: string,
+  note: string,
+  actor: { id: string | null; role: string },
 ): Promise<ActionResult<{ decision: 'approve' | 'reject' }>> {
-  // The guide's decision is part of an application already in flight. Closing
-  // the public form must not invalidate an invitation already sent (H7).
-  if (decision !== 'approve' && decision !== 'reject') {
-    return { ok: false, message: 'Choose approve or reject.' }
-  }
-
-  const value = typeof token === 'string' ? token.trim().toLowerCase() : ''
-  if (!GUIDE_TOKEN.test(value)) {
-    return { ok: false, message: 'This approval link is not valid.' }
-  }
-
-  const cleanNote = typeof note === 'string' ? note.trim().slice(0, 2000) : ''
-  if (decision === 'reject' && cleanNote.length < 5) {
-    return {
-      ok: false,
-      message: 'Say briefly why the application is being rejected.',
-    }
-  }
-
   const admin = createAdminClient()
-  const { data: application } = await admin
-    .from('onboarding_applications')
-    .select(
-      'id, ref, status, role_key, affiliation, full_name, institute_email, personal_email, joined_on, tenure_end, guide_id, guide_approved_at',
-    )
-    .eq('guide_token', value)
-    .maybeSingle()
-
-  if (!application) {
-    return { ok: false, message: 'This approval link is not valid.' }
-  }
-  if (application.status === 'rejected') {
-    return { ok: false, message: 'This application has already been rejected.' }
-  }
-  if (application.status !== 'guide_pending' || application.guide_approved_at) {
-    return {
-      ok: false,
-      message: 'This application has already been decided or has moved on.',
-    }
-  }
-
   const nowIso = new Date().toISOString()
   const update =
     decision === 'approve'
       ? {
           status: 'office_review' as const,
           guide_approved_at: nowIso,
-          guide_note: cleanNote.length > 0 ? cleanNote : null,
+          guide_note: note.length > 0 ? note : null,
+          guide_token: null,
+          guide_token_expires_at: null,
         }
       : {
           status: 'rejected' as const,
-          guide_note: cleanNote,
+          guide_note: note,
+          guide_token: null,
+          guide_token_expires_at: null,
         }
 
   const { data: updated, error } = await admin
@@ -1541,6 +1551,7 @@ export async function decideOnboardingGuideAction(
     .update(update)
     .eq('id', application.id)
     .eq('status', 'guide_pending')
+    .is('guide_approved_at', null)
     .select('id')
     .maybeSingle()
 
@@ -1571,9 +1582,299 @@ export async function decideOnboardingGuideAction(
   } else {
     await sendApplicantRejectionEmail({
       applicant,
-      note: cleanNote.length > 0 ? cleanNote : null,
+      note: note.length > 0 ? note : null,
     }).catch(() => {})
   }
 
+  await admin
+    .from('audit_log')
+    .insert({
+      actor_id: actor.id,
+      actor_role: actor.role,
+      action:
+        decision === 'approve' ? 'onboarding.guide.approve' : 'onboarding.guide.reject',
+      entity_type: 'onboarding_application',
+      entity_id: application.id,
+      before: { status: 'guide_pending' },
+      after: { decision, ref: application.ref, note: note.length > 0 ? note : null },
+    })
+    .then(({ error: auditError }) => {
+      if (auditError)
+        console.error('onboarding.guide decision audit write failed:', auditError.message)
+    })
+
   return { ok: true, decision }
+}
+
+export async function decideOnboardingGuideAction(
+  token: string,
+  decision: 'approve' | 'reject',
+  note?: string,
+): Promise<ActionResult<{ decision: 'approve' | 'reject' }>> {
+  // The guide's decision is part of an application already in flight. Closing
+  // the public form must not invalidate an invitation already sent (H7).
+  if (decision !== 'approve' && decision !== 'reject') {
+    return { ok: false, message: 'Choose approve or reject.' }
+  }
+
+  const value = typeof token === 'string' ? token.trim().toLowerCase() : ''
+  if (!GUIDE_TOKEN.test(value)) {
+    return { ok: false, message: 'This approval link is not valid.' }
+  }
+
+  const cleanNote = typeof note === 'string' ? note.trim().slice(0, 2000) : ''
+  if (decision === 'reject' && cleanNote.length < 5) {
+    return {
+      ok: false,
+      message: 'Say briefly why the application is being rejected.',
+    }
+  }
+
+  const admin = createAdminClient()
+  const { data: application } = await admin
+    .from('onboarding_applications')
+    .select(
+      'id, ref, status, role_key, affiliation, full_name, institute_email, personal_email, joined_on, tenure_end, guide_id, guide_approved_at, guide_token_expires_at',
+    )
+    .eq('guide_token', value)
+    .maybeSingle()
+
+  if (!application) {
+    return { ok: false, message: 'This approval link is not valid.' }
+  }
+  if (
+    !guideTokenOpen({
+      status: application.status,
+      guideApprovedAt: application.guide_approved_at,
+      expiresAt: application.guide_token_expires_at,
+      now: Date.now(),
+    })
+  ) {
+    // One neutral answer for a decided, withdrawn or expired link.
+    return { ok: false, message: 'This approval link is no longer active.' }
+  }
+
+  const result = await recordGuideDecision(application, decision, cleanNote, {
+    id: application.guide_id,
+    role: 'prof',
+  })
+  if (!result.ok) return result
+
+  revalidatePath('/admin/onboarding')
+  revalidatePath(`/admin/onboarding/${application.id}`)
+  return result
+}
+
+const portalGuideDecisionSchema = z.object({
+  applicationId: z.uuid('Choose a valid application.'),
+  decision: z.enum(['approve', 'reject']),
+  note: z.string().trim().max(2000).optional(),
+})
+
+/**
+ * The signed-in guide's copy of the decision (portal queue on `/approvals`).
+ *
+ * Email is no longer the only way to move an application: a lost or expired
+ * link can be recovered by the guide without the office. Authority is
+ * `guide_id = session.id` and a live professor grant, re-checked here rather
+ * than trusted from the page.
+ */
+export async function decideOnboardingGuideInPortalAction(
+  input: unknown,
+): Promise<ActionResult<{ decision: 'approve' | 'reject' }>> {
+  const session = await requirePageAccess('/approvals')
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Your account is not active.' }
+  }
+  if (!session.roles.includes('prof')) {
+    return {
+      ok: false,
+      message: 'Only a professor may decide an application as its guide.',
+    }
+  }
+  if (!hasRequiredAal(session)) {
+    return { ok: false, message: 'Complete two-factor authentication (AAL2) first.' }
+  }
+
+  const parsed = portalGuideDecisionSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the form.' }
+  }
+
+  const note = parsed.data.note?.trim() ?? ''
+  if (parsed.data.decision === 'reject' && note.length < 5) {
+    return { ok: false, message: 'Say briefly why the application is being rejected.' }
+  }
+
+  const admin = createAdminClient()
+  const { data: application } = await admin
+    .from('onboarding_applications')
+    .select(
+      'id, ref, status, role_key, affiliation, full_name, institute_email, personal_email, joined_on, tenure_end, guide_id, guide_approved_at',
+    )
+    .eq('id', parsed.data.applicationId)
+    .maybeSingle()
+
+  if (!application || application.guide_id !== session.id) {
+    return { ok: false, message: 'That application is not assigned to you.' }
+  }
+  if (application.status !== 'guide_pending' || application.guide_approved_at !== null) {
+    return { ok: false, message: 'This application has already been decided.' }
+  }
+
+  const result = await recordGuideDecision(application, parsed.data.decision, note, {
+    id: session.id,
+    role: session.primaryRole,
+  })
+  if (!result.ok) return result
+
+  revalidatePath('/approvals')
+  revalidatePath('/admin/onboarding')
+  revalidatePath(`/admin/onboarding/${application.id}`)
+  return result
+}
+
+const resendGuideSchema = z.object({
+  applicationId: z.uuid('Choose a valid application.'),
+})
+
+/**
+ * Re-issue a lost or expired guide invitation (M3).
+ *
+ * Office/chair only, in an org they manage. The old token stops working the
+ * moment the new one is written, so a forwarded copy does not stay live beside
+ * the replacement. A mail failure is reported: the office can retry, and the
+ * guide can still decide from the portal.
+ */
+export async function resendGuideInvitationAction(
+  input: unknown,
+): Promise<ActionResult<{ sentTo: string }>> {
+  const session = await requirePageAccess('/admin/onboarding')
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Your account is not active.' }
+  }
+  if (!canManageOrg(session)) {
+    return {
+      ok: false,
+      message: 'Only the office or the chair may resend a guide invitation.',
+    }
+  }
+  if (!hasRequiredAal(session)) {
+    return { ok: false, message: 'Complete two-factor authentication (AAL2) first.' }
+  }
+
+  const parsed = resendGuideSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the form.' }
+  }
+
+  const admin = createAdminClient()
+  const { data: row } = await admin
+    .from('onboarding_applications')
+    .select(
+      'id, ref, status, org_id, role_key, affiliation, full_name, institute_email, personal_email, joined_on, tenure_end, guide_id, guide_approved_at',
+    )
+    .eq('id', parsed.data.applicationId)
+    .maybeSingle()
+
+  if (!row) return { ok: false, message: 'That application could not be found.' }
+
+  const managesOrg =
+    session.roles.includes('super_admin') ||
+    row.org_id === null ||
+    session.orgs.some((org) => org.id === row.org_id && (org.office || org.chair))
+  if (!managesOrg) {
+    return { ok: false, message: 'That application belongs to another organisation.' }
+  }
+
+  if (row.status !== 'guide_pending' || row.guide_approved_at !== null) {
+    return { ok: false, message: 'Only an application awaiting its guide can be resent.' }
+  }
+  if (!row.guide_id) {
+    return { ok: false, message: 'This application has no named guide to invite.' }
+  }
+
+  const { data: guide } = await admin
+    .from('profiles')
+    .select('id, email, full_name, status')
+    .eq('id', row.guide_id)
+    .maybeSingle()
+
+  if (!guide || guide.status !== 'active') {
+    return { ok: false, message: 'The named guide no longer has an active account.' }
+  }
+
+  const { data: grant } = await admin
+    .from('user_roles')
+    .select('expires_at')
+    .eq('user_id', guide.id)
+    .eq('role_key', 'prof')
+    .maybeSingle()
+
+  if (
+    !grant ||
+    (grant.expires_at !== null && Date.parse(grant.expires_at) <= Date.now())
+  ) {
+    return {
+      ok: false,
+      message:
+        'The named guide no longer holds a live professor role. Ask the applicant to choose another CQST professor.',
+    }
+  }
+
+  const token = randomBytes(24).toString('hex')
+  const expiresAt = guideTokenExpiry()
+  const { data: updated, error } = await admin
+    .from('onboarding_applications')
+    .update({ guide_token: token, guide_token_expires_at: expiresAt })
+    .eq('id', row.id)
+    .eq('status', 'guide_pending')
+    .is('guide_approved_at', null)
+    .select('id')
+    .maybeSingle()
+
+  if (error || !updated) {
+    return {
+      ok: false,
+      message: 'The invitation could not be reissued. Reload and try again.',
+    }
+  }
+
+  // The token has already changed: record that before the best-effort send, so
+  // a mail failure cannot hide a reissued invitation.
+  await admin
+    .from('audit_log')
+    .insert({
+      actor_id: session.id,
+      actor_role: session.primaryRole,
+      action: 'onboarding.guide.resend',
+      entity_type: 'onboarding_application',
+      entity_id: row.id,
+      before: null,
+      after: { ref: row.ref, guide_id: guide.id, expires_at: expiresAt },
+    })
+    .then(({ error: auditError }) => {
+      if (auditError)
+        console.error('onboarding.guide resend audit write failed:', auditError.message)
+    })
+
+  try {
+    await sendGuideInviteEmail({
+      applicant: summaryOf(row),
+      guideEmail: guide.email,
+      guideName: guide.full_name,
+      token,
+      expiresAt,
+    })
+  } catch {
+    return {
+      ok: false,
+      message:
+        'A fresh link was created but the email could not be sent. Try again, or ask the guide to decide from Approvals.',
+    }
+  }
+
+  revalidatePath('/admin/onboarding')
+  revalidatePath(`/admin/onboarding/${row.id}`)
+  return { ok: true, sentTo: guide.email }
 }

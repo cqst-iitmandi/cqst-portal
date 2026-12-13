@@ -2,6 +2,7 @@ import 'server-only'
 
 import {
   DEFAULT_PREFERENCE,
+  NOTIFICATION_ON_CONFLICT,
   emailRoleFor,
   eventKeyForTemplate,
   isExemptClass,
@@ -146,30 +147,40 @@ export async function loadDeliveryMeta(
   const byEmail = new Map<string, ProfilePick>()
   const todayCount = new Map<string, number>()
   const lastEmail = new Map<string, Date>()
+  const unsubscribed = new Set<string>()
 
   for (const batch of chunk(emails)) {
-    const [{ data: profiles, error: profileError }, { data: todayRows, error: todayError }, { data: recentRows, error: recentError }] =
-      await Promise.all([
-        admin
-          .from('profiles')
-          .select('id, email, full_name, display_name, org_id')
-          .in('email', batch)
-          .eq('status', 'active'),
-        admin
-          .from('email_outbox')
-          .select('to_email, template')
-          .in('to_email', batch)
-          .neq('status', 'suppressed')
-          .gte('created_at', dayStart),
-        admin
-          .from('email_outbox')
-          .select('to_email, created_at')
-          .in('to_email', batch)
-          .eq('template', template)
-          .gte('created_at', coalesceStart),
-      ])
+    const [
+      { data: profiles, error: profileError },
+      { data: todayRows, error: todayError },
+      { data: recentRows, error: recentError },
+      { data: optOuts, error: optOutError },
+    ] = await Promise.all([
+      admin
+        .from('profiles')
+        .select('id, email, full_name, display_name, org_id')
+        .in('email', batch)
+        .eq('status', 'active'),
+      admin
+        .from('email_outbox')
+        .select('to_email, template')
+        .in('to_email', batch)
+        .neq('status', 'suppressed')
+        .gte('created_at', dayStart),
+      admin
+        .from('email_outbox')
+        .select('to_email, created_at')
+        .in('to_email', batch)
+        .eq('template', template)
+        .gte('created_at', coalesceStart),
+      admin.from('email_unsubscribes').select('email').in('email', batch),
+    ])
 
-    if (profileError || todayError || recentError) ok = false
+    if (profileError || todayError || recentError || optOutError) ok = false
+
+    for (const row of optOuts ?? []) {
+      unsubscribed.add(row.email.trim().toLowerCase())
+    }
 
     for (const profile of (profiles ?? []) as ProfilePick[]) {
       byEmail.set(profile.email.trim().toLowerCase(), profile)
@@ -198,15 +209,20 @@ export async function loadDeliveryMeta(
   const preferenceByUser = new Map<string, CategoryPreference>()
 
   for (const batch of chunk(ids)) {
-    const [{ data: roles, error: roleError }, { data: preferences, error: preferenceError }] =
-      await Promise.all([
-        admin.from('user_roles').select('user_id, role_key, expires_at').in('user_id', batch),
-        admin
-          .from('notification_preferences')
-          .select('user_id, in_app, push, email, digest')
-          .in('user_id', batch)
-          .eq('category', category),
-      ])
+    const [
+      { data: roles, error: roleError },
+      { data: preferences, error: preferenceError },
+    ] = await Promise.all([
+      admin
+        .from('user_roles')
+        .select('user_id, role_key, expires_at')
+        .in('user_id', batch),
+      admin
+        .from('notification_preferences')
+        .select('user_id, in_app, push, email, digest')
+        .in('user_id', batch)
+        .eq('category', category),
+    ])
 
     if (roleError || preferenceError) ok = false
 
@@ -230,14 +246,19 @@ export async function loadDeliveryMeta(
 
   for (const email of emails) {
     const profile = byEmail.get(email)
+    const optedOut = unsubscribed.has(email)
     result.set(email, {
       userId: profile?.id ?? null,
       orgId: profile?.org_id ?? null,
       role: emailRoleFor(profile ? (rolesByUser.get(profile.id) ?? []) : []),
-      preference: profile
-        ? (preferenceByUser.get(profile.id) ?? DEFAULT_PREFERENCE)
-        : DEFAULT_PREFERENCE,
-      hasPreference: Boolean(profile && preferenceByUser.has(profile.id)),
+      preference: optedOut
+        ? { ...DEFAULT_PREFERENCE, email: false, digest: false }
+        : profile
+          ? (preferenceByUser.get(profile.id) ?? DEFAULT_PREFERENCE)
+          : DEFAULT_PREFERENCE,
+      // A durable opt-out counts as an explicit choice even when the person has
+      // no preference row (a preference reset must not re-subscribe them).
+      hasPreference: Boolean((profile && preferenceByUser.has(profile.id)) || optedOut),
       emailsSentToday: todayCount.get(email) ?? 0,
       lastEmailedAt: lastEmail.get(email) ?? null,
     })
@@ -309,11 +330,13 @@ export async function insertNotifications(
 
   for (let index = 0; index < rows.length; index += NOTIFICATION_CHUNK) {
     const chunkRows = rows.slice(index, index + NOTIFICATION_CHUNK)
-    // The (user_id, event_key) unique constraint is the idempotency guarantee;
-    // a retried action updates nothing instead of duplicating the bell.
-    const { error } = await admin
-      .from('notifications')
-      .upsert(chunkRows, { onConflict: 'user_id,event_key', ignoreDuplicates: true })
+    // The (org_id, user_id, event_key) unique constraint is the idempotency
+    // guarantee (0072); a retried action updates nothing instead of
+    // duplicating the bell, and the same event in a second org is a new row.
+    const { error } = await admin.from('notifications').upsert(chunkRows, {
+      onConflict: NOTIFICATION_ON_CONFLICT,
+      ignoreDuplicates: true,
+    })
 
     if (error) {
       // A notification must never roll back the action that already committed.

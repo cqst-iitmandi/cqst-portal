@@ -32,6 +32,10 @@ import {
  * 0002_rls.sql); these actions decide what is *offered* and fail fast with a
  * readable message. Pinning is narrower than publishing: only the chair and the
  * super admin may pin, so a professor's pin flag is dropped rather than trusted.
+ *
+ * A slug is unique per org since 0069 (`(org_id, slug)`); `org_id` is stamped by
+ * the 0060 column default, the caller's active org. The retry loop below still
+ * owns the in-org collision, it just no longer collides with another org.
  */
 
 const PUBLISHERS: readonly RoleKey[] = ['prof', 'chair', 'office', 'super_admin']

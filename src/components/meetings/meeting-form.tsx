@@ -8,7 +8,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Field } from '@/components/ui/field'
 import { Input, Textarea } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
-import { createMeeting } from '@/server/actions/meetings'
+import { createMeeting, updateMeeting } from '@/server/actions/meetings'
 
 import { isoFromLocalInput } from './format'
 
@@ -25,21 +25,46 @@ export interface MeetingPerson {
   role_title: string | null
 }
 
+/** Prefilled values when the form edits an existing meeting (0063). */
+export interface MeetingFormInitial {
+  title: string
+  agenda: string
+  /** `datetime-local` values already in IST, from `toDateTimeLocalValue`. */
+  startsAt: string
+  endsAt: string
+  roomId: string
+  joinUrl: string
+  inviteeIds: ReadonlyArray<string>
+}
+
 export interface MeetingFormProps {
   rooms: ReadonlyArray<MeetingRoomOption>
   people: ReadonlyArray<MeetingPerson>
+  /** `edit` saves in place instead of calling a new meeting. */
+  mode?: 'create' | 'edit'
+  meetingId?: string
+  initial?: MeetingFormInitial
 }
 
-export function MeetingForm({ rooms, people }: MeetingFormProps) {
+export function MeetingForm({
+  rooms,
+  people,
+  mode = 'create',
+  meetingId,
+  initial,
+}: MeetingFormProps) {
   const router = useRouter()
+  const editing = mode === 'edit' && Boolean(meetingId)
 
-  const [title, setTitle] = useState('')
-  const [agenda, setAgenda] = useState('')
-  const [start, setStart] = useState('')
-  const [end, setEnd] = useState('')
-  const [roomId, setRoomId] = useState('')
-  const [joinUrl, setJoinUrl] = useState('')
-  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [title, setTitle] = useState(initial?.title ?? '')
+  const [agenda, setAgenda] = useState(initial?.agenda ?? '')
+  const [start, setStart] = useState(initial?.startsAt ?? '')
+  const [end, setEnd] = useState(initial?.endsAt ?? '')
+  const [roomId, setRoomId] = useState(initial?.roomId ?? '')
+  const [joinUrl, setJoinUrl] = useState(initial?.joinUrl ?? '')
+  const [selected, setSelected] = useState<Set<string>>(
+    () => new Set(initial?.inviteeIds ?? []),
+  )
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -89,6 +114,7 @@ export function MeetingForm({ rooms, people }: MeetingFormProps) {
     setBusy(true)
     try {
       const formData = new FormData()
+      if (editing && meetingId) formData.set('meetingId', meetingId)
       formData.set('title', title)
       formData.set('agenda', agenda)
       formData.set('startsAt', startsAt)
@@ -97,7 +123,9 @@ export function MeetingForm({ rooms, people }: MeetingFormProps) {
       formData.set('joinUrl', joinUrl)
       for (const id of selected) formData.append('invitee', id)
 
-      const result = await createMeeting(formData)
+      const result = editing
+        ? await updateMeeting(formData)
+        : await createMeeting(formData)
       if (!result.ok) {
         setError(result.message)
         return
@@ -201,6 +229,9 @@ export function MeetingForm({ rooms, people }: MeetingFormProps) {
         </p>
         <p className="mt-1 text-[12px] leading-relaxed text-ink-400">
           You organise the meeting; everyone selected here receives an RSVP row.
+          {editing
+            ? ' Removing someone takes their reply with them; people who stay keep their answer.'
+            : null}
         </p>
 
         <div
@@ -279,11 +310,12 @@ export function MeetingForm({ rooms, people }: MeetingFormProps) {
 
       <div className="flex flex-wrap items-center gap-3 border-t border-line pt-5">
         <Button type="submit" variant="primary" size="lg" loading={busy}>
-          Call the meeting
+          {editing ? 'Save changes' : 'Call the meeting'}
         </Button>
         <p className="text-[12px] text-ink-400">
           {selected.size} {selected.size === 1 ? 'invitee' : 'invitees'} · they reply from
           their own meeting list.
+          {editing ? ' The people affected are mailed only when the time, room or list changes.' : ''}
         </p>
       </div>
     </form>

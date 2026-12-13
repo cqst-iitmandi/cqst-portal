@@ -6,6 +6,7 @@ import { z } from 'zod'
 import {
   DEFAULT_PREFERENCE,
   NOTIFICATION_CATEGORIES,
+  NOTIFICATION_ON_CONFLICT,
   NOTIFICATION_URGENCIES,
   isChangelogEventKey,
   isNotificationEventKey,
@@ -15,6 +16,7 @@ import {
 } from '@/lib/notification-policy'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { enqueueChangelogDigests } from '@/server/email/changelog'
+import { clearRoutineUnsubscribe } from '@/server/email/unsubscribe'
 import { requirePageAccess } from '@/server/auth/guard'
 import { getSession } from '@/server/auth/session'
 import type { Json } from '@/types/database'
@@ -29,8 +31,7 @@ import type { Json } from '@/types/database'
  */
 
 export type NotificationActionResult =
-  | { ok: true; message?: string }
-  | { ok: false; message: string }
+  { ok: true; message?: string } | { ok: false; message: string }
 
 export type NotificationFilter = 'all' | 'unread' | NotificationCategory
 
@@ -118,9 +119,109 @@ export async function getUnreadNotificationCount(): Promise<number> {
   }
 }
 
+// ── Delivery metrics ────────────────────────────────────────────────────────
+
+/** Aggregate delivery state over the last seven days. No addresses, no bodies. */
+export interface DeliveryMetrics {
+  queued: number
+  sent: number
+  failed: number
+  suppressed: number
+  bounced: number
+  since: string
+}
+
+const METRICS_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+
+/** Office, chair or platform owner: the roles that may read the mail ledger. */
+function canViewDeliveryMetrics(session: {
+  isSuperAdmin: boolean
+  isOrgOffice: boolean
+  isOrgChair: boolean
+  roles: readonly string[]
+}): boolean {
+  return (
+    session.isSuperAdmin ||
+    session.isOrgOffice ||
+    session.isOrgChair ||
+    session.roles.includes('office') ||
+    session.roles.includes('chair')
+  )
+}
+
+/**
+ * Queue age and failure counts for the notification centre header.
+ *
+ * Only aggregates are returned: never an address, subject or body. The
+ * outbox read goes through RLS (`email_outbox_select` is exactly these roles);
+ * the bounce count comes from `email_events`, which has no client policy, so it
+ * is read with the service role *after* the role check above. Each count is a
+ * `head: true` aggregate over a seven-day window, not a row fetch.
+ */
+export async function getDeliveryMetrics(): Promise<DeliveryMetrics | null> {
+  const session = await getSession()
+  if (!session || !canViewDeliveryMetrics(session)) return null
+
+  const sinceDate = new Date(Date.now() - METRICS_WINDOW_MS)
+  const since = sinceDate.toISOString()
+  const supabase = await createClient()
+
+  const countOutbox = async (
+    status: 'queued' | 'sent' | 'failed' | 'suppressed',
+    column: 'created_at' | 'sent_at',
+  ): Promise<number> => {
+    const { count, error } = await supabase
+      .from('email_outbox')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', status)
+      .gte(column, since)
+
+    if (error) {
+      console.error('delivery metrics read failed:', error.message)
+      return 0
+    }
+    return count ?? 0
+  }
+
+  // The backlog is a live gauge, not a window: an old queued row is the point.
+  const { count: queued, error: queuedError } = await supabase
+    .from('email_outbox')
+    .select('id', { count: 'exact', head: true })
+    .eq('status', 'queued')
+
+  if (queuedError) {
+    console.error('delivery metrics backlog read failed:', queuedError.message)
+    return null
+  }
+
+  const [sent, failed, suppressed] = await Promise.all([
+    countOutbox('sent', 'sent_at'),
+    countOutbox('failed', 'created_at'),
+    countOutbox('suppressed', 'created_at'),
+  ])
+
+  const admin = createAdminClient()
+  const { count: bounced } = await admin
+    .from('email_events')
+    .select('id', { count: 'exact', head: true })
+    .eq('event', 'bounced')
+    .gte('created_at', since)
+
+  return {
+    queued: queued ?? 0,
+    sent,
+    failed,
+    suppressed,
+    bounced: bounced ?? 0,
+    since,
+  }
+}
+
 const idSchema = z.object({ id: z.string().uuid() })
 
-export async function markNotificationRead(input: unknown): Promise<NotificationActionResult> {
+export async function markNotificationRead(
+  input: unknown,
+): Promise<NotificationActionResult> {
   const session = await requirePageAccess('/notifications')
   const parsed = idSchema.safeParse(input)
   if (!parsed.success) return { ok: false, message: 'That notification does not exist.' }
@@ -228,7 +329,8 @@ export async function updateNotificationPreferences(
   const rows = parsed.data.preferences.map((preference) => {
     // Decisions and security alerts are never optional; the check exists here
     // and in `planDelivery`, because a client can post any JSON it likes.
-    const locked = preference.category === 'decision' || preference.category === 'security'
+    const locked =
+      preference.category === 'decision' || preference.category === 'security'
     return {
       user_id: session.id,
       category: preference.category,
@@ -273,6 +375,28 @@ export async function updateNotificationPreferences(
     if (error) return { ok: false, message: error.message }
   }
 
+  // Saving the matrix is also the documented way back from a one-click
+  // unsubscribe. An explicit re-enable of *routine* mail clears the durable
+  // opt-out; saving the form unchanged does not, because no routine row above
+  // differs from the defaults.
+  const reenabled = explicit.some(
+    (row) =>
+      row.category !== 'decision' &&
+      row.category !== 'security' &&
+      (row.email || row.digest),
+  )
+
+  if (reenabled) {
+    const cleared = await clearRoutineUnsubscribe(session.id)
+    if (!cleared) {
+      return {
+        ok: false,
+        message:
+          'Preferences saved, but the previous unsubscribe could not be cleared. Try saving again.',
+      }
+    }
+  }
+
   revalidatePath('/settings')
   revalidatePath('/notifications')
   return { ok: true, message: 'Notification preferences saved.' }
@@ -292,7 +416,9 @@ const digestSchema = z.object({
  * routine notice without an email of its own (policy §2.2: reminders are
  * batched, never per-item).
  */
-export async function enqueueDigestItem(input: unknown): Promise<NotificationActionResult> {
+export async function enqueueDigestItem(
+  input: unknown,
+): Promise<NotificationActionResult> {
   const session = await requirePageAccess('/notifications')
   const parsed = digestSchema.safeParse(input)
   if (!parsed.success) return { ok: false, message: 'Check the digest item.' }
@@ -341,7 +467,8 @@ const fanOutSchema = z.object({
 
 /**
  * Insert one notification per recipient in batched statements (500 per chunk).
- * The unique `(user_id, event_key)` constraint makes a retried call a no-op.
+ * The unique `(org_id, user_id, event_key)` constraint (0072) makes a retried
+ * call a no-op inside the recipient's org only.
  */
 export async function createNotificationsForRecipients(
   input: unknown,
@@ -356,7 +483,10 @@ export async function createNotificationsForRecipients(
     session.roles.includes('chair')
 
   if (!allowed) {
-    return { ok: false, message: 'Only the office, chair or platform admin can fan out notifications.' }
+    return {
+      ok: false,
+      message: 'Only the office, chair or platform admin can fan out notifications.',
+    }
   }
 
   if (session.status !== 'active') {
@@ -418,9 +548,7 @@ export async function createNotificationsForRecipients(
   }
 
   if (!session.isSuperAdmin) {
-    const foreign = recipients.filter(
-      (id) => orgByRecipient.get(id) !== session.orgId,
-    )
+    const foreign = recipients.filter((id) => orgByRecipient.get(id) !== session.orgId)
     if (foreign.length > 0) {
       return {
         ok: false,
@@ -447,7 +575,10 @@ export async function createNotificationsForRecipients(
     const chunk = rows.slice(index, index + MAX_NOTIFICATION_RECIPIENTS)
     const { data, error } = await admin
       .from('notifications')
-      .upsert(chunk, { onConflict: 'user_id,event_key', ignoreDuplicates: true })
+      .upsert(chunk, {
+        onConflict: NOTIFICATION_ON_CONFLICT,
+        ignoreDuplicates: true,
+      })
       .select('id')
 
     if (error) return { ok: false, message: error.message }
@@ -473,6 +604,9 @@ export async function createNotificationsForRecipients(
   return {
     ok: true,
     inserted,
-    message: inserted === rows.length ? 'Notification sent.' : 'Notification sent to new recipients only.',
+    message:
+      inserted === rows.length
+        ? 'Notification sent.'
+        : 'Notification sent to new recipients only.',
   }
 }

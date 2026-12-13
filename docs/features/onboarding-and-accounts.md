@@ -94,11 +94,25 @@ its uploaded files and its audit trail stay.
 
 - The guide page is public and token-only. It shows the applicant's name, position, affiliation,
   guide, dates, project and optional photo — no email, phone, file or portal record.
+- The token is valid for 30 days (`guide_token_expires_at`, 0065). After a decision or expiry the
+  page returns 404 rather than rendering the applicant again, so a forwarded mail is not a
+  permanent read.
+- A signed-in professor who is named as the guide also sees the application in **Approvals** and
+  can decide there without the link. The portal action requires `guide_id = session.id` and a live
+  professor grant.
+- The office can re-issue a lost or expired invitation from the application page. The old token
+  stops working the moment the new one is written; the resend is audited.
 - `decideOnboardingGuideAction(token, decision, note)`:
   - `approve` → `office_review`, `guide_approved_at` set, office notified by mail;
   - `reject` → `rejected` with a mandatory ≥5-character note, applicant notified.
-- The token is single-use in effect because the row must still be `guide_pending` and must not
-  already have `guide_approved_at`. A concurrent second decision fails.
+- Both paths clear `guide_token` and `guide_token_expires_at`, and both are guarded on
+  `status = guide_pending` and `guide_approved_at is null`. A concurrent second decision fails.
+
+### 3.3a Guide invitation mail failure
+
+If the invitation mail throws, the application is routed to `office_review` with no token and the
+office is notified. It does not sit in `guide_pending` with a link nobody received. The resend
+action recovers a link that was lost later.
 
 ### 3.4 Office review
 
@@ -121,16 +135,17 @@ multi-step transaction-like flow:
 8. Insert the profile on a first approval. On an existing profile, write only the descriptive fields
    (title, department, roll, academic metadata); status, email, name, org, group, dates, encrypted
    contact data and the existing role set are preserved. The action never upserts a full row.
-9. Insert or update the `org_memberships` row; a failure is a warning because the legacy home-org
-   fallback still works.
+9. Insert or update the `org_memberships` row; a new account must get one, and any failure other
+   than "already a member" aborts the approval and rolls the account back.
 10. Copy the application photo into the public `avatars` bucket and set `profiles.avatar_path`;
     the original stays in `documents`.
 11. Grant `user_roles` (idempotent: an existing grant is not duplicated).
 12. Build the academic structure:
     - faculty: create/match the `prof_groups` row and code, apply the group admin flag;
     - scholars/postdocs/project staff: accepted primary `advisor_assignments` for the guide and,
-      if recorded, a co-guide; project membership where a project was chosen; TA guide where
-      distinct; assign the profile's group;
+      if recorded, a co-guide; project membership where a project was chosen (a JRF/SRF/RA gets the
+      matching `project_members.member_role`, not generic `staff`); TA guide where distinct; assign
+      the profile's group;
     - create an empty `scholar_committees` shell for committee-bearing degrees.
 13. If a Linux username was requested, generate a per-user provisioning script through
     `buildProvisioningScript()` and store it in `server_provisioning` with status `scripted`.
@@ -158,14 +173,38 @@ created account or files) and audits the before-state.
 
 - Role must be strictly below the actor's rank; a second super-admin needs explicit confirmation.
 - Email must be in `ALLOWED_EMAIL_DOMAINS` (default `iitmandi.ac.in,students.iitmandi.ac.in`).
-- Creates the auth user, profile (`status = active`, role title, optional department), role grant
-  and audit row. It does **not** create an org membership, group, guide or assignment; those are
-  separate screens.
+- Creates the auth user, profile (`status = active`, role title, optional department), role grant,
+  `org_memberships` row (so the person can read their org under RLS and hold a seat later) and the
+  `account.create` audit row. Group and guide assignment remain separate screens.
 - Sends a welcome recovery link. No password is generated or transmitted.
 - If the welcome mail fails, the account still exists and the screen says to use Reset password.
 
 `resetAccountPassword` and `resendWelcomeEmail` issue a fresh single-use recovery link through
-`auth.admin.generateLink({type:'recovery'})`. The action never sees or sets the password.
+`auth.admin.generateLink({type:'recovery'})`. The action never sees or sets the password; the
+issuance is audited as `account.credential.reset` / `.welcome`.
+
+### 3.5a Account lifecycle
+
+`setAccountStatus` (`src/server/actions/admin.ts`) calls `public.set_account_status()` (0066), the
+single writer of `profiles.status`:
+
+```
+active ──hold/block/suspend/graduate──> on_hold | blocked | suspended | alumni
+on_hold ──activate/block/suspend/graduate──> active | blocked | suspended | alumni
+blocked ──activate──> active
+suspended ──activate──> active
+alumni  (terminal: no transition, no role grant)
+```
+
+- The call carries the state the actor saw. A mismatch raises `40001` and the console asks for a
+  reload instead of overwriting a concurrent change.
+- Only a super-admin may suspend; only an active account can become alumni, never the holder of a
+  live office/chair seat (transfer first), and alumni ends the live `org_memberships` rows.
+- The office may not act on the chair (the org's final authority) or on a super-admin; the chair may
+  only hold an active account or release an on-hold one.
+- The last active super-admin cannot be held, blocked or suspended.
+- The status row and its `account.status.change` audit row are written in the same transaction;
+  `blocked`, `suspended` and `alumni` additionally apply the GoTrue sign-in ban, and `active` lifts it.
 
 ### 3.6 Guide assignment
 
@@ -182,10 +221,11 @@ The research-group screens also support guide requests (`requestGuide`, `respond
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
 | `/join` — `src/app/join/page.tsx`     | Public application form; reads `onboarding.enabled` and the live professor/group/project options with the service client | `submitOnboardingAction`                                                                                     |
 | `/join/verify`                        | OTP entry and resend                                                                                                     | `verifyOnboardingEmailAction`, `resendOnboardingOtpAction`                                                   |
-| `/join/guide/[token]`                 | Public guide decision page                                                                                               | `decideOnboardingGuideAction`                                                                                |
+| `/join/guide/[token]`                 | Public guide decision page (30-day token)                                                                                | `decideOnboardingGuideAction`                                                                                |
+| `/approvals`                          | Guide's onboarding queue alongside leave/claim approvals                                                                | `decideOnboardingGuideInPortalAction`                                                                        |
 | `/admin/onboarding`                   | Queue, search, status filter, Excel export, open/close switch                                                            | `src/server/queries/onboarding.ts`; `toggleOnboardingAction`                                                 |
 | `/admin/onboarding/[id]`              | Full application, approve/reject, script panel, remove (super-admin)                                                     | `approveOnboardingApplication`, `rejectOnboardingApplication`, `removeOnboardingApplication`                 |
-| `/api/export/onboarding`              | Full application Excel export                                                                                            | `src/app/api/export/onboarding/route.ts`                                                                     |
+| `/api/export/onboarding`              | Org-scoped, audited application Excel export                                                                             | `src/app/api/export/onboarding/route.ts`; `resolveExportScope`/`auditExport`                                 |
 | `/admin/users`                        | Account list                                                                                                             | `src/server/actions/admin.ts` reads and account components                                                   |
 | `/admin/users/new`                    | Manual account creation                                                                                                  | `createAccount`                                                                                              |
 | `/admin/users/[id]`                   | Status, roles, reset, transfer chair                                                                                     | `setAccountStatus`, `grantRole`, `revokeRole`, `transferChair`, `resetAccountPassword`, `resendWelcomeEmail` |
@@ -212,10 +252,11 @@ RLS:
 - `onboarding_read` / `onboarding_write` are org-scoped to live office/chair seats
   (`0045`); the public form never writes as `anon` — it uses a service-role server action.
 - `feature_flags` writes are super-admin-only (`0051`).
-- `app.guard_onboarding_columns` (`0056`) allows only the documented status transitions, freezes the
-  identity and verification columns, refuses `approved` without a created user, and refuses a
-  decision while a fresh approval lease is held. Service-role writes are unrestricted, so the
-  actions above are unaffected.
+- `app.guard_onboarding_columns` (`0056`, extended by `0065`) allows only the documented status
+  transitions, freezes the identity and verification columns (including the guide token and its
+  expiry), refuses `approved` without a created user, and refuses a decision while a fresh
+  approval lease is held. Service-role writes are unrestricted, so the actions above are
+  unaffected.
 - `register_onboarding_otp_attempt` (`0056`) is the atomic OTP counter; the verify action reads its
   return value instead of computing a count.
 - `profiles_select/update` are self-or-privileged; the service client is used for cross-user
@@ -228,7 +269,7 @@ RLS:
 
 | Event                                | Template                         | Recipient                                                    |
 | ------------------------------------ | -------------------------------- | ------------------------------------------------------------ |
-| Application received                 | `onboarding-received`            | Applicant (in-app primarily; policy class `never` for email) |
+| Application received                 | `onboarding-received`            | Applicant; transactional, so it survives caps and quiet hours (0064 policy) |
 | OTP                                  | `onboarding-otp` (`account.otp`) | Applicant; transactional, code redacted in `email_outbox`    |
 | Guide invitation                     | `onboarding-guide-invite`        | Named guide, with the token link                             |
 | Guide approved                       | `onboarding-office-review`       | Office recipients                                            |
@@ -244,9 +285,11 @@ welcome/recovery link; other onboarding events are in-app when the applicant has
 Transactional recovery and OTP mail go only to the holder and are exempt from caps, quiet hours and
 coalescing. Control of the rotation/release lifecycle is on the application row; the notification
 follows it. Mail bodies carry references and links, never OTP codes in the ledger or passwords.
-Two sends are currently dead code because their policy class is `never`: the "application
-received" acknowledgement and the office-review mail resolve to in-app only. See
-[notifications-and-email.md](./notifications-and-email.md) §8.
+The "application received" acknowledgement is transactional (the applicant may have no account
+yet, and the message is their proof of arrival), and the office-review notice is `workflow` mail to
+the office seat; neither is in-app only. Both were corrected in the notification policy and are
+recorded here as runtime behaviour. See
+[notifications-and-email.md](./notifications-and-email.md) §3.2.
 
 ## 7. Errors, freeze/window rules and edge cases
 
@@ -257,7 +300,7 @@ received" acknowledgement and the office-review mail resolve to in-app only. See
 | Duplicate live application         | A live application that has not verified its email is released (`expired`) and the new submission proceeds. A verified or decided one is refused; the applicant is told to contact the office.                                |
 | Abandoned application              | Office/chair/super-admin can release it (`withdrawn`) with a reason; the onboarding console also offers a bulk “older than N days” release. Either way the email is free and the record is kept.                              |
 | OTP expired / five wrong attempts  | Code cleared; request a new one. Five attempts are enforced atomically in Postgres, so parallel guesses cannot stretch the budget. Resend before 14 minutes is refused. Verify is rate-limited per address and per reference. |
-| Guide token invalid / already used | Neutral refusal; no data disclosed.                                                                                                                                                                                           |
+| Guide token invalid / expired / already used | Neutral refusal or 404; no data disclosed. The office can resend, and the guide can decide from Approvals.                                                                                                                        |
 | Guide rejects                      | Application ends `rejected`; applicant is emailed.                                                                                                                                                                            |
 | Approver lacks rank                | Refused; “A chairperson or super admin must decide this one.”                                                                                                                                                                 |
 | `btech`/`msc`/`intern` application | Refused from the queue; use Student access.                                                                                                                                                                                   |
@@ -279,19 +322,22 @@ equivalent switch.
 - **No self-service application editing or withdrawal UI.** `draft`, `withdrawn` and `expired` exist
   in the status constraint. The office releases a row from the console; an applicant-side
   `/join/withdraw` link is still out of scope.
+- **No guide-token rotation control beyond resend.** Re-issuing the invitation mints a new 30-day
+  token and invalidates the old one; there is no separate “revoke only” button.
 - **Cleanup is a function, not a scheduler.** `public.expire_abandoned_onboarding(interval)` releases
   undecided applications older than the window (default 30 days) and is safe to call from a nightly
-  job. The console button calls it; this repo wires no cron for it. Deleted/released rows keep their
-  uploaded files — a retention sweep that removes `documents/onboarding/<id>/*` is Phase 6 work.
+  job; 0068 adds an org argument so a service-role sweep can be scoped to one tenant, and the
+  one-argument form stays for cron/single-org. The console button calls it; this repo wires no cron
+  for it. Deleted/released rows keep their uploaded files — a retention sweep that removes
+  `documents/onboarding/<id>/*` is still out of scope.
 - **No “external” exception on the public form.** `/join` accepts only the two IIT Mandi domains. The
   office Students screen is the one path that creates an `intern` identity on a non-IIT address, and
   only together with the internship that dates the access.
 - **No bulk import screen.** `scripts/bulk-create-students.mjs` is the roster import path.
 - **No password is ever issued.** The UI copy on the create-account form still says “temporary
   password”; the action sends a recovery link.
-- **Manual account creation is incomplete by design.** It does not create an org membership,
-  guide, group or project. Those are separate actions; the legacy home-org fallback keeps the
-  account usable in CQST meanwhile.
+- **Manual account creation is still a shortcut.** It creates the account, profile, role and
+  `org_memberships` row, but not a guide, group or project. Those remain separate actions.
 - **Provisioning is a script, not execution.** An operator must review and run the generated
   per-user script on the server; the portal cannot SSH.
 - **No `.eml`/mail-thread viewer.** Application correspondence is not browsable in the portal.
@@ -306,8 +352,9 @@ equivalent switch.
    from five; a resend before 14 minutes must be refused; the correct code must move the
    application to `guide_pending` and show the guide-pending state.
 3. **Guide approval.** Open the guide link from the mail in a private window. Approve without a
-   note; the office queue must show the application. Re-open the same link and confirm it says the
-   application has already moved on.
+   note; the office queue must show the application. Re-open the same link: it must 404 rather than
+   show the applicant again. Open **Approvals** as the guide and decide a second application there
+   without the link.
 4. **Guide rejection.** Submit a second application and reject it as guide with no note; refused.
    Add a 5+ character note; the applicant must receive the rejection and the row must read
    Rejected.
@@ -330,5 +377,6 @@ equivalent switch.
 11. **Advisor reassignment.** As office assign a new primary guide with a reason. The old guide
     must lose advisee-stage decisions and the new guide must see the scholar's queue; the audit log
     must show the change.
-12. **Export.** Download the onboarding Excel export. It must include the application reference,
-    applicant, role, status, guide and dates for every visible row.
+12. **Export.** Download the onboarding Excel export as the office. It must include the application
+    reference, applicant, role, status, guide and dates for the rows in that org only, and the
+    audit log must gain an `export.onboarding` row with the row count.

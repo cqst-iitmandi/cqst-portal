@@ -71,7 +71,20 @@ const ACADEMIC_STAFF: readonly RoleKey[] = ['chair', 'prof', 'office']
 export const ROUTE_ACCESS: readonly RouteRule[] = [
   // Leave: anyone may view their own record. Scholars and project staff raise
   // their own; the office and professors may raise on another person's behalf.
-  { prefix: '/leave/new', roles: ['phd', 'iphd', 'joint_phd', 'mtech', 'mtech_coursework', 'postdoc', 'project_staff', 'office', 'prof'] },
+  {
+    prefix: '/leave/new',
+    roles: [
+      'phd',
+      'iphd',
+      'joint_phd',
+      'mtech',
+      'mtech_coursework',
+      'postdoc',
+      'project_staff',
+      'office',
+      'prof',
+    ],
+  },
   { prefix: '/leave', roles: EVERYONE },
 
   // Approvals: only people who can decide something.
@@ -79,7 +92,20 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
 
   // Bills: scholars, project staff and faculty submit their own; office may
   // open /claims/new solely for proxy entry (`canRaiseFor`).
-  { prefix: '/claims/new', roles: ['phd', 'iphd', 'joint_phd', 'mtech', 'mtech_coursework', 'postdoc', 'project_staff', 'prof', 'office'] },
+  {
+    prefix: '/claims/new',
+    roles: [
+      'phd',
+      'iphd',
+      'joint_phd',
+      'mtech',
+      'mtech_coursework',
+      'postdoc',
+      'project_staff',
+      'prof',
+      'office',
+    ],
+  },
   { prefix: '/claims', roles: EVERYONE },
 
   // Meetings: staff call them; everyone sees the ones they are invited to.
@@ -188,7 +214,8 @@ export function canAccessPath(
 /** Roles allowed to submit bills for themselves. Kept here so UI and server agree. */
 export const CLAIMANT_ROLES: readonly RoleKey[] = [
   'phd',
-  'mtech', 'postdoc',
+  'mtech',
+  'postdoc',
   'project_staff',
   'prof',
 ]
@@ -224,11 +251,9 @@ export const ACCESS_ENDED_PATH = '/access-ended'
 /** Roles that exist only while an assignment does. */
 export const COURSE_BASED_ROLES: readonly RoleKey[] = ['btech', 'msc', 'intern']
 
-/**
- * Roles that keep portal access without an MTP/internship. Mirrors
- * `app.has_active_student_access()`; keep the two lists in step.
- */
-const UNCONDITIONAL_ROLES: readonly RoleKey[] = [
+/** Roles that keep portal access without an MTP/internship. Mirrors
+ * `app.has_active_student_access()`; keep the two lists in step. */
+export const UNCONDITIONAL_ROLES: readonly RoleKey[] = [
   'super_admin',
   'chair',
   'prof',
@@ -242,6 +267,13 @@ const UNCONDITIONAL_ROLES: readonly RoleKey[] = [
   'postdoc',
   'project_staff',
 ]
+
+/**
+ * Roles whose appointment carries a recorded end date in
+ * `profiles.tenure_end`. A past date ends access even while the grant row is
+ * live (audit 04 §2.9); another unconditional role still outranks it.
+ */
+export const TENURE_BOUND_ROLES: readonly RoleKey[] = ['postdoc', 'project_staff']
 
 /**
  * True when the role list means "this person's access depends on a live MTP or
@@ -269,6 +301,11 @@ export interface StudentAccessFacts {
   roles: readonly RoleKey[]
   /** True when any grant row exists, live or expired. */
   hasAnyGrant: boolean
+  /**
+   * `profiles.tenure_end` for a postdoc/project-staff appointment. Optional so
+   * older callers and tests keep the pre-0065 answer.
+   */
+  tenureEnd?: string | null
 }
 
 /**
@@ -283,7 +320,17 @@ export function resolveStudentAccess(
   assignments: StudentAssignments,
   today: string,
 ): boolean {
-  if (facts.roles.some((role) => UNCONDITIONAL_ROLES.includes(role))) return true
+  const programmeRoles = facts.roles.filter(
+    (role) => UNCONDITIONAL_ROLES.includes(role) && !TENURE_BOUND_ROLES.includes(role),
+  )
+  if (programmeRoles.length > 0) return true
+
+  const tenureRoles = facts.roles.filter((role) => TENURE_BOUND_ROLES.includes(role))
+  if (tenureRoles.length > 0) {
+    // The appointment, not the grant, is the boundary. A missing date means the
+    // office did not record one, so the grant remains the only limit.
+    return !(facts.tenureEnd && facts.tenureEnd < today)
+  }
 
   const isLive = (row: CourseAssignmentWindow): boolean =>
     row.status === 'active' &&

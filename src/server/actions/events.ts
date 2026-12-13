@@ -33,7 +33,9 @@ import {
  * final word (`events_insert` / `events_update` in 0002_rls.sql). Slugs carry a
  * random suffix so a retried submission or a common title never collides: the
  * insert is attempted, and a unique violation is retried with a fresh suffix
- * rather than guessed at.
+ * rather than guessed at. Since 0069 a slug is unique **per org**
+ * (`(org_id, slug)`), so another org may use the same address; `org_id` itself
+ * is stamped by the 0060 column default, which is the caller's active org.
  */
 
 /** Who may create an event. Mirrors `events_insert`. */

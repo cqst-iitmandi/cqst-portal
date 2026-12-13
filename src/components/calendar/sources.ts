@@ -28,6 +28,16 @@ export const CALENDAR_SOURCE_STYLES: Record<
     dot: 'border border-gold bg-gold',
     rule: 'border-l-gold',
   },
+  booking: {
+    block: 'border border-line-strong bg-paper text-ink-600 hover:border-ink-400',
+    dot: 'border border-ink-400 bg-paper',
+    rule: 'border-l-ink-400',
+  },
+  'hall-blocked': {
+    block: 'border border-dashed border-danger bg-danger-soft/40 text-danger',
+    dot: 'border border-dashed border-danger bg-danger-soft/60',
+    rule: 'border-l-danger',
+  },
   holiday: {
     block: 'border border-success bg-success-soft text-success',
     dot: 'bg-success',

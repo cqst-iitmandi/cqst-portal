@@ -20,7 +20,7 @@ Security is not a role screenset; every authenticated role is subject to the sam
 | Profile status          | active / on_hold / blocked / suspended / alumni                   | `app.can_access_portal()`, `app.is_member()`                                                              |
 | Course boundary         | Does a btech/msc/intern have a live assignment?                   | `app.has_active_student_access()`                                                                         |
 | Role and rank           | Which role keys, what may be granted                              | `app.has_role/any/rank/can_grant_role`, `rbac.ts`                                                         |
-| Org membership and seat | Which org, is the caller its office/chair?                        | `app.is_org_member/office/chair`, `is_org_*`                                                              |
+| Org membership and seat | Which org, is the caller its office/chair?                        | `app.is_org_member/office/chair`, `is_org_*`, `app.active_org_id()` (0061 header)                         |
 | Relationship            | Guide, primary guide, project lead, committee member, TA incharge | `app.is_advisor_of`, `is_primary_guide_of`, `is_project_lead_of`, `is_committee_member`, `is_ta_incharge` |
 | Object/freeze           | Is this record readable/decidable now?                            | `can_view_leave`, `can_approve_leave`, `claim_window_open`, `is_frozen`, `report_cycle_open`              |
 | Platform access         | Is this a super-admin action, or a time-bounded break-glass read? | `platform_break_glass_active()`, `request_platform_break_glass()` (0054)                                  |
@@ -64,7 +64,9 @@ Important properties:
 | Surface                                                 | Security-relevant behaviour                                                                              |
 | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `/login`, `/forgot-password`, `/reset-password`, `/mfa` | Neutral auth errors, recovery links, TOTP, AAL2 gate.                                                    |
-| `/api/action`                                           | Signed single-use leave decision; GET never mutates; POST consumes the nonce and re-checks authority.    |
+| `/api/unsubscribe`                                      | Signed one-click routine-mail opt-out; GET describes, POST records `email_unsubscribes`; no session.      |
+| `/api/notifications/count`                              | Per-user unread count; RLS-scoped, `ETag`/304, no role branch.                                            |
+| `/api/action`                                           | Signed single-use decision endpoint; GET never mutates; dormant (no call site mints a token).             |
 | `/verify/[token]`                                       | Public leave hash verifier; token regex, service read, no PII beyond initials.                           |
 | `/committee/[token]`                                    | Public committee review; token regex, expiry, closed-committee 404, approved reports only.               |
 | `/join`, `/join/verify`, `/join/guide/[token]`          | Unauthenticated intake; OTP hash + attempts, guide token, rate limits, service writes.                   |
@@ -117,8 +119,8 @@ Guards: `guard_leave_request_insert/update`, `guard_leave_content_change`,
 
 `announcements`, `announcement_targets`, `announcement_reads`; `notifications`,
 `notification_preferences`, `notification_digest_queue`; `email_outbox`, `email_events`,
-`email_suppressions`, `email_action_tokens`, `email_messages`, `email_threads`,
-`email_attachments`, `email_triage`; `tickets`, `ticket_comments`; `resources`,
+`email_suppressions`, `email_unsubscribes`, `email_action_tokens`, `email_messages`,
+`email_threads`, `email_attachments`, `email_triage`; `tickets`, `ticket_comments`; `resources`,
 `resource_requests`; `compute_jobs`; `office_requests`, `office_request_supporters`;
 `bug_reports`; `chat_channels`, `chat_channel_members`, `chat_messages`, `chat_reports`;
 `audit_log`, `auth_events`, `rate_limits`, `job_runs`.
@@ -136,7 +138,13 @@ Guards: `guard_leave_request_insert/update`, `guard_leave_content_change`,
 - **Audit log:** `app.set_audit_hash()` takes an advisory transaction lock, reads the previous
   row's hash, and hashes `prev_hash | org_id | actor | role | action | entity | before | after |
 UTC timestamp`. `org_id` is immutable (`guard_audit_org`). `audit_log` has no update/delete
-  grant to `authenticated`.
+  grant to `authenticated`, and since 0060 it has no `INSERT` either: actions call
+  `public.write_audit(...)` (wrapped by `src/server/services/audit-writer.ts`), which derives the
+  actor from the JWT and validates the org. The legacy direct insert is a fallback only when the
+  RPC is absent. Lifecycle actions use one audited writer where the database can own the rule:
+  `public.set_account_status()` (0066) is the only writer of `profiles.status`, and break-glass
+  start/end are ordinary hash-chained audit rows (`platform.break_glass.start` / `.end`) rather
+  than a stored role.
 - **Inbound email:** `app.set_email_hash()` hashes the direction, parties, subject, body digest,
   linked record, classification and received timestamp. The table is append-only. The runtime does
   not currently write this ledger.
@@ -161,19 +169,21 @@ disagree; the PDF's QR encodes `/verify/<public_token>?h=<head hash>`.
   not a balance, diagnosis, receipt, OTP or password. Free-text approver notes can still appear in
   a return/reject body and in the stored payload.
 - OTP and recovery payloads are redacted in the outbox.
-- A bulk send places the audience in `Bcc` (platform identity in `To`, 40 per message); CC roles are
-  not populated.
+- A bulk send places the audience in `Bcc` (platform identity in `To`, 40 per message). The
+  accountable office/chair seat is resolved into CC for every plan that names a seat slot by
+  `src/server/email/cc.ts`; it is deduplicated against `To` and never part of the audience.
 - A permanent bounce suppresses the address in `email_suppressions`, records the event in
   `email_events`, and falls back to in-app with an office alert.
-- Signed leave links are HMAC-SHA256 tokens bound to reference, stage, approver, decision, expiry
-  and a single-use nonce. Only the current and previous signing secrets are accepted; a retired
-  secret stops working (`getSigningSecrets`).
-- `GET /api/action` never mutates. `POST` consumes the nonce atomically, re-reads the request and
-  approver, checks AAL2/authority through `can_decide_leave`, then commits through the `decide_leave`
-  RPC so the approval, the request update and the audit row are one transaction.
+- Routine mail carries RFC 8058 `List-Unsubscribe` / `List-Unsubscribe-Post` headers pointing at
+  `/api/unsubscribe`, which acts without a session. The token is stateless HMAC-SHA256 over a
+  payload of user id, expiry (one year) and key version; the durable `email_unsubscribes` row plus
+  the preference rows stop later routine mail. A decision, security or statutory message ignores
+  the opt-out and keeps sending. A leaked database does not hand out unsubscribe links.
+- The signed leave-action endpoint exists but is **not minted** by any call site: no message in
+  this build carries a signed `t=` link, and `email_action_tokens` is empty unless an operator
+  inserts a row. Decisions are made in the portal. `GET /api/action` would never mutate; `POST`
+  is written to consume the nonce atomically and re-check authority, but it is dormant.
 - Mail bodies are HTML-escaped; subjects are single-line; links are absolute to `APP_URL`.
-- There is no `List-Unsubscribe` header or unauthenticated unsubscribe endpoint; the footer links to
-  `/settings#notifications`.
 
 ## 7. Storage, exports and retention
 
@@ -235,37 +245,47 @@ uploaded files. Backups and integrity checks are host operations described in
 ### Gaps that matter
 
 - **No rate limit on login or password-reset requests in application code.** The database has a
-  `consume_rate_limit` function and the public forms use it, but `signInAction` and
-  `requestPasswordResetAction` do not call it. GoTrue may apply its own limits; the portal does
-  not add one. `docs/SECURITY.md` §8 describes login limits that are not implemented here.
+  `consume_rate_limit` function and the public onboarding/event/probe paths use it, but
+  `signInAction` and `requestPasswordResetAction` do not call it. GoTrue may apply its own limits;
+  the portal does not add one.
 - **Plain HTTP on the LAN.** The deployment is `http://172.18.72.31:3000` per
   `docs/AS-BUILT.md`. The app sends HSTS, but browsers ignore HSTS over HTTP; TLS must be
   terminated in front before the header has any effect. Session cookies are therefore not
   protected by transport in the current deployment.
 - **CSP uses `'unsafe-inline'` for scripts and styles** because there is no nonce pipeline. It
-  still blocks third-party script origins, framing and object embedding, but it is not the strict
-  nonce CSP described in `docs/SECURITY.md`.
+  still blocks third-party script origins, framing and object embedding, but it is not a strict
+  nonce CSP.
 - **No antivirus scanning.** MIME/type and size checks only.
-- **No one-click unsubscribe or tokenised preference link.** The footer links to an authenticated
-  settings page and no `List-Unsubscribe` header is set.
-- **CC and role-addressed `To` are not applied.** Bulk privacy is real (Bcc above five recipients),
-  but `recipientPlanFor` has no runtime caller, so decision mail has no guide/office CC line.
-- **The outbox ledger is not org-scoped.** `email_outbox` has no `org_id`; its select policy has no
-  org predicate and office/chair can read the stored body.
 - **No delivery feedback loop.** A permanent synchronous provider failure suppresses the address;
-  there is no delivered/opened/complained webhook and no backoff beyond five attempts.
-- **Break-glass is RPC-only.** The audited, time-bounded grant exists; no console screen requests or
-  shows it, so a platform super-admin must call the function directly.
-- **The mail probe fails open on an empty allowlist** and its throttle is per process.
-- **No audit export** and no audit viewer for office beyond its own actor rows.
+  there is no delivered/opened/complained webhook and no backoff beyond five attempts. An
+  unsubscribe is recorded from the endpoint, not from a provider event.
+- **The outbox body is readable.** `email_outbox` now carries `org_id` and its select policy is
+  seat-scoped (0068), but the stored payload is still the rendered body, so office/chair can read
+  free-text approver notes for their org.
+- **The signed-email decision path is dormant.** `/api/action` and `email_action_tokens` exist and
+  are unit-tested at the crypto layer, but no call site mints a token; workflow mail links to the
+  portal.
+- **Some policy helpers still test a global role.** 0070 rewrote the remaining org-scoped
+  *policies* to the live seat, but the helpers called inside them (`can_view_event`,
+  `can_manage_event`, `can_view_meeting`, `can_manage_meeting`, `can_view_project`,
+  `can_view_committee`, `can_view_chat_channel`, `can_manage_chat_channel`, and the
+  announcement/task/leave-insert/profile guards) still ask the global `office`/`chair` role. The
+  restrictive org-scope policies stop cross-tenant access, so the residue is a stale global role
+  acting *inside its own org*, not a tenant break. It is the documented next wave, not a silent
+  pass.
+- **`super_admin` is genuinely global, by design.** It is not an org seat and is not subject to a
+  seat check; it reads academic decision records (leave, claims, progress) only through the audited
+  break-glass grant, while account/audit administration and the operational `/admin` queues are its
+  own platform scope. `job_runs` and `email_unsubscribes` are platform/system tables with no org
+  column and no org authority.
+- **No audit export.** The `/admin/audit` viewer exists and filters by actor/action/entity/date,
+  but the office sees only its own actor rows (the chair sees the org, the platform role sees all)
+  and there is no CSV/Excel download.
 - **Inbound email is a probe**, not a ledger. There is no reply-to-decision pipeline.
 - **No data-erasure/retention console.**
 - **No TLS, no SSO, no passkeys.** TOTP only for MFA.
 - **The service-role key is a single blast radius.** Any server-side compromise is total; the key
   stays in `server-only` modules and environment, never in `NEXT_PUBLIC_*`.
-- **Doc drift:** `docs/AS-BUILT.md` says there is no audit viewer (there is `/admin/audit`), and
-  `docs/SECURITY.md` describes a stricter CSP and login rate limits than the code implements. The
-  code is authoritative.
 
 ## 9. Manual acceptance checks
 
@@ -275,8 +295,10 @@ uploaded files. Backups and integrity checks are host operations described in
 2. **Service boundary.** As an ordinary member, attempt to open `/admin/users` and `/admin/audit`.
    Both must redirect/deny. As office, `/admin/audit` must show only your own actor rows, not the
    chair's or another office member's.
-3. **Org/seat scope.** With a second org seeded, confirm an office seat in CQST cannot manage the
-   other org's accounts or decisions. A platform super-admin can, and the action is audited.
+3. **Org/seat scope.** Use the two-org fixture in `tests/rls/rls-suite.mjs` (no second org is
+   seeded): a seat-only office in either org manages only that org; a transferred-out holder's
+   global marker does not follow it; a forged `x-org-id` falls back to the primary org. A platform
+   super-admin reads academic decision data only through break-glass, and the grant is audited.
 4. **Blocked account.** Block a signed-in account. The next request must sign it out and clear the
    session cookie; a direct API call must not succeed with the old token.
 5. **Course boundary.** Give a `btech` account an MTP ending yesterday. Every app route and API

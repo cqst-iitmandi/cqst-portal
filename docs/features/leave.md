@@ -24,18 +24,18 @@ The policy is IIT Mandi Academics notification `IITMandi/Acad/Notf./2022/4706-13
 | Capability                              |  super_admin   |    chair    |             prof             |                          office                           | phd/iphd/joint_phd/mtech/mtech_coursework/postdoc/project_staff |   btech/msc/intern    |
 | --------------------------------------- | :------------: | :---------: | :--------------------------: | :-------------------------------------------------------: | :-------------------------------------------------------------: | :-------------------: |
 | Raise own leave                         | Override only  |     No      |             Yes              |                            Yes                            |                               Yes                               | No — office enters it |
-| Raise on another's behalf with a reason |      Yes       |     No      |              No              |                            Yes                            |                               No                                |          No           |
+| Raise on another's behalf with a reason | Override only |     No      |              No              |                            Yes                            |                               No                                |          No           |
 | Cancel own request                      |       —        |      —      | Draft/returned/advisor stage |               Draft/returned/advisor stage                |                  Draft/returned/advisor stage                   |          No           |
 | Stage 1 recommendation                  | Yes (override) | Any request |   Own **primary** advisees   | Faculty/office requests; emergency requests as configured |                               No                                |          No           |
 | Stage 2 decision                        | Yes (override) |     Yes     |              No              |                            No                             |                               No                                |          No           |
-| Decide from a signed email link         |      Yes       |     Yes     |         Own advisees         |                  Faculty/office stage 1                   |                               No                                |          No           |
-| View all leave                          |      Yes       |     Yes     |        Advisees only         |                   Read-only centre view                   |                            Own only                             |       Own only        |
-| Print/export record                     |      Yes       |     Yes     |         Own advisees         |                            Yes                            |                               Own                               |          Own          |
-| Certify a printed record                |      Yes       |     Yes     |              No              |                            Yes                            |                               No                                |          No           |
-| Grant weekend/holiday exemption         |      Yes       |     Yes     |              No              |                            Yes                            |                               No                                |          No           |
-| Office raise-back (strong reason)       |      Yes       |     No      |              No              |                            Yes                            |                               No                                |          No           |
+| Decide from a signed email link         |  Endpoint only | Endpoint only |       Endpoint only       |                  Endpoint only                  |                               No                                |          No           |
+| View all leave                          | Override only |     Yes     |        Advisees only         |                   Read-only centre view                   |                            Own only                             |       Own only        |
+| Print/export record                     | Override only |     Yes     |         Own advisees         |                            Yes                            |                               Own                               |          Own          |
+| Certify a printed record                | Override only |     Yes     |              No              |                            Yes                            |                               No                                |          No           |
+| Grant weekend/holiday exemption         | Override only |     Yes     |              No              |                            Yes                            |                               No                                |          No           |
+| Office raise-back (strong reason)       | Override only |     No      |              No              |                            Yes                            |                               No                                |          No           |
 | Set/clear a leave freeze                |      Yes       |     Yes     |              No              |                            Yes                            |                               No                                |          No           |
-| Read the balance of another             |      Yes       |     Yes     |       Primary advisees       |                            Yes                            |                               No                                |          No           |
+| Read the balance of another             | Override only |     Yes     |       Primary advisees       |                            Yes                            |                               No                                |          No           |
 
 Authority is checked in the action and again in the database:
 
@@ -133,12 +133,14 @@ The database repeats the important invariants:
 | `/leave/[ref]/record/pdf`                         | A4 PDF with QR                                                                   | `src/app/(app)/leave/[ref]/record/pdf/route.ts` → `renderReportPdf`                                                                                                              |
 | `/approvals`                                      | Leave queue plus claim queue                                                     | `loadLeaveQueue` + `DecisionForm`; `decideLeave`                                                                                                                                 |
 | `/verify/[token]`                                 | Public hash verification                                                         | service-role reads + `recomputeApprovalChain`                                                                                                                                    |
-| `/api/action`                                     | Signed email decision (GET confirm, POST commit)                                 | `src/app/api/action/route.ts`                                                                                                                                                    |
+| `/api/action`                                     | Signed decision endpoint (GET confirm, POST commit); dormant in this build       | `src/app/api/action/route.ts`                                                                                                                                                    |
 | `/api/export/leave`                               | Quarterly/custom leave register                                                  | `buildLeaveExport` (`src/server/actions/exports.ts`)                                                                                                                             |
 | `/admin/operations`                               | Freeze windows                                                                   | `setLeaveFreezeAction`, `clearLeaveFreezeAction`                                                                                                                                 |
 
-The leave page's “Everyone” scope is shown to office, chair and super-admin (and live seats); a
-professor sees only their own records there, while `/approvals` shows advisee requests.
+The leave page's centre view is shown to office and chair (and live seats); a professor sees only
+their own records there, while `/approvals` shows advisee requests. The platform `super_admin` is
+not in the `/leave` route rule at all: it reads an org record only through the audited break-glass
+grant.
 
 ## 5. Data tables and RLS helpers
 
@@ -146,7 +148,7 @@ professor sees only their own records there, while `/approvals` shows advisee re
 | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `leave_types`                         | Type key, label, document rule, quota participation, role eligibility.                                                                                                                                                             |
 | `leave_requests`                      | The request, reference `CQST/LV/YYYY/NNNN`, dates, computed days, status/stage, declarations, sanctioning authority, `attempt`, `public_token`.                                                                                    |
-| `leave_balances`                      | Entitlement, used, pending, carry-forward per user and academic year.                                                                                                                                                              |
+| `leave_balances`                      | Entitlement, used, pending, carry-forward per org, user and academic year (0072); a dual-org member has one balance per org.                                                                                                        |
 | `leave_approvals`                     | One row per decision, attempt-versioned, with `signature_hash`, `prev_chain_hash`, content digest, source `portal`/`email`/`system`, IP/UA hashes.                                                                                 |
 | `leave_attachments`                   | Private file metadata; SHA-256 of the file.                                                                                                                                                                                        |
 | `leave_concurrences`                  | TA incharge/supervisor concurrence or objection, one live row per request; recorded through `public.record_leave_concurrence()` and read by `public.leave_concurrences_for()`. It does not replace the guide/PI or Chair decision. |
@@ -200,15 +202,18 @@ record **transition**, so a return, a resubmission and the final approval are se
 while a retried click is one. No balance, diagnosis or attachment content is placed in a mail body:
 reference, dates, status and the approver's own note only.
 
-Signed email decisions:
+Signed email decisions (endpoint present, not wired into mail):
 
-- `GET /api/action?t=…` only renders a confirmation page; it never mutates, because mail scanners
-  prefetch links.
-- `POST /api/action` consumes the single-use nonce in `email_action_tokens`, re-checks that the
-  request is still at the token's stage, that the approver is still active and still holds stage
-  authority, writes a hash-chained `leave_approvals` row with source `email`, advances the request
-  and writes `audit_log`.
-- The action endpoint exists for leave. Claims have no equivalent signed-link decision path.
+- The templates have an `actionUrl` slot and `GET/POST /api/action` implements the safe shape:
+  `GET` only renders a confirmation page (mail scanners prefetch links); `POST` consumes the
+  single-use nonce in `email_action_tokens`, re-checks the request stage, the approver's active
+  status and live authority, writes a hash-chained `leave_approvals` row with source `email`,
+  advances the request and writes `audit_log`.
+- **No current call site mints a token or puts one in an email.** `sendPortalEmail` accepts a
+  portal `path`, not an action token, and nothing inserts into `email_action_tokens`; the endpoint
+  is exercised by the crypto unit tests, not by a delivered message. Every workflow mail therefore
+  links to the portal, and decisions are recorded there. This is the honest state at `0072`.
+- Claims have no equivalent signed-link decision path.
 
 ## 7. Errors, freeze/window rules and edge cases
 
@@ -227,7 +232,7 @@ Signed email decisions:
 | Weekend/holiday exemption       | Only while the request is under review, only for short consecutive Personal/Casual/Special (and historical half-day) requests, and only once. At least half a day must remain chargeable.                 |
 | MFA                             | A privileged approver without AAL2 is refused by the action and cannot reach the page.                                                                                                                    |
 | Self-decision                   | Refused by the action and by `app.can_approve_leave`.                                                                                                                                                     |
-| Email link reuse                | The second POST returns “already used”; the nonce is consumed atomically.                                                                                                                                 |
+| Action-link reuse (endpoint)    | If a token is ever minted, the second POST returns “already used”; the nonce is consumed atomically. No live link exists in this build.                                                                   |
 | Direct API transition           | A bare status/stage update is refused by the guard; only the 0058 RPCs move a request.                                                                                                                    |
 | Approved record edited          | Refused; the exemption RPC is the only path that changes decided days and it reopens stage 1 with a new attempt.                                                                                          |
 | TA concurrence                  | Recorded against the request without changing its stage; a second live concurrence for the same request is refused.                                                                                       |
@@ -257,8 +262,11 @@ Signed email decisions:
   authorised viewer.
 - **Course-based students and interns cannot raise leave.** The office raises it on their behalf;
   interns also lack `leave.view.own`, so their leave visibility is limited.
-- **No inbound reply processing.** Replies to a decision mail are not ingested; the signed link and
-  the portal are the only decision paths.
+- **No inbound reply processing.** Replies to a decision mail are not ingested.
+- **Signed action links are not minted.** The `/api/action` endpoint and the
+  `email_action_tokens` table exist, but no code creates a token or inserts it into a message, so
+  a decision is made in the portal (or through the audited override path). The templates' links
+  are portal links.
 - **Free text can travel in mail.** A return/reject body carries the approver's own note. The
   stricter "reference + link only" contract is not enforced and the rendered body is stored in the
   outbox payload.
@@ -296,9 +304,10 @@ Signed email decisions:
     the PDF. Both must show the same reference, dates, approval chain and signatory blocks. Scan
     the QR (or open `/verify/<token>`) and confirm “Seal: VALID” with only reference, status,
     decision date and initials shown.
-11. **Email decision.** With a real action mail, open the link. Confirm GET only describes the
-    decision. Submit the POST with a reason; the portal record must show source email and the
-    request must advance. Re-open the same link and confirm it is refused as already used.
+11. **Decision mail links to the portal.** Open the approval mail. Its button must land on the
+    authenticated `/leave/[ref]` (or `/approvals`), not a signed decision page; sign in as the
+    approver and decide there, and confirm the action records source `portal`. The `/api/action`
+    route is not exercised by mail in this build.
 12. **Self-approval.** As a professor who is also the applicant, confirm no decision form appears
     on their own request and that forcing the action returns the self-approval refusal.
 13. **Project member route.** As a `project_staff` member on an active project, submit leave. The

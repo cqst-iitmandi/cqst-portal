@@ -1,104 +1,164 @@
 # Security operations
 
-Operational security reference for the CQST Portal. Derived from [PLAN.md](./PLAN.md) §5; the plan wins if the two ever disagree. This document describes the controls the system must have, not a claim that every control is wired yet.
+Operational security reference for the CQST Portal. It describes the controls the code actually
+implements at migration `0072` and, where a control is only a target, says so. The authority order
+is: Postgres RLS and helpers, then server actions, then the route table, then navigation. If this
+document and those disagree, they win and this document is the bug.
 
 ## 1. Threat model
 
-Abbreviated STRIDE. Each row names the realistic vector for this portal — an invitation-only academic system with email as the approval channel.
+Abbreviated STRIDE. Each row names the realistic vector for an invitation-only academic system on
+one host.
 
-| Threat                 | Vector                                                            | Primary control                                                                                                                              |
-| ---------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Spoofing               | Credential stuffing, phishing, forged email approval              | Invitation-only accounts; TOTP MFA for privileged roles; login rate limits; DKIM + `From` binding; signed single-use action tokens           |
-| Tampering              | Client-supplied IDs or totals, SQL injection, edited email bodies | RLS on every table; Zod at every boundary; identity re-derived from the session; append-only rows; hash chains                               |
-| Repudiation            | "I never approved that"                                           | Signed approval chain; immutable email storage with raw `.eml`; IP/UA hashes; delivery records; printable signed record with QR verification |
-| Information disclosure | IDOR, leaked signed URL, PII in email                             | Object-level policy checks; 60-second signed URLs; no PII in mail bodies; pgcrypto-encrypted columns                                         |
-| Denial of service      | Form spam, login floods, mail bombing                             | Multi-bucket Postgres rate limits; size caps; inbound per-sender limits; quarantine beyond threshold                                         |
-| Elevation of privilege | Self-granted role, forwarding an approval email                   | Rank checks in the database; last-super-admin trigger; step-up re-authentication; forwarded mail always quarantined                          |
-| SSRF                   | Server-side fetch of a user-supplied URL                          | No server-side fetching at all; uploads only, MIME-sniffed and re-encoded                                                                    |
-| XSS                    | Markdown announcements, inbound HTML                              | Sanitised rendering only; strict nonce-based CSP                                                                                             |
-| CSRF                   | Cross-site form posts                                             | `SameSite=Lax`, `__Host-` cookies, `Origin`/`Host` check in middleware                                                                       |
-| Prompt injection       | Instructions hidden in an email body                              | Classifier returns a closed-enum label only, has no tool access; deterministic action layer; ambiguity goes to a human                       |
-| Supply chain           | Malicious or compromised dependency                               | Pinned versions, committed lockfile, `npm audit --audit-level=high`, Dependabot, no postinstall scripts                                      |
+| Threat                 | Vector                                                            | Control in this build                                                                                                                       |
+| ---------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Spoofing               | Credential stuffing, phishing, forged approval                    | Invitation-only accounts; TOTP MFA for privileged roles and live seats; neutral sign-in errors; signed unsubscribe links; no anonymous mutation |
+| Tampering              | Client-supplied ids/totals, SQL injection, edited evidence        | RLS on every table; Zod at every boundary; identity re-derived from the session; append-only rows; hash chains                              |
+| Repudiation            | "I never approved that"                                           | Hash-chained `leave_approvals` and `audit_log`; IP/UA hashes; printable record with QR verification                                          |
+| Information disclosure | IDOR, leaked signed URL, PII in mail                              | Object-level policies; 60-second signed URLs; no PII in mail bodies; application-layer field encryption                                     |
+| Denial of service      | Form spam, mail bombing                                           | Database-backed rate limits on the public forms/probes; size caps; body limits                                                             |
+| Elevation of privilege | Self-granted role, forwarded approval, stale global role          | Rank checks in the database; last-super-admin guard; seat-first authority; break-glass is time-boxed and audited                            |
+| XSS                    | Announcement/chat content                                         | Escaped rendering; CSP blocks third-party script origins (but allows inline — §7)                                                           |
+| CSRF                   | Cross-site form posts                                             | Supabase session cookies, `SameSite` defaults, and the fact that mutations are POST server actions; no blanket origin check               |
+| Supply chain           | Compromised dependency                                            | Pinned versions and a committed lockfile; `npm audit` is **not** wired into CI (see §13)                                                    |
 
 ## 2. Authentication and MFA
 
-- Supabase Auth, email + password. Minimum 12 characters, zxcvbn score ≥ 3, HIBP k-anonymity check server-side.
-- Public signup is disabled at the project level. Accounts exist only via invitation.
-- Invitations: single-use, 72-hour expiry, SHA-256 hashed at rest, delivered by email, redeemed at `/invite/[token]`.
-- **TOTP MFA is mandatory** for `super_admin`, `chair` and `prof`. Middleware enforces an AAL check: an AAL1 session can never render a privileged route, regardless of role claims.
-- Privileged actions (role grants, policy changes, service settings) require step-up re-authentication even inside an AAL2 session.
-- Magic links, if enabled, are for low-risk reads only. No mutation accepts a magic-link session.
-- Admins never see or set a password. Password reset issues a single-use recovery link, forces a new password and revokes existing sessions.
+- Supabase Auth (GoTrue), email + password. Public signup is disabled at the project level.
+- Accounts exist only by office/chair/super-admin creation or an approved onboarding application.
+  There is **no `/invite/[token]` flow**: an account is created with a single-use recovery link,
+  not a 72-hour invitation token.
+- Password policy is a 12-character minimum in `updatePasswordAction`; there is no zxcvbn scoring
+  and no HIBP lookup in this build.
+- **TOTP MFA is mandatory** for `super_admin`, `chair`, `prof` and `office`, and for any person
+  holding a live office/chair **seat** in the active org, when
+  `feature_flags['policy.mfa_required']` is on (the default). It is also enforced for anyone who
+  has enrolled a factor.
+- `requiresMfa()` in `src/lib/authority.ts` is the shared session rule; the proxy
+  (`src/lib/supabase/middleware.ts`) applies the same role/seat/flag test inline before the page,
+  server-action and API branches, and `getSession()` exposes the answer to the guard and the
+  actions. Keep the two in step when the rule changes. An AAL1 session cannot render a privileged
+  route or call a privileged action.
+- There is **no step-up re-authentication** inside an AAL2 session; AAL2 is the step-up.
+- Admins never see or set a password. A reset issues a single-use recovery link through
+  `auth.admin.generateLink({ type: 'recovery' })`; no password is generated, displayed or mailed.
 
 ## 3. Session policy
 
-| Property              | Value                                                                                            |
-| --------------------- | ------------------------------------------------------------------------------------------------ |
-| Cookie flags          | `httpOnly`, `Secure`, `SameSite=Lax`, `__Host-` prefix                                           |
-| Access token lifetime | 1 hour, rotated on refresh                                                                       |
-| Absolute session      | 12 hours                                                                                         |
-| Idle timeout          | 30 minutes for privileged roles                                                                  |
-| Revocation            | Sign-out-everywhere; automatic on password reset or role change                                  |
-| Emergency revocation  | Role removal plus immediate session invalidation path (does not wait for the next token refresh) |
+| Property                | What the code does                                                                                       |
+| ----------------------- | -------------------------------------------------------------------------------------------------------- |
+| Cookie handling         | Supabase `@supabase/ssr` sets and refreshes the auth cookies; the app does not add a second session store |
+| Token refresh           | The proxy refreshes the session and calls `getUser()` before a protected route renders                    |
+| Blocked / suspended     | Signed out at the proxy on the next request; RLS also denies `is_member()`                               |
+| Course student, no access | Redirected to `/access-ended`; the account and records are kept                                        |
+| Revocation              | `signOutEverywhere` ends the account's sessions; block/suspend and chair transfer sign the affected sessions out. A role/seat change is re-read from the database on the next request, so a stale JWT does not keep the authority. |
+| Absolute / idle timeout | Not enforced by the application; GoTrue's own token lifetime applies                                     |
 
-Authenticated HTML is served `private, no-store`. The role table stays authoritative; roles in the JWT are a cache with an explicit emergency invalidation path.
+Authenticated HTML is served private/no-store by the framework's dynamic rendering. The role table
+in Postgres is authoritative; roles in the JWT are a convenience.
 
-## 4. RLS model
+## 4. Authorisation: seat first, global only where truly global
+
+This is the rule a reviewer must internalise. The **live office/chair seat in the row's org** is the
+authority. A global `office`/`chair` role is a transitional marker for the caller's **primary** org
+and applies only while that org has no live seat for the role. A transferred-out holder keeps the
+role row for the audit trail and loses the power.
+
+| Actor / key                         | Scope                                                                                                           | Where enforced                                                                 |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Live office seat in org X           | Office powers for org X only — accounts, onboarding, rooms, bookings, claims, mail ledger, exports              | `app.is_org_office(X)`, `is_org_office` in routes/actions, 0054/0060/0070       |
+| Live chair seat in org X            | Chair powers for org X only — final leave, chair-stage claims, CQST-scope audit                                | `app.is_org_chair(X)`, `is_org_chair`                                          |
+| Legacy global `office` / `chair`    | Bridge for the caller's primary org while no live seat exists; never any other org                              | `app.is_org_*` bridge, `getSession().legacyApplies`, 0061 pins it to primary    |
+| `super_admin`                       | Truly global platform role, outside the org plane. No academic decision queue; leave/claims/progress records need break-glass; account/audit and the operational `/admin` queues are its own scope | `app.has_role('super_admin')`, `/admin/platform`, 0053/0054 |
+| `resources_manager`                 | Secondary capability role for resources and compute; not an admin-console or org authority                      | `RESOURCE_MANAGERS`, `compute` scheduling policies                              |
+| Personal branches                   | Owner / assignee / requester / guide / committee member / reporter; relationship-scoped, not org authority      | per-table policies and helpers                                                  |
+| Platform/system tables              | `job_runs`, `email_unsubscribes` have no org column and no org authority                                        | 0070 inventory comments                                                         |
+
+Other invariants:
+
+- **The active org is a validated request fact.** The proxy discards an inbound `x-org-id`,
+  re-resolves the member's cookie against live `org_memberships`, and stamps the validated id;
+  `app.active_org_id()` (0061) accepts it only for a live active membership. A forged header
+  cannot move a write. Reads union every live membership; writes and `org_id` defaults follow the
+  active org.
+- **Tenant natural keys are per org.** `(org_id, slug)` for events/announcements,
+  `(org_id, code)` for projects/resources, `(org_id, user_id, academic_year)` for leave balances
+  and `(org_id, user_id, event_key)` for notifications (0069, 0072). A platform row (`org_id`
+  null) keeps a separate global namespace.
+- **The supported audit writer.** `authenticated` has no `INSERT` on `audit_log` (0060 revoked it,
+  closing the forged-row hole). Every action writes through `public.write_audit(action,
+  entity_type, entity_id, before, after, org_id)` — wrapped by
+  `src/server/services/audit-writer.ts` — which derives the actor from the JWT, validates the
+  actor's membership of the org and stamps it. The module's only fallback is the legacy direct
+  insert when the RPC is *absent*; a permission or membership failure is a failed audit, never a
+  silent service-role write.
+- **One lifecycle writer.** `public.set_account_status()` (0066) is the only writer of
+  `profiles.status`; it enforces the five states, compare-and-set, suspend/alumni rules, the
+  last-super-admin guard and "office may not act on the chair", and writes the
+  `account.status.change` row in the transaction.
+- **Break-glass is a time-boxed audit grant, not a role.** A super-admin requests 5–120 minutes with
+  a reason from `/admin/platform` (Access tab); the grant is a hash-chained
+  `platform.break_glass.start` row, `app.platform_break_glass_active()` decides access, and
+  `end_platform_break_glass()` records an early end. It expires by clock.
+- **Known residue.** 0070 rewrote the remaining org-scoped policies to the seat, but helper
+  functions called *inside* policies (`can_view_event`, `can_manage_event`, `can_view_meeting`,
+  `can_manage_meeting`, `can_view_project`, `can_view_committee`, `can_view_chat_channel`,
+  `can_manage_chat_channel`, and the announcement/task/leave-insert/profile guards) still ask the
+  global role. The restrictive org-scope policies keep that inside one tenant; it is the next
+  wave, stated rather than hidden.
+
+## 5. RLS model and helpers
 
 RLS is the authorisation authority, not a second line behind the UI.
 
-- Every table: `ENABLE ROW LEVEL SECURITY` **and** `FORCE ROW LEVEL SECURITY`. No policy means no access.
-- Policies are written per operation (`select`, `insert`, `update`, `delete`); there is no blanket `USING (true)`.
-- Helper functions live in the `app` schema, are `SECURITY DEFINER`, and pin `search_path = ''`:
+- Every table: `ENABLE ROW LEVEL SECURITY` **and** `FORCE ROW LEVEL SECURITY`. No policy means no
+  access. `anon` is revoked; append-only evidence tables have no update/delete grant.
+- Policies are per operation; there is no blanket `USING (true)`.
+- Helpers live in the `app` schema, are `SECURITY DEFINER`, and pin `search_path`.
 
-| Helper                           | Purpose                                                                |
-| -------------------------------- | ---------------------------------------------------------------------- |
-| `app.can_access_portal()` | True for `active`, `on_hold`, and `alumni` profiles; false for `blocked`/`suspended` |
-| `app.is_member()` | True only for `active` profiles (required for all writes) |
-| `app.roles()` | Roles held by the current user, with expiry applied and portal status checked |
-| `app.has_role(role)` | Boolean role check respecting expiry and portal status |
-| `app.is_advisor_of(student_id)` | Advisor relationship for the current user |
-| `app.is_advisor_delegate_for(student_id)` | Active delegation held on behalf of a student's active advisor |
-| `app.can_view_leave(request_id)` | Object-level read check (self, advisor/delegate, chair/delegate, office read-only) |
-| `app.rank()` | Numeric rank for grant guards (`super_admin` 100 … `phd`/`mtech`/`project_staff` 20) |
+| Helper                                        | Purpose                                                                                       |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `app.can_access_portal()`                     | True for active/on_hold/alumni profiles, subject to the course-student boundary                |
+| `app.is_member()`                             | True only for `active` profiles (all writes)                                                   |
+| `app.roles()` / `app.has_role()` / `app.has_any()` | Live roles with expiry and portal status applied                                          |
+| `app.is_org_member/office/chair(org)`         | Seat-aware membership and authority, with the primary-org legacy bridge                        |
+| `app.active_org_id()` / `app.request_org_id()` | Validated active org from the request header, with the documented fallback order              |
+| `app.is_advisor_of()` / `is_primary_guide_of()` | Guide relationship; only the primary guide decides                                          |
+| `app.is_project_lead_of()` / `project_lead_for()` | PI/sole-co-PI authority for project staff                                                 |
+| `app.is_frozen()` / `claim_window_open()` / `report_cycle_open()` | Object-level window checks                                            |
+| `app.can_grant_role()` / `rank()`             | Grant ceiling                                                                                 |
+| `app.platform_break_glass_active()`           | Live, unexpired, not-ended platform read grant                                                |
+| `app.set_audit_hash()`                        | Hash-chained audit writer                                                                     |
 
-- Grants may never exceed the grantor's rank; only an existing `super_admin` may create another; the last active `super_admin` cannot be demoted or suspended (database trigger).
-- The service-role key bypasses RLS by design and is imported only in `server-only` modules. It must never appear in a client bundle, a log line or an error message.
-- The Custom Access Token Hook injects roles into the JWT for convenience. Revocation lands on the next refresh, except the documented emergency path.
+## 6. Email security, unsubscribe and statutory mail
 
-## 5. Inbound email security
-
-Email is both an interface and evidence, so the inbound path is treated as hostile input.
-
-| Control             | Implementation                                                                                                                                                  |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Transport           | Gmail IMAP over TLS 993 with an App Password; the poller reads one label, read-only                                                                             |
-| Cursor integrity    | Persisted `uidValidity` + `uidNext`; idempotency on unique `Message-ID`; no gaps, no re-reads                                                                   |
-| Sender authenticity | `From` must match a registered profile holding the stage role, and `Authentication-Results` must show `dkim=pass`                                               |
-| Decision authority  | Until a domain is owned, the **signed token** — not the sender header, not the body text — authorises a final decision                                          |
-| Forward detection   | Any forwarded approval is quarantined; forwarding never confers authority                                                                                       |
-| Link scanners       | `GET /api/action?t=…` renders a confirmation page only; mutation happens on `POST`. Corporate scanners pre-fetch links and must not be able to approve anything |
-| Replay              | Single-use nonce with a unique constraint and atomic consumption; 7-day expiry; token bound to the approver's recorded email                                    |
-| HTML safety         | Inbound HTML is parsed, sanitised and re-rendered — never displayed raw                                                                                         |
-| Attachments         | Private bucket, type allowlist, 10 MB cap, virus scan, EXIF stripped, never rendered inline                                                                     |
-| Header injection    | No user-controlled header values; subjects, `Message-ID` and references are generated                                                                           |
-| Loop protection     | `Auto-Submitted` and `Precedence: bulk` respected; auto-responders never trigger actions                                                                        |
-| Prompt injection    | Closed-enum classification; the classifier returns a label and confidence only, has no tools, and cannot change state                                           |
-
-Rate limits: 60 inbound messages per minute per mailbox, 10 per minute per sender; beyond that, quarantine. Full pipeline: [EMAIL.md](./EMAIL.md).
-
-## 6. Data protection
-
-- TLS 1.3 in transit; HSTS with `includeSubDomains; preload`.
-- Provider disk encryption **plus** pgcrypto column encryption for phone numbers, bank details and medical-note metadata. Each encrypted value carries `key_version` so keys can be rotated without rewriting history.
-- Private storage buckets by default. Documents are served only through short-lived signed URLs (60 seconds) issued after an RLS-backed check.
-- PII minimisation: no date of birth, no home address, no diagnosis field. Medical certificates are referenced, not described.
-- Retention: leave and approval records 7 years; audit 7 years; email bodies and raw `.eml` 7 years (they are the evidence); notifications 180 days; outbox 90 days. Automated purge, with an explicit legal-hold exception.
-- DPDP Act 2023 alignment: purpose notice at onboarding, recorded consent, export and erasure workflow, breach runbook.
+- Workflow mail is persisted in `email_outbox` (org-scoped, seat-scoped select). The body carries a
+  reference and a portal link, not a balance, diagnosis, receipt, OTP or password. A free-text
+  approver note can appear in a return/reject body and in the stored payload; office/chair of that
+  org may read it.
+- OTP and recovery payloads are redacted in the outbox.
+- The accountable office/chair **seat** is resolved into CC by `src/server/email/cc.ts` for every
+  plan that names a seat slot; it is deduplicated against `To`. A guide, applicant, invitee or
+  audience is supplied by the call site because only it knows the record context.
+- A send above five recipients puts the audience in `Bcc` (platform identity in `To`, 40 per
+  provider message). A permanent bounce suppresses the address in `email_suppressions`, records
+  `email_events`, and falls back to in-app with an office alert.
+- **Routine mail carries a one-click unsubscribe.** `List-Unsubscribe` and
+  `List-Unsubscribe-Post` point at `/api/unsubscribe`; the token is stateless HMAC-SHA256 over
+  `{ user, expiry, key version }` (one-year life). The endpoint acts without a session; the durable
+  `email_unsubscribes` row plus the preference rows stop later routine mail. A **decision,
+  security or statutory** message ignores the opt-out and keeps sending. A leaked database does
+  not hand out unsubscribe links.
+- **Signed action links are dormant.** `/api/action` and `email_action_tokens` exist for a
+  single-use, authority-rechecked decision, and `GET` never mutates. No call site mints a token or
+  puts one in a message, so workflow mail links to the portal and decisions happen there.
+- Inbound mail is a **connectivity probe** (`/api/cron/inbound` reads at most one message and
+  stores nothing). The `email_messages` ledger, DKIM verification, quarantine and reply-to-decision
+  pipeline are schema/target, not runtime.
 
 ## 7. Headers and CSP
 
-Headers currently set in `next.config.ts` for all routes:
+Headers set in `next.config.ts` for all routes:
 
 | Header                         | Value                                                          |
 | ------------------------------ | -------------------------------------------------------------- |
@@ -111,93 +171,129 @@ Headers currently set in `next.config.ts` for all routes:
 | `Permissions-Policy`           | `camera=(), microphone=(), geolocation=(), browsing-topics=()` |
 | `X-DNS-Prefetch-Control`       | `off`                                                          |
 
-Content Security Policy is applied per request from middleware so a nonce can be embedded, and so a new route cannot forget it:
+The current CSP is a baseline, not a nonce pipeline:
 
 ```
 default-src 'self';
-script-src 'self' 'nonce-<per-request>' 'strict-dynamic';
-style-src 'self' 'nonce-<per-request>';
+script-src 'self' 'unsafe-inline' ['unsafe-eval' in development only];
+style-src 'self' 'unsafe-inline';
 img-src 'self' data: blob:;
 font-src 'self';
-connect-src 'self' https://<supabase-project>.supabase.co wss://<supabase-project>.supabase.co;
+connect-src 'self' <supabase origin> wss://<supabase host>;
 frame-ancestors 'none';
 object-src 'none';
 base-uri 'none';
 form-action 'self'
 ```
 
-Any relaxation needs a written justification in the pull request. `unsafe-inline` and `unsafe-eval` are not acceptable in production.
+`unsafe-inline` is required because the App Router bootstrap is inline and no nonce pipeline
+exists. A stricter CSP is a target, not a claim.
 
 ## 8. Rate limits
 
-Atomic counters in Postgres (no Redis), keyed by bucket and actor, with a fixed window and `Retry-After` on rejection.
+Atomic counters in Postgres (`consume_rate_limit`), bucket + actor and a fixed window. Only the
+buckets the code actually calls are listed; sign-in and password-reset are **not** limited by the
+application (GoTrue may apply its own).
 
-| Bucket                 | Limit                      | Key                |
-| ---------------------- | -------------------------- | ------------------ |
-| Login                  | 5 / 15 min                 | email + IP hash    |
-| Password reset request | 3 / hour                   | email              |
-| Invitations            | 20 / hour                  | admin              |
-| General forms          | 30 / minute                | session or IP hash |
-| API routes             | 120 / minute               | session or IP hash |
-| Inbound email          | 60 / minute                | mailbox            |
-| Inbound email          | 10 / minute                | sender             |
-| Cron endpoints         | Secret-guarded, idempotent | `CRON_SECRET`      |
+| Bucket                     | Limit                          | Key                    |
+| -------------------------- | ------------------------------ | ---------------------- |
+| Onboarding submit          | 5 / IP / hour; 3 / email / hour | IP, institute email    |
+| Onboarding OTP resend      | 10 / IP / hour                 | IP                     |
+| Onboarding OTP verify      | per-address and per-reference  | email, reference       |
+| Public event opt-in        | 5 / IP / hour; 3 / guest / day | IP, guest email        |
+| Mail probe                 | 1 / minute                     | client address         |
+| Push fan-out               | 60 / org / minute              | org                    |
 
-Exceeding a limit returns a uniform response without disclosing whether the account exists. Unknown email, wrong password and disabled account must be indistinguishable in body and timing.
+Exceeding a limit returns a uniform response; the neutral sign-in sentence means an unknown email
+and a wrong password are indistinguishable in the body (timing is not equalised by the app).
 
 ## 9. Audit and hash chains
 
-- `audit_log` is append-only (`REVOKE UPDATE, DELETE`) and hash-chained. Each row records actor, role at the time, entity, before/after diff, IP hash, user-agent hash and request ID.
-- `email_messages` is itself an audit artefact: raw `.eml`, SHA-256 of raw and text bodies, full headers, SPF/DKIM/DMARC results, classification and confidence, action taken, and the chain hash.
-- Approval rows store a `signature_hash` over the canonical request summary, approver, timestamp, comment and the previous decision's hash. `/leave/[ref]/record` and `/verify/[ref]` recompute it; tampering breaks the chain visibly.
-- Alerts fire on: more than 20 failed logins in 5 minutes, any `super_admin` change, cron failure, bounce rate above 5%, triage queue above 10, and any hash-chain verification failure.
+- `audit_log` is append-only (no update/delete grant; no client `INSERT` since 0060) and
+  hash-chained. Each row records actor, role at the time, entity, before/after diff, IP hash,
+  user-agent hash and request id. The supported write path is `public.write_audit(...)` through
+  `src/server/services/audit-writer.ts`; an action that cannot write its audit row reports or
+  rolls back instead of degrading to a service-role insert.
+- `app.set_audit_hash()` takes an advisory transaction lock and hashes
+  `prev_hash | org_id | actor | role | action | entity | before | after | UTC timestamp`.
+  `org_id` is immutable (`guard_audit_org`). Audit rows are chained globally but read per org/actor
+  scope.
+- `leave_approvals` stores a `signature_hash` over the canonical request summary, approver,
+  timestamp, comment and the previous decision's hash, plus a content digest (signature v2;
+  historical v1 rows still verify). `/verify/[token]` recomputes the chain in TypeScript.
+- `claims` refuse `approved` without an approval row at the closing stage
+  (`app.require_claim_approval_evidence`).
+- `email_messages` has an append-only hash function, but no runtime writes the ledger in this
+  build (inbound is a probe).
+- Leave decisions are one 0058 RPC (approval row, request update and audit together). A claim
+  writes its approval row, then the status, and removes the approval if the status write fails;
+  the 0055 trigger refuses an `approved` claim without matching evidence. Meeting/booking
+  transitions are single RPCs. Where the action writes the audit separately, a failed audit is
+  reported rather than silently ignored — it is not claimed to be atomic with the record.
+- There is **no alerting pipeline** on failed logins, audit changes or bounce rate in this repo;
+  the timers and log checks are operational (see [RUNBOOK.md](./RUNBOOK.md)).
 
-Verification procedure and SQL are in the [runbook](./RUNBOOK.md#verify-an-approval-hash-chain).
+Verification SQL is in [RUNBOOK.md](./RUNBOOK.md#verify-an-approval-hash-chain).
 
 ## 10. Incident response
 
-1. **Declare and contain.** Name an incident lead. If credentials may be exposed, revoke sessions and rotate the affected secret before investigating further.
-2. **Preserve evidence.** Do not delete rows or mail. Export the relevant `audit_log` slice, `email_messages` chain and provider logs to a read-only store.
-3. **Assess scope.** Determine which tables, mailboxes and tokens were reachable. Check `record_downloads` and signed-URL issuance for data egress.
-4. **Eradicate and recover.** Patch the root cause, rotate `APP_SIGNING_SECRET` if tokens are implicated, restore from a verified backup if integrity is in doubt. Verify hash chains after any restore.
-5. **Notify.** Institutional IT and the chair; affected users where personal data was involved. DPDP Act breach notification timelines apply — do not wait for a complete forensic picture to start the clock.
-6. **Review.** Blameless post-incident note within five working days: timeline, root cause, control that failed, follow-up actions with owners.
-
-Contact and escalation are recorded in the office's operational contacts; the technical lead is the portal maintainer. Keep a printed copy of this section with the runbook.
+1. **Declare and contain.** Name an incident lead. If credentials may be exposed, revoke sessions
+   and rotate the affected secret before investigating further.
+2. **Preserve evidence.** Do not delete rows or mail. Export the relevant `audit_log` slice and
+   provider logs to a read-only store.
+3. **Assess scope.** Determine which tables, mailboxes and tokens were reachable. Check signed-URL
+   issuance and export audit rows for data egress.
+4. **Eradicate and recover.** Patch the root cause, rotate `APP_SIGNING_SECRET` if unsubscribe
+   tokens are implicated, restore from a verified backup if integrity is in doubt. Verify hash
+   chains after any restore.
+5. **Notify.** Institutional IT and the chair; affected users where personal data was involved.
+   DPDP Act timelines apply — do not wait for a complete forensic picture to start the clock.
+6. **Review.** Blameless post-incident note within five working days: timeline, root cause, control
+   that failed, follow-up actions with owners.
 
 ## 11. Secret and key rotation
 
-| Secret                    | Rotation                               | Consequence                                                                                                                                     |
-| ------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `APP_SIGNING_SECRET`      | Quarterly, or immediately on suspicion | Outstanding email action links stop working; users must use the portal. Version the secret so live links can be honoured during a short overlap |
-| Supabase service-role key | On staff change or exposure            | All server deployments must be redeployed together                                                                                              |
-| Gmail App Password        | On staff change, or if mail is abused  | Outbound sending and inbound polling pause until the new value is deployed                                                                      |
-| pgcrypto keys             | Annually, with `key_version`           | Old rows stay readable; re-encrypt lazily or in a batch job                                                                                     |
-| `CRON_SECRET`             | Quarterly, or on exposure              | Cron routes reject until Vercel env is updated                                                                                                  |
+| Secret                    | Rotation                               | Consequence                                                                                                                     |
+| ------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `APP_SIGNING_SECRET`      | Quarterly, or immediately on suspicion | Outstanding **unsubscribe** links stop working; a decision link is not affected because none is minted. Keep the previous secret for the overlap window |
+| Supabase service-role key | On staff change or exposure            | Redeploy every server process together; existing auth sessions are invalidated if the JWT secret rotates                        |
+| Gmail App Password        | On staff change, or if mail is abused  | Outbound sending and inbound polling pause until the new value is deployed                                                      |
+| `FIELD_ENCRYPTION_KEY`    | Annually, with a key version           | Old rows stay readable; re-encrypt lazily or in a batch job                                                                     |
+| `CRON_SECRET`             | Quarterly, or on exposure              | Cron routes reject until the environment file is updated                                                                        |
 
-Rotation steps for each are in [RUNBOOK.md](./RUNBOOK.md). Never rotate by editing a value in a shared document; write it directly to Vercel/Supabase and to the office's sealed record.
+Rotation steps are in [RUNBOOK.md](./RUNBOOK.md). Never rotate by editing a value in a shared
+document; write it directly to the server environment and the office's sealed record.
 
 ## 12. Vulnerability disclosure
 
-Report suspected vulnerabilities privately to the CQST office at `cqst.internal@gmail.com` (monitored mailbox) with affected route or component, reproduction steps and impact. Do not open a public issue, do not test against production data, and do not access records that are not yours. Acknowledgement within three working days; remediation timeline agreed with the chair. The office confirms the final contact address before launch.
+Report suspected vulnerabilities privately to the CQST office at `cqst.internal@gmail.com`
+(monitored mailbox) with affected route or component, reproduction steps and impact. Do not open a
+public issue, do not test against production data, and do not access records that are not yours.
+Acknowledgement within three working days; remediation timeline agreed with the chair.
 
 ## 13. Pre-launch checklist
 
-- [x] RLS suite green for all seven roles and all profile states (`active`, `on_hold`, `blocked`, `suspended`, `alumni`), asserting deny as rigorously as allow.
-- [x] AAL1 blocked from every privileged route and action (`/mfa` challenge/enrolment enforced for `super_admin`, `chair`, `prof`, and enrolled TOTP users).
-- [ ] Forged and forwarded approvals quarantined; link-scanner `GET` mutates nothing (`POST /api/action` wired atomically).
-- [ ] CSP enforced with nonces; no `unsafe-inline` / `unsafe-eval`.
-- [ ] `npm audit --audit-level=high` clean; lockfile committed.
-- [ ] Last-super-admin trigger tested; step-up re-auth tested.
+- [x] RLS suite exists for the role set and all five profile states, asserting deny as rigorously
+      as allow (`npm run test:rls`); it is the gate, not a claim that this checkout was run today.
+- [x] AAL1 blocked from every privileged route and action, including a seat-only office holder.
+- [x] Forged or stale `x-org-id` cannot move a write; tenant keys are per org.
+- [x] Account lifecycle has one audited writer; break-glass is time-boxed and auditable.
+- [x] One-click unsubscribe is live; decision/security/statutory mail is exempt.
+- [ ] CSP enforced with nonces; `unsafe-inline` removed.
+- [ ] Login and password-reset rate limits wired to `consume_rate_limit`.
+- [ ] `npm audit --audit-level=high` wired into CI; the dependency tree is clean.
 - [ ] Backup restore drill passed and hash chain re-verified after restore.
-- [ ] Retention purge dry-run reviewed; legal-hold exception tested.
-- [ ] Incident contacts printed and stored with the runbook.
+- [ ] Retention purge is a scheduled, tested procedure (it is documented, not automated).
+- [ ] TLS terminated in front of the app; HSTS then has effect.
+- [ ] Inbound mail ledger and reply-to-decision pipeline built (both are probes/targets today).
 
 ---
 
 ## On-premise notes (current)
 
-- Hosted at 172.18.72.31 over LAN HTTP; no TLS. Add a reverse proxy before exposing beyond the centre network.
-- Postgres, auth, REST and storage bind to the host; restrict 54321/54322 to loopback if the network is untrusted.
-- TOTP MFA (AAL2) is enforced at `/mfa`, middleware, page guards, and privileged server actions.
+- Hosted at `http://172.18.72.31:3000` over LAN HTTP; no TLS. Add a reverse proxy before exposing
+  beyond the centre network.
+- Postgres, auth, REST and storage bind to the host; restrict 54321/54322 to loopback if the
+  network is untrusted.
+- TOTP MFA (AAL2) is enforced at `/mfa`, the proxy, page guards and privileged server actions.
 - Rotate the SSH password and Gmail App Password; both have appeared in chat.

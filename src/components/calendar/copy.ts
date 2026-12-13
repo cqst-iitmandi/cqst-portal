@@ -10,7 +10,7 @@ export const CALENDAR_COPY = {
   eyebrow: 'Centre diary',
   title: 'Calendar',
   description:
-    'One view of centre life: talks and meetings, academic holidays and deadlines, office requests, group deadlines and your own tasks. Every time is IST.',
+    'One view of centre life: talks and meetings, hall bookings and maintenance holds, academic holidays and deadlines, office requests, group deadlines and your own tasks. Every time is IST.',
   newAction: 'New',
   newTitle: 'What are you adding?',
   newDescription:
@@ -31,6 +31,8 @@ export const CALENDAR_SOURCE_ORDER: readonly CalendarSource[] = [
   'event',
   'event-draft',
   'meeting',
+  'booking',
+  'hall-blocked',
   'holiday',
   'academic',
   'office',
@@ -50,6 +52,8 @@ export const CALENDAR_SOURCE_LABELS: Record<
   event: { legend: 'Event', tag: null },
   'event-draft': { legend: 'Your event draft', tag: 'Draft' },
   meeting: { legend: 'Meeting', tag: 'Meeting' },
+  booking: { legend: 'Hall booking', tag: 'Hall' },
+  'hall-blocked': { legend: 'Hall blocked', tag: 'Blocked' },
   holiday: { legend: 'Holiday', tag: 'Holiday' },
   academic: { legend: 'Academic deadline', tag: 'Academic' },
   office: { legend: 'Office request', tag: 'Office' },

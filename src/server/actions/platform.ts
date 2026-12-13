@@ -6,8 +6,9 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 
 import { createAdminClient, createClient } from '@/lib/supabase/server'
-import { hasRequiredAal } from '@/server/auth/authority'
+import { hasRequiredAal, isAuthorityDenial } from '@/server/auth/authority'
 import { getSession, type SessionUser } from '@/server/auth/session'
+import { writeAuditRow, type AuditClient } from '@/server/services/audit-writer'
 import type { Json } from '@/types/database'
 import {
   changelogBody,
@@ -39,8 +40,7 @@ import { createNotificationsForRecipients } from './notifications'
  */
 
 export type PlatformActionResult =
-  | { ok: true; message: string; id?: string }
-  | { ok: false; message: string }
+  { ok: true; message: string; id?: string } | { ok: false; message: string }
 
 const UUID = z.uuid('Choose a valid person.')
 
@@ -77,6 +77,29 @@ const changelogSchema = z.object({
   publishedAt: z.string().nullable(),
 })
 
+const breakGlassSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(10, 'Give a reason of at least 10 characters.')
+    .max(500, 'Keep the reason to 500 characters or fewer.'),
+  minutes: z.coerce
+    .number()
+    .int('Choose a whole number of minutes.')
+    .min(5, 'Break-glass lasts at least 5 minutes.')
+    .max(120, 'Break-glass lasts at most 120 minutes.'),
+})
+
+const orgStateSchema = z.object({
+  orgId: UUID,
+  active: z.boolean(),
+  reason: z
+    .string()
+    .trim()
+    .min(5, 'Give a reason of at least 5 characters.')
+    .max(500, 'Keep the reason to 500 characters or fewer.'),
+})
+
 type AdminGate = { ok: true; session: SessionUser } | { ok: false; message: string }
 
 /** The platform super_admin, at the MFA level the session policy requires. */
@@ -111,38 +134,53 @@ type PlatformAuditInput = {
 }
 
 /**
- * Append the console's own audit row.
+ * Append the console's own audit row through `public.write_audit` (0060 §6).
  *
- * A platform super_admin has no membership, so the row is explicitly
- * `org_id: null`; the 0054 policy accepts that for the platform role. The user
- * client is tried first so the hash chain records the real actor; the service
- * role is a fallback for an audit write the caller cannot forge.
+ * The console acts outside the org plane, so it asks for a platform row
+ * (`p_org_id: null`). `write_audit` resolves that through `app.active_org_id()`:
+ * a member-less super_admin gets the org-less row 0054 accepts, and a
+ * super_admin who also holds a membership gets that org's ledger, which is still
+ * a valid, chained row. The RPC derives the actor from the request, which is
+ * what makes the row unforgeable; only a database without the RPC falls back to
+ * the legacy insert inside `writeAuditRow`.
  */
 async function writePlatformAudit(
   session: SessionUser,
   row: PlatformAuditInput,
 ): Promise<boolean> {
-  const insert = {
-    actor_id: session.id,
-    actor_role: session.primaryRole,
-    action: row.action,
-    entity_type: row.entityType,
-    entity_id: row.entityId,
-    before: row.before ?? null,
-    after: row.after,
-    org_id: null,
+  const user = (await createClient()) as unknown as AuditClient
+  const admin = createAdminClient() as unknown as AuditClient
+
+  return writeAuditRow(
+    {
+      actorId: session.id,
+      actorRole: session.primaryRole,
+      action: row.action,
+      entityType: row.entityType,
+      entityId: row.entityId,
+      before: row.before,
+      after: row.after,
+      orgId: null,
+    },
+    { user, admin },
+  )
+}
+
+/**
+ * The database's own refusals are plain English and carry no table, policy or
+ * constraint names. A RLS denial is replaced with the same message the gate
+ * would have given (M9); anything else is logged and generalised.
+ */
+function platformDatabaseMessage(
+  error: { code?: string | null; message: string },
+  fallback: string,
+): string {
+  if (isAuthorityDenial(error)) return PLATFORM_DENIAL
+  if (error.code === '22023' || error.code === '55000' || error.code === '23505') {
+    return error.message
   }
-
-  const supabase = await createClient()
-  const { error } = await supabase.from('audit_log').insert(insert)
-  if (!error) return true
-
-  const admin = createAdminClient()
-  const { error: adminError } = await admin.from('audit_log').insert(insert)
-  if (!adminError) return true
-
-  console.error('platform audit write failed:', error.message, adminError.message)
-  return false
+  console.error('platform action failed:', error.code, error.message)
+  return fallback
 }
 
 function revalidatePlatform() {
@@ -190,7 +228,9 @@ export async function setupOrgAction(input: unknown): Promise<PlatformActionResu
   if (error || !data) {
     return {
       ok: false,
-      message: error?.message ?? 'The organisation could not be set up.',
+      message: error
+        ? platformDatabaseMessage(error, 'The organisation could not be set up.')
+        : 'The organisation could not be set up.',
     }
   }
 
@@ -205,9 +245,58 @@ export async function setupOrgAction(input: unknown): Promise<PlatformActionResu
   }
 }
 
+/**
+ * Activate or deactivate one organisation.
+ *
+ * The home organisation cannot be deactivated, every change needs a reason, and
+ * `public.set_org_active()` writes the `org.activate`/`org.deactivate` audit row
+ * in the same transaction. Nothing here creates an account or a mailbox.
+ */
+export async function setOrgActiveAction(input: unknown): Promise<PlatformActionResult> {
+  const gate = await requirePlatformAdmin()
+  if (!gate.ok) return { ok: false, message: gate.message }
+
+  const parsed = orgStateSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the form.' }
+  }
+
+  const supabase = await createClient()
+  const { data, error } = await supabase.rpc('set_org_active', {
+    p_org: parsed.data.orgId,
+    p_active: parsed.data.active,
+    p_reason: parsed.data.reason,
+  })
+
+  if (error) {
+    return {
+      ok: false,
+      message: platformDatabaseMessage(
+        error,
+        'The organisation state could not be changed.',
+      ),
+    }
+  }
+
+  revalidatePlatform()
+  revalidatePath('/admin/org')
+
+  return {
+    ok: true,
+    message:
+      data === false
+        ? 'That organisation was already in that state.'
+        : parsed.data.active
+          ? 'Organisation activated.'
+          : 'Organisation deactivated. No account, password or mailbox was touched.',
+  }
+}
+
 // ── Feature flags ───────────────────────────────────────────────────────────
 
-export async function setFeatureFlagAction(input: unknown): Promise<PlatformActionResult> {
+export async function setFeatureFlagAction(
+  input: unknown,
+): Promise<PlatformActionResult> {
   const gate = await requirePlatformAdmin()
   if (!gate.ok) return { ok: false, message: gate.message }
 
@@ -233,19 +322,25 @@ export async function setFeatureFlagAction(input: unknown): Promise<PlatformActi
     .eq('key', key)
     .maybeSingle()
 
-  if (readError) return { ok: false, message: readError.message }
+  if (readError) {
+    return {
+      ok: false,
+      message: platformDatabaseMessage(
+        readError,
+        'The current flag state could not be read.',
+      ),
+    }
+  }
 
-  const { error } = await supabase
-    .from('feature_flags')
-    .upsert(
-      {
-        key,
-        enabled,
-        updated_by: gate.session.id,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'key' },
-    )
+  const { error } = await supabase.from('feature_flags').upsert(
+    {
+      key,
+      enabled,
+      updated_by: gate.session.id,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'key' },
+  )
 
   if (error) return { ok: false, message: 'The flag could not be saved.' }
 
@@ -261,7 +356,10 @@ export async function setFeatureFlagAction(input: unknown): Promise<PlatformActi
     // The audit is a precondition, not a courtesy: put the flag back rather
     // than leaving an untraceable half-applied change.
     const rollback = current
-      ? await supabase.from('feature_flags').update({ enabled: current.enabled }).eq('key', key)
+      ? await supabase
+          .from('feature_flags')
+          .update({ enabled: current.enabled })
+          .eq('key', key)
       : await supabase.from('feature_flags').delete().eq('key', key)
 
     if (rollback.error) {
@@ -295,6 +393,68 @@ export async function listPlatformFlagsAction(): Promise<
   return { ok: true, flags: await readPlatformFlags() }
 }
 
+// ── Break-glass ─────────────────────────────────────────────────────────────
+//
+// Requirement §1/§5: the platform role is *not* a data superuser. It reads an
+// academic queue only while an explicit, reasoned, time-bounded grant is live.
+// The grant is an audit row, so it expires by clock and leaves a record; the
+// console shows the live grant and offers an early end.
+
+export type BreakGlassResult =
+  { ok: true; expiresAt: string; message: string } | { ok: false; message: string }
+
+export async function requestBreakGlassAction(input: unknown): Promise<BreakGlassResult> {
+  const gate = await requirePlatformAdmin()
+  if (!gate.ok) return { ok: false, message: gate.message }
+
+  const parsed = breakGlassSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the request.' }
+  }
+
+  const supabase = await createClient()
+  const { data, error } = await supabase.rpc('request_platform_break_glass', {
+    p_reason: parsed.data.reason,
+    p_minutes: parsed.data.minutes,
+  })
+
+  if (error || !data) {
+    return {
+      ok: false,
+      message: error
+        ? platformDatabaseMessage(error, 'Break-glass access could not be recorded.')
+        : 'Break-glass access could not be recorded.',
+    }
+  }
+
+  revalidatePlatform()
+
+  return {
+    ok: true,
+    expiresAt: data,
+    message: `Break-glass access is live for ${parsed.data.minutes} minutes. Every use is in the audit log.`,
+  }
+}
+
+/** End the live grant early; ending with nothing live is a no-op. */
+export async function endBreakGlassAction(): Promise<PlatformActionResult> {
+  const gate = await requirePlatformAdmin()
+  if (!gate.ok) return { ok: false, message: gate.message }
+
+  const supabase = await createClient()
+  const { error } = await supabase.rpc('end_platform_break_glass')
+
+  if (error) {
+    return {
+      ok: false,
+      message: platformDatabaseMessage(error, 'Break-glass access could not be ended.'),
+    }
+  }
+
+  revalidatePlatform()
+  return { ok: true, message: 'Break-glass access ended.' }
+}
+
 // ── Platform changelog ──────────────────────────────────────────────────────
 
 /** Active portal members who should receive an in-app changelog notice. */
@@ -323,16 +483,20 @@ async function activeRecipientIds(): Promise<string[]> {
  * Fan out the in-app notification through the notification helper.
  *
  * The helper caps one event at 500 recipients (policy §5), so a larger portal
- * is notified in chunks with the same stable event key. A failure here never
- * rolls back the published announcement.
+ * is notified in chunks with the same stable event key. The key
+ * (`platform.changelog.<announcement id>`) plus the helper's
+ * `onConflict: (org_id, user_id, event_key)` upsert (0072) make a retry
+ * idempotent: a member who already has the row is skipped instead of notified
+ * twice, and the same changelog in a second org is its own row. A failure here
+ * never rolls back the published announcement.
  */
 async function notifyChangelogPublished(args: {
   id: string
   title: string
   body: string
-}): Promise<number> {
+}): Promise<{ inserted: number; attempted: number }> {
   const recipients = await activeRecipientIds()
-  if (recipients.length === 0) return 0
+  if (recipients.length === 0) return { inserted: 0, attempted: 0 }
 
   const body =
     args.body.length > 500 ? `${args.body.slice(0, 497).trimEnd()}…` : args.body
@@ -355,7 +519,7 @@ async function notifyChangelogPublished(args: {
     inserted += result.inserted ?? 0
   }
 
-  return inserted
+  return { inserted, attempted: recipients.length }
 }
 
 export async function publishPlatformChangelogAction(
@@ -366,7 +530,10 @@ export async function publishPlatformChangelogAction(
 
   const parsed = changelogSchema.safeParse(input)
   if (!parsed.success) {
-    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the changelog.' }
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? 'Check the changelog.',
+    }
   }
 
   const { title, body, version, publishedAt } = parsed.data
@@ -441,29 +608,38 @@ export async function publishPlatformChangelogAction(
         id: created.id,
         title,
         body,
-      }).catch(() => 0)
+      }).catch(() => ({ inserted: 0, attempted: 0 }))
 
       revalidatePlatform()
       revalidatePath('/announcements')
       revalidatePath(`/announcements/${created.id}`)
       revalidatePath('/notifications')
 
+      const delivery =
+        notified.attempted === 0
+          ? ''
+          : notified.inserted === notified.attempted
+            ? ` ${notified.inserted} in-app notifications were delivered.`
+            : ` ${notified.inserted} of ${notified.attempted} in-app notifications were delivered; the rest already had it or could not be written.`
+
       return {
         ok: true,
         id: created.id,
-        message:
-          'Changelog published to every member.' +
-          (notified > 0 ? ` ${notified} in-app notifications were delivered.` : ''),
+        message: 'Changelog published to every member.' + delivery,
       }
     }
 
     if (error && error.code !== '23505') {
-      return { ok: false, message: error.message }
+      return {
+        ok: false,
+        message: platformDatabaseMessage(error, 'The changelog could not be published.'),
+      }
     }
   }
 
   return {
     ok: false,
-    message: 'Could not reserve a unique address for this changelog. Try another version.',
+    message:
+      'Could not reserve a unique address for this changelog. Try another version.',
   }
 }

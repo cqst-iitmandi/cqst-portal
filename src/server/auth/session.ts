@@ -67,10 +67,12 @@ export interface SessionUser {
   /** Platform-global role, outside the org plane. */
   isSuperAdmin: boolean
   /**
-   * Course-based student boundary (0049). False for a btech/msc/intern whose
-   * MTP or internship has ended, is cancelled, or never existed. Always true
-   * for every other role. Mirrors `app.has_active_student_access()`; RLS stays
-   * the authority, this only lets the shell and the guard explain the block.
+   * Course-based student boundary (0049) and tenure boundary (0065). False for
+   * a btech/msc/intern whose MTP or internship has ended or was cancelled, and
+   * for a postdoc/project_staff whose recorded tenure_end is in the past unless
+   * another live programme/staff role keeps it. Always true otherwise.
+   * Mirrors `app.has_active_student_access()`; RLS stays the authority, this
+   * only lets the shell and the guard explain the block.
    */
   hasActiveStudentAccess: boolean
 }
@@ -110,13 +112,10 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
   ] = await Promise.all([
     supabase
       .from('profiles')
-      .select('full_name, email, status')
+      .select('full_name, email, status, tenure_end')
       .eq('id', user.id)
       .maybeSingle(),
-    supabase
-      .from('user_roles')
-      .select('role_key, expires_at')
-      .eq('user_id', user.id),
+    supabase.from('user_roles').select('role_key, expires_at').eq('user_id', user.id),
     // Live seats the caller may see: their own, plus every seat in an org they
     // belong to (the seat-wins bridge needs to know whether a seat exists).
     supabase
@@ -141,7 +140,7 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
       const admin = createAdminClient()
       const { data: adminProfile } = await admin
         .from('profiles')
-        .select('full_name, email, status')
+        .select('full_name, email, status, tenure_end')
         .eq('id', user.id)
         .maybeSingle()
       resolvedProfile = adminProfile
@@ -196,7 +195,11 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
   }
 
   const hasActiveStudentAccess = resolveStudentAccess(
-    { roles, hasAnyGrant: (roleRows ?? []).length > 0 },
+    {
+      roles,
+      hasAnyGrant: (roleRows ?? []).length > 0,
+      tenureEnd: resolvedProfile.tenure_end,
+    },
     assignments,
     todayIST(),
   )
@@ -206,8 +209,7 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
   const [orgs, activeOrg] = await Promise.all([listMyOrgs(), getActiveOrg()])
 
   const liveSeats = (seatRows ?? []).filter(
-    (seat) =>
-      seat.starts_on <= today && (seat.ends_on === null || seat.ends_on > today),
+    (seat) => seat.starts_on <= today && (seat.ends_on === null || seat.ends_on > today),
   )
 
   const orgRoles: Record<string, OrgRoleFlags> = {}
@@ -218,9 +220,11 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
     const hasSeat = (role: 'office' | 'chair') =>
       seats.some((seat) => seat.role_key === role)
 
-    // Transitional bridge (0045 §4): the legacy global role applies only while
-    // the org has no live seat for that role, and only in the primary org —
-    // which is what `app.is_org_office()`/`app.is_org_chair()` compare against.
+    // Transitional bridge (0045 §4, pinned by 0061 §3): the legacy global role
+    // applies only while the org has no live seat for that role, and only in the
+    // person's primary org. `app.is_org_office()`/`app.is_org_chair()` compare
+    // against exactly this predicate, so the seat flags below are the same answer
+    // Postgres gives for `org.isPrimary`.
     const legacyApplies = org.isPrimary
 
     const office =

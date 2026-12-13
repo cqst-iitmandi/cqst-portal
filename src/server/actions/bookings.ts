@@ -12,6 +12,7 @@ import { expandRecurrence } from '@/components/bookings/recurrence'
 import { escapeHtml } from '@/lib/escape-html'
 import { createClient } from '@/lib/supabase/server'
 import { hasAnyRole, type RoleKey } from '@/lib/rbac'
+import { canManageOrg, canManageOrgId } from '@/lib/authority'
 import { getSession } from '@/server/auth/session'
 import {
   bookingApproverRecipients,
@@ -37,13 +38,12 @@ import {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
- * Only the office side of the hall may confirm on creation. A professor books
- * like any other member and the office (or the member's guide, for a scholar)
- * approves; otherwise a professor could self-confirm and skip the approval the
- * permission matrix requires.
+ * Only the office/chair side of the hall may confirm on creation (0070 makes
+ * that authority the live seat in the active org, `canManageOrg()`). A professor
+ * books like any other member and the office (or the member's guide, for a
+ * scholar) approves; otherwise a professor could self-confirm and skip the
+ * approval the permission matrix requires.
  */
-const AUTO_CONFIRM: readonly RoleKey[] = ['chair', 'office', 'super_admin']
-const DECIDERS: readonly RoleKey[] = ['office', 'chair', 'super_admin']
 /** Roles that can be an advisee's guide and therefore confirm a request. */
 const ADVISORY: readonly RoleKey[] = ['prof', 'chair', 'super_admin']
 
@@ -80,8 +80,8 @@ const createSchema = z.object({
   recurrenceCount: z.coerce.number().int().min(1).max(26).default(1),
 })
 
-function isStaff(roles: readonly string[]): boolean {
-  return hasAnyRole(roles, DECIDERS)
+function isStaff(session: { isSuperAdmin: boolean; orgs: readonly { id: string; office: boolean; chair: boolean }[] }, orgId: string | null): boolean {
+  return canManageOrgId(session, orgId)
 }
 
 function invalidId(id: string): boolean {
@@ -273,7 +273,7 @@ export async function createBooking(formData: FormData): Promise<CreateBookingRe
     }
   }
 
-  const autoConfirmed = hasAnyRole(session.roles, AUTO_CONFIRM)
+  const autoConfirmed = canManageOrg(session)
   let confirmed = autoConfirmed
   const decidedAt = new Date().toISOString()
   // Generated here so the parent id is known before the single multi-row insert
@@ -436,7 +436,7 @@ export async function decideBooking(
 
   const { data: booking } = await supabase
     .from('hall_bookings')
-    .select('id, ref, title, starts_at, ends_at, requested_by, status, parent_booking_id')
+    .select('id, ref, title, starts_at, ends_at, requested_by, status, parent_booking_id, org_id')
     .eq('id', id)
     .maybeSingle()
 
@@ -450,7 +450,7 @@ export async function decideBooking(
     }
   }
 
-  const staff = isStaff(session.roles)
+  const staff = isStaff(session, booking.org_id)
 
   // The guide is the second approver for a scholar. `hall_bookings_update_advisor`
   // (0018) grants the same UPDATE, so this check mirrors the database rather
@@ -569,7 +569,7 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
 
   const { data: booking } = await supabase
     .from('hall_bookings')
-    .select('id, ref, title, room_id, starts_at, ends_at, requested_by, status, parent_booking_id')
+    .select('id, ref, title, room_id, starts_at, ends_at, requested_by, status, parent_booking_id, org_id')
     .eq('id', id)
     .maybeSingle()
 
@@ -577,7 +577,7 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
     return { ok: false, message: 'That booking could not be found.' }
   }
 
-  const staff = isStaff(session.roles)
+  const staff = isStaff(session, booking.org_id)
   const isRequester = booking.requested_by === session.id
   if (!staff && !isRequester) {
     return {
@@ -762,6 +762,58 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
   return { ok: true }
 }
 
+/**
+ * Close a confirmed booking whose window has passed.
+ *
+ * `completed` was declared by the 0010 constraint and rendered by the status
+ * stamp, but nothing ever wrote it. The office records what happened (or that
+ * nothing did) instead of leaving a past hold `confirmed` for ever. A hold that
+ * is the room for a live meeting is refused: the meeting owns that transition.
+ */
+export async function completeBooking(id: string): Promise<BookingActionResult> {
+  const session = await getSession()
+  if (!session) {
+    return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Your account is not active.' }
+  }
+  if (session.mfaRequired && session.aal !== 'aal2') {
+    return {
+      ok: false,
+      message: 'Complete two-factor authentication (AAL2) before closing a booking.',
+    }
+  }
+  if (invalidId(id)) {
+    return { ok: false, message: 'That booking could not be found.' }
+  }
+
+  const supabase = await createClient()
+  const { error } = await supabase.rpc('complete_booking', { p_booking_id: id })
+
+  if (error) {
+    if (error.code === 'P0002') {
+      return { ok: false, message: 'That booking could not be found.' }
+    }
+    if (error.code === '42501') {
+      return {
+        ok: false,
+        message: 'Only the requester or the office can close this booking.',
+      }
+    }
+    if (error.code === '22023') {
+      return { ok: false, message: error.message }
+    }
+    console.error('completeBooking failed', error.message)
+    return { ok: false, message: 'The booking could not be closed. Try again.' }
+  }
+
+  revalidatePath('/bookings')
+  revalidatePath(`/bookings/${id}`)
+  revalidatePath('/calendar')
+  return { ok: true }
+}
+
 const outsiderInviteSchema = z.object({
   bookingId: z.string().regex(UUID),
   guestName: z.string().trim().min(2).max(160),
@@ -914,8 +966,8 @@ export async function inviteOutsiderToBookingAction(
 // one out of service, or block the hall for maintenance. These actions are the
 // missing half; the database still owns the overlap rules.
 
-/** Mirrors `rooms_write` / `room_blocks_write` (0059). */
-const ROOM_ADMIN_ROLES: readonly RoleKey[] = ['office', 'chair', 'super_admin']
+/** Mirrors `rooms_write` / `room_blocks_write` (0059, seat-aware in 0070). */
+
 
 const roomSchema = z.object({
   name: z
@@ -941,7 +993,7 @@ function optionalInt(value: FormDataEntryValue | null): number | null {
 async function roomAdminSession() {
   const session = await getSession()
   if (!session || session.status !== 'active') return null
-  if (!hasAnyRole(session.roles, ROOM_ADMIN_ROLES)) return null
+  if (!canManageOrg(session)) return null
   return session
 }
 

@@ -6,13 +6,14 @@ authority layer. It exercises allow **and** deny paths for every role
 `resources_manager`), every profile state (`active`, `on_hold`, `blocked`,
 `suspended`, `alumni`), `anon`, the org/seat plane, and the leave, claims,
 booking, meeting, minutes and onboarding workflows enforced by migrations
-`0054`–`0059`.
+`0045`–`0066`.
 
 There is no mocked or static mode. **Every test in this file needs a live
 database** with the full migration chain (`npx supabase db reset`) and the seed
 data (`supabase/seed.sql`: role catalogue, leave types, CQST org). `node
 --check tests/rls/rls-suite.mjs` only validates the script's syntax; it runs no
-test.
+test, and ESLint only validates its style. A green `node --check` is **not** an
+RLS gate.
 
 ```bash
 # Against the local Supabase database (default):
@@ -25,7 +26,21 @@ DATABASE_URL='postgresql://…' node tests/rls/rls-suite.mjs
 ```
 
 Exit code is `1` when any check fails. Each failure prints the Postgres error
-code and message.
+code and message, and `expectDeny()` names the exact SQL it last ran.
+
+**Exit code `2` is a preflight refusal, not a test failure.** The suite's
+legacy-role fixtures assume the CQST org plane has no live office/chair **seat**
+(the 0045 bridge honours the global role only while no seat exists). If a live
+CQST seat is present — most often because an E2E seed (`e2e.*@local.test`) ran
+against the same database — every legacy-role check would fail for the wrong
+reason. The preflight names the seat holders and exits `2`; fix it with:
+
+```bash
+npx supabase db reset && npm run test:rls
+```
+
+Do not run the RLS gate and an E2E seed against the same database without a
+reset in between.
 
 ## Transaction model
 
@@ -108,11 +123,30 @@ does not expose an RPC. The suite mirrors what the server actions do:
   role no longer does, then rolls the whole block back. A live CQST office seat
   switches off the 0045 legacy-role bridge for _every_ later check, so it must
   not leak into the rest of the suite.
-- **Two-org isolation is tested inside the top-level transaction.** The multi-org
-  test creates `org_units('RLS2')`, two members, an office seat, a room, a leave
-  request and a claim for the second org, then proves reads fail in both
-  directions and that `app.create_meeting()` refuses the other org's room
-  (`22023`). No org row is ever committed: the top-level `ROLLBACK` removes it.
+- **Two-org isolation is tested inside the top-level transaction.** Two second
+  orgs exist, both never committed:
+  - `RLS2` — the original fail-path fixture inside the `multi-org: CQST cannot
+    read the second org…` check (leave, claims, rooms, `create_meeting`).
+  - `RLS-EXT` — the extended fixture built by `twoOrgFixture()`
+    (`createTwoOrgFixture()`). It seeds a scholar, a **seat-only** office, a
+    seat-only chair holding `prof`, a peer and a dual-org member (primary CQST,
+    secondary `RLS-EXT`), then one row in **every** table that acquired
+    `org_id`: events, projects and rosters, meetings, minutes, committees,
+    committee members, progress reports, notifications, chat channels/messages/
+    members, the email ledger (`email_threads`, `email_messages`,
+    `email_outbox`, `email_triage`), onboarding applications, bug reports,
+    conference requests, reimbursements and server provisioning — for both
+    orgs.
+  The fixture also adds deliberate cross-org *relationships* (an invitee, a
+  channel member, a committee member, a bug assignee, a project roster row) so a
+  deny assertion fails on the tenant boundary, not on a missing role. The
+  top-level `ROLLBACK` removes it.
+- **The active-org header (0061).** `asUser(userId, fn, { headers })` sets
+  `request.headers` — the GUC PostgREST fills from the real request — so a check
+  can prove `app.active_org_id()` follows `x-org-id` only when the caller holds a
+  live active membership. With no header the primary membership decides, which is
+  the pre-0061 behaviour; a forged or malformed header degrades to that fallback
+  and never raises.
 - **Onboarding race.** The onboarding test sets `approval_claim_at` (the 0056
   fifteen-minute lease), then asserts both a second approve and a reject fail
   with `40001`; with the lease cleared a bare approve still fails with `42501`
@@ -131,13 +165,76 @@ does not expose an RPC. The suite mirrors what the server actions do:
 | room / meeting cross-org                 | `multi-org: …`                                    |
 | onboarding approve/reject race           | `onboarding: a live approval lease …`             |
 
+### Tenant-isolation cases added by the deep audit (0045–0066)
+
+Every row below is a PASS/FAIL check in `rls-suite.mjs`.
+
+| Case | Test |
+| --- | --- |
+| events readable only inside their org (both directions) | `multi-org: events are readable only inside their org` |
+| projects and cross-org rosters | `multi-org: projects and project rosters …` |
+| meetings and cross-org invites | `multi-org: meetings and invites …` |
+| minutes, incl. a cross-org invitee | `multi-org: meeting minutes …` |
+| committees and their membership | `multi-org: committees and their membership …` |
+| progress reports (approved, committee member) | `multi-org: progress reports …` |
+| chat channels and messages | `multi-org: chat channels and messages …` |
+| email ledger: threads, messages, outbox | `multi-org: the email ledger …` |
+| onboarding applications (seat-aware) | `multi-org: onboarding applications …` |
+| bug reports with a cross-org assignee | `multi-org: bug reports …` |
+| conference requests and reimbursements | `multi-org: conference requests and reimbursements …` |
+| server provisioning | `multi-org: server provisioning …` |
+| a notification filed in another org cannot be read even by its named user | `multi-org: a notification is readable only by its owner …` |
+| seat-only second-org office allow/deny gap (documented) | `multi-org: known gap — …` |
+| cross-org UPDATE reaches zero rows on 15 tables | `multi-org: a cross-org update reaches no row …` |
+| default `org_id`, `x-org-id` routing, forged/malformed header, explicit foreign org refused, global event slug | `multi-org: a write defaults to the active org …` |
+| seat transfer is org-local; CQST marker never moves; super admin may transfer; back-dated live seat refused | `multi-org: seat transfer authority …` |
+| per-org unique keys: `claim_cycles`, `ta_incharge`, `rooms`, `digests` | `multi-org: the unique keys that blocked a second org …` |
+| audit forgery refused; `write_audit` derives actor and org; platform rows are org-less and super-admin only | `audit: a member cannot forge a ledger row …` |
+| export allow-list `my_org_ids()`; platform admin has no implicit org; service role is unscoped | `exports: my_org_ids is the allow-list …` |
+
+## Tables that cannot be fully exercised yet
+
+These are known, asserted limits rather than silent gaps. Each one is a green
+check that documents the current contract, so closing the gap will fail the test
+until the note is updated.
+
+1. **Delivery identity keys stay global on purpose.** `email_messages.message_id`,
+   `email_outbox.idempotency_key`, `email_suppressions.email` and
+   `server_provisioning.linux_username` are provider/account identities, not
+   tenant data. Two orgs cannot reuse one another's message id, idempotency key,
+   address or Linux username. Everything else is per org: `events.slug`,
+   `projects.code`, `announcements.slug`, `resources.code` (0069),
+   `leave_balances` and `notifications` (0072), `claim_cycles`, `ta_incharge`,
+   `rooms` and `digests`. The suite asserts the same slug in two orgs is
+   accepted and a duplicate inside one org is still `23505`.
+2. **`leave_approvals` has no `org_id` column.** Isolation holds through the
+   parent `leave_requests.org_id` join (both directions are asserted); the row is
+   simply not self-describing. Adding the column belongs with the hash-chained
+   approval evidence work, not a drive-by migration.
+3. **Human-readable refs are random, not sequenced.** A collision fails the
+   insert (`TKT-YYYY-NNNN`, `JOB-YYYY-NNNN`); it is not a tenant issue.
+4. **The generic seat path is now strict.** 0074 makes `transfer_org_seat`
+   require a professor for the chair and staff/faculty membership for the
+   office, and 0071 stops an office seat from transferring the chair. The suite
+   asserts both, including `22023` for an ineligible target.
+
 ## Notes for maintainers
 
 - New migrations: add the deny case first, then the allow case, then the seat /
   org-scoped variant. Refer to the migration that creates the guard in a
   comment so the test explains _why_ it must fail.
+- A new table that gains `org_id` must be added to the `twoOrgFixture()` matrix
+  (one row per org, one reader per side) and to the `writes` list in the
+  cross-org update test. That is the cheapest way to keep 0060's boundary honest.
+- Use `expectDeny()`/`expectDeniedOrNoRows()` for anything that must fail; both
+  run inside their own savepoint, so a raised error cannot abort the assertion
+  transaction. A raw `client.query()` that is expected to fail must be wrapped
+  in `expectDeny()` (or `withSavepoint()`), never called bare.
 - Do not add a `COMMIT` after the assertion transaction begins. The org
   fixture and the seat fixture rely on the final `ROLLBACK`.
+- Do not seed two fixture users with the same email: `auth.users` has a
+  partial unique key on `email`, so a second fixture must use its own prefix
+  (`rls-ext-…` for the extended org).
 - Leave a submission that must succeed unharmed by the freeze policies: insert
   the draft, apply the freeze, then assert the RPC is refused.
 - `npm run test:rls` is not part of `npm test`; it is the CI RLS gate and needs

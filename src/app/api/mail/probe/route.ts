@@ -1,6 +1,7 @@
 import { constantTimeEqual } from '@/lib/crypto'
 import { env } from '@/lib/env'
 import { getEmailProvider } from '@/server/email'
+import { clientAddress, enforceRateLimit } from '@/server/security/rate-limit'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -14,21 +15,22 @@ export const dynamic = 'force-dynamic'
  *
  * The probe used to accept APP_SIGNING_SECRET, which meant anyone allowed to
  * test mail could also mint approval tokens. It now has its own secret, a
- * recipient allow-list and a one-per-minute throttle.
+ * recipient allow-list and a throttle. The allow-list is **required**: an empty
+ * list fails closed instead of turning a shared secret into an open relay, and
+ * the throttle is a database row so a restart does not clear it (audit 06 M13).
  */
-const PROBE_INTERVAL_MS = 60_000
-let lastProbeAt = 0
-
-function allowedRecipient(address: string): boolean {
-  const allowlist = (process.env.MAIL_PROBE_ALLOWLIST ?? '')
+function allowlist(): string[] {
+  return (process.env.MAIL_PROBE_ALLOWLIST ?? '')
     .split(',')
     .map((value) => value.trim().toLowerCase())
     .filter(Boolean)
+}
 
-  if (allowlist.length === 0) return true
-
+function allowedRecipient(address: string, list: readonly string[]): boolean {
   const domain = address.split('@')[1]?.toLowerCase() ?? ''
-  return allowlist.includes(address.toLowerCase()) || allowlist.includes(domain)
+  return (
+    list.includes(address.toLowerCase()) || (domain.length > 0 && list.includes(domain))
+  )
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -38,8 +40,20 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ ok: false, error: 'Unauthorized.' }, { status: 401 })
   }
 
-  const now = Date.now()
-  if (now - lastProbeAt < PROBE_INTERVAL_MS) {
+  const list = allowlist()
+  if (list.length === 0) {
+    return Response.json(
+      {
+        ok: false,
+        error:
+          'MAIL_PROBE_ALLOWLIST is empty. Set at least one address or domain before using the probe.',
+      },
+      { status: 403 },
+    )
+  }
+
+  const withinLimit = await enforceRateLimit('mail-probe', await clientAddress(), 1, 60)
+  if (!withinLimit) {
     return Response.json(
       { ok: false, error: 'A probe ran less than a minute ago.' },
       { status: 429 },
@@ -55,17 +69,18 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   if (!to || !to.includes('@')) {
-    return Response.json({ ok: false, error: 'A valid "to" is required.' }, { status: 422 })
+    return Response.json(
+      { ok: false, error: 'A valid "to" is required.' },
+      { status: 422 },
+    )
   }
 
-  if (!allowedRecipient(to)) {
+  if (!allowedRecipient(to, list)) {
     return Response.json(
       { ok: false, error: 'That recipient is not on the probe allow-list.' },
       { status: 403 },
     )
   }
-
-  lastProbeAt = now
 
   try {
     const result = await getEmailProvider().send({

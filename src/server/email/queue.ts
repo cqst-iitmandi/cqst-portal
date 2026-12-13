@@ -12,6 +12,7 @@ import {
   eventKeyForTemplate,
   isExemptClass,
   isQuietHours,
+  isUnsubscribable,
   isWithinCoalesceWindow,
   nextCapResetSlot,
   nextDigestSlot,
@@ -24,12 +25,9 @@ import {
 import type { Json } from '@/types/database'
 import { brandedEmail } from './brand'
 import { buildBroadcastMessages, dedupeRecipients } from './broadcast'
+import { resolveCcRecipients } from './cc'
 import { buildDigestEmail } from './digest'
-import {
-  recordEmailEvent,
-  suppressBouncedRecipient,
-  suppressedEmails,
-} from './events'
+import { recordEmailEvent, suppressBouncedRecipient, suppressedEmails } from './events'
 import { getEmailProvider } from './index'
 import {
   countEmailsSentToday,
@@ -40,16 +38,32 @@ import {
   type NotificationInsert,
   type RecipientMeta,
 } from './recipient-policy'
-import type { EmailAddress } from './types'
+import { unsubscribeUrlFor } from './unsubscribe'
+import { listUnsubscribeHeaders } from './unsubscribe-token'
+import { resolveRecordOrg, withOrgId } from '@/server/services/org-scope'
+import type { EmailAddress, SendResult } from './types'
 
 export interface QueueEmailInput {
   to: EmailAddress[]
+  /**
+   * Accountable-role copy (office/chair seat). Never part of the audience: a CC
+   * address is the same for every message in the batch and is deduplicated
+   * against `to` before sending (docs/NOTIFICATIONS_AND_SCALE.md §3).
+   */
+  cc?: EmailAddress[]
   subject: string
   text: string
   html: string
   template?: string
   entityType?: string
   entityId?: string
+  /**
+   * The org of the record this message belongs to (the event, claim, leave...).
+   * The service role bypasses RLS, so an outbox row written without it lands in
+   * the default org; 0060 put `email_outbox` in the org plane and its policy is
+   * restrictive. Falls back to the recipient's own org, then the DB default.
+   */
+  orgId?: string | null
   /**
    * Store a redacted copy in `email_outbox`. Used for OTP mail, where the code
    * must not be readable by another role through the mail ledger.
@@ -71,6 +85,12 @@ export interface QueueEmailInput {
   eventKey?: string
   /** True when the message carries an unsubscribe/preference link. */
   unsubscribable?: boolean
+  /**
+   * Per-address one-click unsubscribe URLs, when the caller resolved the
+   * recipient ids itself (`sendPortalEmail`, the digest drain). A direct queue
+   * call uses the policy metadata instead.
+   */
+  unsubscribeUrls?: Readonly<Record<string, string>>
   /**
    * `false` when the caller has already applied the policy per recipient
    * (`sendPortalEmail`) or the row is internal (the digest drain). The default
@@ -157,7 +177,9 @@ async function planForQueue(input: QueueEmailInput): Promise<PlanForQueue | null
       if (!identity) continue
       notifications.push({
         user_id: identity.userId,
-        org_id: identity.orgId,
+        // The row follows the record's org first, then the recipient's own; a
+        // degraded read must not stamp the actor's default org on the bell.
+        org_id: resolveRecordOrg(input.orgId, identity.orgId),
         event_key: notificationKey,
         category: policy.category,
         urgency: policy.urgency,
@@ -166,18 +188,14 @@ async function planForQueue(input: QueueEmailInput): Promise<PlanForQueue | null
         deep_link: '/notifications',
         record_type: input.entityType ?? null,
         record_id:
-          input.entityType &&
-          input.entityId &&
-          /^[0-9a-f-]{36}$/i.test(input.entityId)
+          input.entityType && input.entityId && /^[0-9a-f-]{36}$/i.test(input.entityId)
             ? input.entityId
             : null,
       })
     }
 
     await insertNotifications(notifications)
-    console.error(
-      `queue mail skipped for ${eventKey}: recipient metadata unavailable`,
-    )
+    console.error(`queue mail skipped for ${eventKey}: recipient metadata unavailable`)
     return { eventKey, plans: new Map(), degraded: true }
   }
 
@@ -206,7 +224,8 @@ async function planForQueue(input: QueueEmailInput): Promise<PlanForQueue | null
     ) {
       notifications.push({
         user_id: info.userId,
-        org_id: info.orgId,
+        // Record org, then recipient's org (0060 §1/§3).
+        org_id: resolveRecordOrg(input.orgId, info.orgId),
         event_key: notificationKey,
         category: plan.category,
         urgency: plan.urgency,
@@ -215,9 +234,7 @@ async function planForQueue(input: QueueEmailInput): Promise<PlanForQueue | null
         deep_link: '/notifications',
         record_type: input.entityType ?? null,
         record_id:
-          input.entityType &&
-          input.entityId &&
-          /^[0-9a-f-]{36}$/i.test(input.entityId)
+          input.entityType && input.entityId && /^[0-9a-f-]{36}$/i.test(input.entityId)
             ? input.entityId
             : null,
       })
@@ -258,9 +275,15 @@ export async function queueAndSendEmail(input: QueueEmailInput): Promise<{
   let anySent = false
 
   const planned = await planForQueue(input)
-  const eventKey = planned?.eventKey ?? input.eventKey ?? eventKeyForTemplate(input.template ?? 'notification')
+  const eventKey =
+    planned?.eventKey ??
+    input.eventKey ??
+    eventKeyForTemplate(input.template ?? 'notification')
   const policy = resolveEventPolicy(eventKey)
   const now = new Date()
+  // A call site does not have to remember the class: routine mail (workflow or
+  // digest) always carries the one-click link (audit 06 G2).
+  const unsubscribable = input.unsubscribable === true || isUnsubscribable(policy.email)
 
   const payload: Json = {
     text: input.redactPayload ? '[redacted: sensitive message]' : input.text,
@@ -277,9 +300,7 @@ export async function queueAndSendEmail(input: QueueEmailInput): Promise<{
     return { queued: false, sent: false, outboxIds: [] }
   }
 
-  const suppressed = await suppressedEmails(
-    input.to.map((recipient) => recipient.email),
-  )
+  const suppressed = await suppressedEmails(input.to.map((recipient) => recipient.email))
 
   // Default idempotency when a caller did not pass one: event + record
   // transition + recipient. Direct call sites get the same C1 protection.
@@ -323,11 +344,7 @@ export async function queueAndSendEmail(input: QueueEmailInput): Promise<{
       if (
         policy.email !== 'decision' &&
         !isExemptClass(policy.email) &&
-        isWithinCoalesceWindow(
-          entry.meta.lastEmailedAt,
-          now,
-          policy.coalesceMinutes ?? 5,
-        )
+        isWithinCoalesceWindow(entry.meta.lastEmailedAt, now, policy.coalesceMinutes ?? 5)
       ) {
         // Fold, don't drop: a distinct record becomes one digest item.
         digestRows.push({
@@ -353,17 +370,23 @@ export async function queueAndSendEmail(input: QueueEmailInput): Promise<{
 
     const idempotencyKey = `${input.idempotencyKey ?? defaultPrefix}:${key}`
     const isSuppressed = suppressed.has(key)
+    // The row belongs to the record's org, then the recipient's own org; an
+    // unresolved value is omitted so the column default still applies.
+    const outboxOrgId = resolveRecordOrg(input.orgId, entry?.meta.orgId)
 
-    const insert = {
-      to_email: recipient.email,
-      subject: input.subject,
-      template: input.template ?? 'notification',
-      payload,
-      status: isSuppressed ? ('suppressed' as const) : ('queued' as const),
-      scheduled_for: scheduledFor,
-      ...(isSuppressed ? { last_error: 'address suppressed' } : {}),
-      idempotency_key: idempotencyKey,
-    }
+    const insert = withOrgId(
+      {
+        to_email: recipient.email,
+        subject: input.subject,
+        template: input.template ?? 'notification',
+        payload,
+        status: isSuppressed ? ('suppressed' as const) : ('queued' as const),
+        scheduled_for: scheduledFor,
+        ...(isSuppressed ? { last_error: 'address suppressed' } : {}),
+        idempotency_key: idempotencyKey,
+      },
+      outboxOrgId,
+    )
 
     // `ignoreDuplicates` makes a retried action a no-op: the unique
     // idempotency key is the dedupe guarantee, not the caller's memory.
@@ -378,7 +401,7 @@ export async function queueAndSendEmail(input: QueueEmailInput): Promise<{
     if (isSuppressed) {
       await recordEmailEvent({
         outboxId: row.id,
-        orgId: entry?.meta.orgId ?? null,
+        orgId: resolveRecordOrg(input.orgId, entry?.meta.orgId),
         toEmail: recipient.email,
         event: 'suppressed',
         template: input.template ?? null,
@@ -407,20 +430,27 @@ export async function queueAndSendEmail(input: QueueEmailInput): Promise<{
     if (!profile?.id) {
       // Without a portal account there is no digest to join; the direct message
       // is the only delivery, so queue it rather than silently dropping it.
-      await admin.from('email_outbox').insert({
-        to_email: digest.to,
-        subject: input.subject,
-        template: input.template ?? 'notification',
-        payload: digest.payload,
-        status: 'queued',
-        scheduled_for: nextDigestSlot(now).toISOString(),
-      })
+      await admin.from('email_outbox').insert(
+        withOrgId(
+          {
+            to_email: digest.to,
+            subject: input.subject,
+            template: input.template ?? 'notification',
+            payload: digest.payload,
+            status: 'queued',
+            scheduled_for: nextDigestSlot(now).toISOString(),
+          },
+          resolveRecordOrg(input.orgId),
+        ),
+      )
       continue
     }
 
     await admin.from('notification_digest_queue').insert({
       user_id: profile.id,
-      org_id: profile.org_id,
+      // The digest item is about the caller's record, so the record's org wins
+      // over the recipient's home org; a row with neither keeps the DB default.
+      org_id: resolveRecordOrg(input.orgId, profile.org_id),
       event_key: `${planned?.eventKey ?? 'system.generic'}:${decisionRefFor(
         input.entityId ?? input.subject,
         input.subject,
@@ -438,8 +468,8 @@ export async function queueAndSendEmail(input: QueueEmailInput): Promise<{
 
   const mailConfigured = Boolean(
     (env.gmailUser && env.gmailAppPassword) ||
-      (env.gmailUser && env.gmailOauthClientId && env.gmailOauthRefreshToken) ||
-      (env.smtpHost && env.smtpUser && env.smtpPassword),
+    (env.gmailUser && env.gmailOauthClientId && env.gmailOauthRefreshToken) ||
+    (env.smtpHost && env.smtpUser && env.smtpPassword),
   )
 
   if (!mailConfigured) {
@@ -455,100 +485,191 @@ export async function queueAndSendEmail(input: QueueEmailInput): Promise<{
     return { queued: outboxIds.length > 0, sent: false, outboxIds }
   }
 
-  const sentIds = sendTo.flatMap((recipient) => idsByEmail.get(recipient.email.trim().toLowerCase()) ?? [])
+  // The accountable role sits in CC (never in the audience list): dedupe it
+  // against the addressees so a person who is both actor and office holder gets
+  // one copy. `sendPortalEmail` passes the copy it already resolved; a direct
+  // queue call (onboarding, bug report) gets the same seat rule here.
+  const candidateCc =
+    input.cc && input.cc.length > 0
+      ? input.cc
+      : planned
+        ? await resolveCcRecipients(eventKey, input.to, input.orgId).catch(() => [])
+        : []
 
-  try {
-    const provider = getEmailProvider()
-    const result =
-      sendTo.length > BULK_BCC_THRESHOLD
-        ? await sendBulkPrivacyMail(provider, {
-            to: sendTo,
-            subject: input.subject,
-            text: input.text,
-            html: input.html,
-          })
-        : await provider.send({
-            to: sendTo,
-            subject: input.subject,
-            text: input.text,
-            html: input.html,
-          })
+  const ccSet = new Set(sendTo.map((recipient) => recipient.email.trim().toLowerCase()))
+  const cc = dedupeRecipients(candidateCc).filter((recipient) => {
+    const key = recipient.email.trim().toLowerCase()
+    if (ccSet.has(key)) return false
+    ccSet.add(key)
+    return true
+  })
 
-    if (result.ok) {
-      anySent = true
-      await admin
-        .from('email_outbox')
-        .update({
-          status: 'sent',
-          sent_at: new Date().toISOString(),
-          claimed_at: null,
-          claimed_by: null,
-        })
-        .in('id', sentIds)
+  /**
+   * One-click headers belong to one address. A message that carries several
+   * addressees cannot carry several unsubscribe URLs, so an unsubscribable
+   * batch is sent per recipient; the audience is never exposed because each
+   * message has exactly one addressee. Bulk non-routine mail (statutory) still
+   * uses the BCC path.
+   */
+  const headersFor = (email: string): Record<string, string> => {
+    if (!unsubscribable) return {}
+    const key = email.trim().toLowerCase()
+    const resolved =
+      input.unsubscribeUrls?.[key] ??
+      (planned?.plans.get(key)?.meta.userId
+        ? unsubscribeUrlFor(planned.plans.get(key)?.meta.userId ?? '')
+        : null)
+    return listUnsubscribeHeaders(resolved)
+  }
 
-      for (const recipient of sendTo) {
-        await recordEmailEvent({
-          outboxId: idsByEmail.get(recipient.email.trim().toLowerCase())?.[0] ?? null,
-          toEmail: recipient.email,
-          event: 'sent',
-          template: input.template ?? null,
-          providerId: result.providerId ?? null,
-        })
-      }
-    } else {
-      // A bulk send cannot say which address failed, so a permanent result is
-      // only a bounce when there was one recipient; a multi-recipient failure
-      // is retried individually by the dispatcher, which can then suppress the
-      // exact address.
-      const permanent = result.retryable === false && sendTo.length === 1
-      await admin
-        .from('email_outbox')
-        .update({
-          status: permanent ? 'suppressed' : 'failed',
-          last_error: result.error ?? 'Send failed',
-          attempts: 1,
-        })
-        .in('id', sentIds)
+  const provider = getEmailProvider()
+  const results = new Map<string, SendResult>()
 
-      for (const recipient of sendTo) {
-        const outboxId = idsByEmail.get(recipient.email.trim().toLowerCase())?.[0] ?? null
-        if (permanent) {
-          await suppressBouncedRecipient({
-            email: recipient.email,
-            outboxId,
-            template: input.template ?? null,
-            reason: result.error ?? 'Provider rejected the address',
-          })
-        } else {
-          await recordEmailEvent({
-            outboxId,
-            toEmail: recipient.email,
-            event: 'failed',
-            template: input.template ?? null,
-            detail: { error: result.error ?? 'Send failed' },
-          })
-        }
-      }
-    }
-  } catch (err) {
+  const recordFailure = async (
+    emails: readonly EmailAddress[],
+    error: string,
+    permanent: boolean,
+  ): Promise<void> => {
+    const ids = emails.flatMap(
+      (recipient) => idsByEmail.get(recipient.email.trim().toLowerCase()) ?? [],
+    )
+
     await admin
       .from('email_outbox')
       .update({
-        status: 'failed',
-        last_error: err instanceof Error ? err.message.slice(0, 500) : 'Send error',
+        status: permanent ? 'suppressed' : 'failed',
+        last_error: error,
         attempts: 1,
+        ...(permanent ? { claimed_at: null } : {}),
       })
-      .in('id', sentIds)
+      .in('id', ids)
 
+    for (const recipient of emails) {
+      const key = recipient.email.trim().toLowerCase()
+      const outboxId = idsByEmail.get(key)?.[0] ?? null
+      const eventOrgId = resolveRecordOrg(
+        input.orgId,
+        planned?.plans.get(key)?.meta.orgId,
+      )
+      if (permanent) {
+        await suppressBouncedRecipient({
+          email: recipient.email,
+          orgId: eventOrgId,
+          outboxId,
+          template: input.template ?? null,
+          reason: error,
+        })
+      } else {
+        await recordEmailEvent({
+          outboxId,
+          orgId: eventOrgId,
+          toEmail: recipient.email,
+          event: 'failed',
+          template: input.template ?? null,
+          detail: { error },
+        })
+      }
+    }
+  }
+
+  try {
+    if (unsubscribable && sendTo.length > 1) {
+      // Per-recipient: each message carries that person's own one-click link.
+      for (const recipient of sendTo) {
+        const key = recipient.email.trim().toLowerCase()
+        const result = await provider.send({
+          to: [recipient],
+          ...(cc.length > 0 ? { cc } : {}),
+          subject: input.subject,
+          text: input.text,
+          html: input.html,
+          headers: headersFor(recipient.email),
+        })
+        results.set(key, result)
+      }
+    } else if (sendTo.length > BULK_BCC_THRESHOLD) {
+      const result = await sendBulkPrivacyMail(provider, {
+        to: sendTo,
+        subject: input.subject,
+        text: input.text,
+        html: input.html,
+        ...(cc.length > 0 ? { cc } : {}),
+      })
+      for (const recipient of sendTo) {
+        results.set(recipient.email.trim().toLowerCase(), result)
+      }
+    } else {
+      const single = sendTo.length === 1 ? sendTo[0] : undefined
+      const result = await provider.send({
+        to: sendTo,
+        ...(cc.length > 0 ? { cc } : {}),
+        subject: input.subject,
+        text: input.text,
+        html: input.html,
+        ...(single ? { headers: headersFor(single.email) } : {}),
+      })
+      for (const recipient of sendTo) {
+        results.set(recipient.email.trim().toLowerCase(), result)
+      }
+    }
+  } catch (err) {
+    // Attribute the failure to every address that has no result yet.
+    const error = err instanceof Error ? err.message.slice(0, 500) : 'Send error'
     for (const recipient of sendTo) {
-      await recordEmailEvent({
-        outboxId: idsByEmail.get(recipient.email.trim().toLowerCase())?.[0] ?? null,
-        toEmail: recipient.email,
-        event: 'failed',
-        template: input.template ?? null,
-        detail: { error: err instanceof Error ? err.message.slice(0, 500) : 'Send error' },
+      results.set(recipient.email.trim().toLowerCase(), {
+        ok: false,
+        error,
+        retryable: true,
       })
     }
+  }
+
+  const sentEmails = sendTo.filter(
+    (recipient) => results.get(recipient.email.trim().toLowerCase())?.ok === true,
+  )
+  const failedEmails = sendTo.filter(
+    (recipient) => results.get(recipient.email.trim().toLowerCase())?.ok !== true,
+  )
+
+  if (sentEmails.length > 0) {
+    anySent = true
+    const sent = sentEmails.flatMap(
+      (recipient) => idsByEmail.get(recipient.email.trim().toLowerCase()) ?? [],
+    )
+
+    await admin
+      .from('email_outbox')
+      .update({
+        status: 'sent',
+        sent_at: new Date().toISOString(),
+        claimed_at: null,
+        claimed_by: null,
+      })
+      .in('id', sent)
+
+    for (const recipient of sentEmails) {
+      const key = recipient.email.trim().toLowerCase()
+      const result = results.get(key)
+      await recordEmailEvent({
+        outboxId: idsByEmail.get(key)?.[0] ?? null,
+        orgId: resolveRecordOrg(input.orgId, planned?.plans.get(key)?.meta.orgId),
+        toEmail: recipient.email,
+        event: 'sent',
+        template: input.template ?? null,
+        providerId: result?.providerId ?? null,
+      })
+    }
+  }
+
+  if (failedEmails.length > 0) {
+    // A bulk send cannot say which address failed, so a permanent result is
+    // only a bounce when the provider message had one addressee (the
+    // per-recipient path above, or a single-recipient call). A multi-address
+    // failure is retried individually by the dispatcher.
+    const result = results.get(failedEmails[0]?.email.trim().toLowerCase() ?? '')
+    const attributable = sendTo.length === 1 || unsubscribable
+    const permanent = result?.retryable === false && attributable
+    await recordFailure(failedEmails, result?.error ?? 'Send failed', permanent)
   }
 
   return { queued: outboxIds.length > 0, sent: anySent, outboxIds }
@@ -561,7 +682,13 @@ export async function queueAndSendEmail(input: QueueEmailInput): Promise<{
  */
 async function sendBulkPrivacyMail(
   provider: ReturnType<typeof getEmailProvider>,
-  input: { to: EmailAddress[]; subject: string; text: string; html: string },
+  input: {
+    to: EmailAddress[]
+    cc?: EmailAddress[]
+    subject: string
+    text: string
+    html: string
+  },
 ): Promise<{ ok: boolean; providerId?: string; error?: string; retryable?: boolean }> {
   const messages = buildBroadcastMessages({
     subject: input.subject,
@@ -574,7 +701,11 @@ async function sendBulkPrivacyMail(
   })
 
   for (const message of messages) {
-    const result = await provider.send(message)
+    const result = await provider.send(
+      input.cc && input.cc.length > 0
+        ? { ...message, cc: [...(message.cc ?? []), ...input.cc] }
+        : message,
+    )
     if (!result.ok) return result
   }
 
@@ -615,12 +746,14 @@ function readPayload(value: Json | null): DigestPayload {
     text: text('text'),
     html: text('html'),
     title: text('title'),
-    body: typeof plain.body === 'string' || plain.body === null
-      ? (plain.body as string | null)
-      : undefined,
-    deepLink: typeof plain.deepLink === 'string' || plain.deepLink === null
-      ? (plain.deepLink as string | null)
-      : undefined,
+    body:
+      typeof plain.body === 'string' || plain.body === null
+        ? (plain.body as string | null)
+        : undefined,
+    deepLink:
+      typeof plain.deepLink === 'string' || plain.deepLink === null
+        ? (plain.deepLink as string | null)
+        : undefined,
     template: text('template'),
     to: text('to'),
   }
@@ -731,14 +864,28 @@ export async function drainNotificationDigestQueue(limit = 100): Promise<{
         },
       )
 
+    const deferredKey = payload.template
+      ? eventKeyForTemplate(payload.template)
+      : 'system.generic'
+    const deferredUnsubscribable = isUnsubscribable(resolveEventPolicy(deferredKey).email)
+    const deferredUnsubscribe = deferredUnsubscribable
+      ? unsubscribeUrlFor(row.user_id)
+      : null
+
     await queueAndSendEmail({
       to: [{ email: to }],
       subject,
       text,
       html,
       template: payload.template ?? 'notification',
+      // The digest row carries the org the original message belonged to.
+      orgId: row.org_id,
       idempotencyKey: `digest-queue:${row.id}`,
       sendNow: true,
+      unsubscribable: deferredUnsubscribable,
+      ...(deferredUnsubscribe
+        ? { unsubscribeUrls: { [to.trim().toLowerCase()]: deferredUnsubscribe } }
+        : {}),
       // These rows were already planned; gating them again would re-digest.
       applyPolicy: false,
     })
@@ -767,9 +914,17 @@ export async function drainNotificationDigestQueue(limit = 100): Promise<{
     if (items.length === 0) continue
 
     const [{ data: profile }, { data: org }] = await Promise.all([
-      admin.from('profiles').select('email, full_name, display_name').eq('id', userId).maybeSingle(),
+      admin
+        .from('profiles')
+        .select('email, full_name, display_name')
+        .eq('id', userId)
+        .maybeSingle(),
       userRows[0]?.org_id
-        ? admin.from('org_units').select('code').eq('id', userRows[0].org_id).maybeSingle()
+        ? admin
+            .from('org_units')
+            .select('code')
+            .eq('id', userRows[0].org_id)
+            .maybeSingle()
         : Promise.resolve({ data: null }),
     ])
 
@@ -781,14 +936,26 @@ export async function drainNotificationDigestQueue(limit = 100): Promise<{
       orgCode: org?.code ?? null,
     })
 
+    const digestUnsubscribe = unsubscribeUrlFor(userId)
+
     await queueAndSendEmail({
       to: [{ email: profile.email, name: profile.full_name }],
       subject: digest.subject,
       text: digest.text,
       html: digest.html,
       template: 'notification-digest',
+      // A digest is one person's rows; the outbox row follows that org.
+      orgId: userRows[0]?.org_id ?? null,
       idempotencyKey: `digest:${userId}:${userRows.map((row) => row.id).join(',')}`,
       sendNow: true,
+      unsubscribable: true,
+      ...(digestUnsubscribe
+        ? {
+            unsubscribeUrls: {
+              [profile.email.trim().toLowerCase()]: digestUnsubscribe,
+            },
+          }
+        : {}),
       applyPolicy: false,
     })
     messages += 1
@@ -830,7 +997,7 @@ export async function processEmailOutbox(limit = 20): Promise<{
 
   const { data: rows } = await admin
     .from('email_outbox')
-    .select('id, to_email, subject, payload, attempts, template')
+    .select('id, to_email, subject, payload, attempts, template, org_id')
     .in('status', ['queued', 'failed'])
     .lt('attempts', 5)
     .lte('scheduled_for', nowIso)
@@ -865,10 +1032,15 @@ export async function processEmailOutbox(limit = 20): Promise<{
     if (suppressed.has(row.to_email.trim().toLowerCase())) {
       await admin
         .from('email_outbox')
-        .update({ status: 'suppressed', last_error: 'address suppressed', claimed_at: null })
+        .update({
+          status: 'suppressed',
+          last_error: 'address suppressed',
+          claimed_at: null,
+        })
         .eq('id', row.id)
       await recordEmailEvent({
         outboxId: row.id,
+        orgId: row.org_id ?? null,
         toEmail: row.to_email,
         event: 'suppressed',
         template,
@@ -911,7 +1083,11 @@ export async function processEmailOutbox(limit = 20): Promise<{
     if (!exempt && plan.email === 'skip') {
       await admin
         .from('email_outbox')
-        .update({ status: 'suppressed', last_error: 'policy: unsubscribed', claimed_at: null })
+        .update({
+          status: 'suppressed',
+          last_error: 'policy: unsubscribed',
+          claimed_at: null,
+        })
         .eq('id', row.id)
       continue
     }
@@ -939,7 +1115,9 @@ export async function processEmailOutbox(limit = 20): Promise<{
       if (info.preference.digest && info.userId) {
         await admin.from('notification_digest_queue').insert({
           user_id: info.userId,
-          org_id: info.orgId,
+          // The outbox row's org is the record's org; the recipient's own org is
+          // only the fallback (0060 §1/§3).
+          org_id: resolveRecordOrg(row.org_id, info.orgId),
           event_key: `${eventKey}:dispatch:${row.id}`,
           channel: 'digest',
           payload: {
@@ -963,6 +1141,7 @@ export async function processEmailOutbox(limit = 20): Promise<{
           .eq('id', row.id)
         await recordEmailEvent({
           outboxId: row.id,
+          orgId: row.org_id ?? null,
           toEmail: row.to_email,
           event: 'deferred',
           template,
@@ -980,6 +1159,7 @@ export async function processEmailOutbox(limit = 20): Promise<{
           .eq('id', row.id)
         await recordEmailEvent({
           outboxId: row.id,
+          orgId: row.org_id ?? null,
           toEmail: row.to_email,
           event: 'deferred',
           template,
@@ -1012,9 +1192,19 @@ export async function processEmailOutbox(limit = 20): Promise<{
     const text = typeof payloadObj.text === 'string' ? payloadObj.text : ''
     const html = typeof payloadObj.html === 'string' ? payloadObj.html : `<p>${text}</p>`
 
+    // A deferred row lost the CC it was composed with (the outbox stores the
+    // body, not headers), so the accountable seat is resolved again here. This
+    // is idempotent and only runs for events whose plan names a seat.
+    const deferredCc = await resolveCcRecipients(
+      eventKey,
+      [{ email: row.to_email }],
+      row.org_id ?? info?.orgId ?? null,
+    ).catch(() => [])
+
     try {
       const result = await provider.send({
         to: [{ email: row.to_email }],
+        ...(deferredCc.length > 0 ? { cc: deferredCc } : {}),
         subject: row.subject,
         text,
         html,
@@ -1034,7 +1224,7 @@ export async function processEmailOutbox(limit = 20): Promise<{
 
         await recordEmailEvent({
           outboxId: row.id,
-          orgId: info?.orgId ?? null,
+          orgId: row.org_id ?? info?.orgId ?? null,
           toEmail: row.to_email,
           event: 'sent',
           template,
@@ -1054,7 +1244,7 @@ export async function processEmailOutbox(limit = 20): Promise<{
 
         await suppressBouncedRecipient({
           email: row.to_email,
-          orgId: info?.orgId ?? null,
+          orgId: row.org_id ?? info?.orgId ?? null,
           outboxId: row.id,
           template,
           reason: result.error ?? 'Provider rejected message',
@@ -1073,7 +1263,7 @@ export async function processEmailOutbox(limit = 20): Promise<{
 
         await recordEmailEvent({
           outboxId: row.id,
-          orgId: info?.orgId ?? null,
+          orgId: row.org_id ?? info?.orgId ?? null,
           toEmail: row.to_email,
           event: 'failed',
           template,

@@ -26,6 +26,17 @@ export const NOTIFICATIONS_COPY = {
   filterAll: 'All',
   filterUnread: 'Unread',
   loadOlder: 'Load older',
+  shown: (count: number, unreadOnly: boolean) =>
+    count === 0
+      ? 'No notifications match this filter.'
+      : `${count} shown${unreadOnly ? ' (unread only)' : ''}`,
+  deliveryTitle: 'Mail delivery',
+  deliveryHint: 'Last 7 days. Counts only — never an address, subject or body.',
+  deliveryQueued: 'Queued',
+  deliverySent: 'Sent',
+  deliveryFailed: 'Failed',
+  deliveryBounced: 'Bounced',
+  deliverySuppressed: 'Suppressed',
   categoryUnreadHint: 'Unread only',
   bellLabel: (count: number) =>
     count > 0 ? `Notifications, ${count} unread` : 'Notifications',

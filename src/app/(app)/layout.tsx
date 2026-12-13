@@ -69,6 +69,11 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
 
   return (
     <AppShell
+      // The active org is a server fact (0061). Keying the shell on it remounts
+      // the client islands when a person switches, so no org-scoped state — an
+      // open chat channel, a filtered list, a composer draft — survives into the
+      // other tenant.
+      key={session.orgId ?? 'platform'}
       user={user}
       orgCode={session.orgCode}
       orgName={session.orgName}

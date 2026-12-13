@@ -9,6 +9,11 @@ import { Input, Textarea } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { orgCopy } from '@/components/operations/copy'
 import { transferOrgSeatAction } from '@/server/actions/org-seat'
+import {
+  transferableSeats,
+  type SeatRole,
+  type SeatTransferActor,
+} from '@/server/services/org-seat'
 
 export interface SeatCandidate {
   id: string
@@ -21,11 +26,22 @@ export interface SeatTransferFormProps {
   officeHolderId: string | null
   chairHolderId: string | null
   today: string
+  /** The org whose seat moves; the action and the RPC re-check authority. */
+  orgId: string
+  /**
+   * Who this person is in this org (0071). The offered seats come from
+   * `transferableSeats()`: the office moves the office seat only, so the chair
+   * control is not shown to it at all — a control that can only fail is worse
+   * than no control. The action and `public.transfer_chair()` re-check the same
+   * rule.
+   */
+  seatAccess: SeatTransferActor
 }
 
 /**
  * Transfer the office or chair seat. The transfer changes the holder of the
- * seat only; the action and the database function enforce eligibility.
+ * seat only; the action and the database function enforce eligibility and
+ * authority.
  */
 export function SeatTransferForm({
   officeCandidates,
@@ -33,14 +49,22 @@ export function SeatTransferForm({
   officeHolderId,
   chairHolderId,
   today,
+  orgId,
+  seatAccess,
 }: SeatTransferFormProps) {
   const router = useRouter()
-  const [role, setRole] = useState<'office' | 'chair'>('office')
+  const [role, setRole] = useState<SeatRole>('office')
   const [holderId, setHolderId] = useState('')
   const [effectiveOn, setEffectiveOn] = useState(today)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
+
+  // Only the seats this person may actually move. A chair user still sees both;
+  // an office user sees the office seat and a sentence saying why the chair is
+  // not here (a silent omission reads like a bug).
+  const seats = transferableSeats(seatAccess)
+  const canTransferChair = seats.includes('chair')
 
   const candidates = role === 'office' ? officeCandidates : chairCandidates
   const currentHolderId = role === 'office' ? officeHolderId : chairHolderId
@@ -56,6 +80,7 @@ export function SeatTransferForm({
         holderId,
         effectiveOn,
         reason,
+        orgId,
       })
 
       if (result.ok) {
@@ -76,18 +101,29 @@ export function SeatTransferForm({
   return (
     <form onSubmit={onSubmit} className="space-y-4">
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field id="seat-role" label={orgCopy.seat} required>
+        <Field
+          id="seat-role"
+          label={orgCopy.seat}
+          required
+          hint={canTransferChair ? undefined : orgCopy.chairTransferNote}
+        >
           <Select
             id="seat-role"
             value={role}
             onChange={(event) => {
-              const next = event.target.value as 'office' | 'chair'
+              const next = event.target.value as SeatRole
+              // The chair option is not rendered for an office user; ignore a
+              // value the browser cannot have produced.
+              if (!seats.includes(next)) return
               setRole(next)
               setHolderId('')
             }}
           >
-            <option value="office">{orgCopy.office}</option>
-            <option value="chair">{orgCopy.chair}</option>
+            {seats.map((seat) => (
+              <option key={seat} value={seat}>
+                {seat === 'office' ? orgCopy.office : orgCopy.chair}
+              </option>
+            ))}
           </Select>
         </Field>
 
@@ -151,9 +187,7 @@ export function SeatTransferForm({
         {notice ? (
           <p
             role="status"
-            className={
-              notice.ok ? 'text-[12px] text-success' : 'text-[12px] text-danger'
-            }
+            className={notice.ok ? 'text-[12px] text-success' : 'text-[12px] text-danger'}
           >
             {notice.text}
           </p>

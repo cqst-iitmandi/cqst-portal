@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest'
 import { istDateKey } from '@/components/calendar/format'
 import {
   academicToItem,
+  bookingToItem,
   claimCycleToItem,
   eventDraftToItem,
   eventToItem,
+  hallBlockToItem,
   isAcademicItemVisibleTo,
   meetingToItem,
   officeRequestToItem,
@@ -224,6 +226,83 @@ describe('row to item mapping', () => {
 
     expect(mapped.source).toBe('office')
     expect(mapped.href).toBe('/claims')
+  })
+})
+
+describe('hall bookings and blocks', () => {
+  const booking = {
+    id: 'b1',
+    requested_by: 'u2',
+    title: 'PhD defence — Rohan Iyer',
+    starts_at: ist('2026-12-18', '10:00'),
+    ends_at: ist('2026-12-18', '12:00'),
+    status: 'confirmed' as const,
+  }
+
+  it('never leaks another member booking title', () => {
+    const mapped = bookingToItem(booking, 'Common Hall', viewer())
+
+    expect(mapped.source).toBe('booking')
+    expect(mapped.title).toBe('Hall booked')
+    expect(mapped.detail).toBe('Common Hall')
+    expect(mapped.href).toBe('/bookings')
+  })
+
+  it('shows the viewer’s own booking by name and links to it', () => {
+    const mapped = bookingToItem(
+      { ...booking, requested_by: 'u1' },
+      'Common Hall',
+      viewer(),
+    )
+
+    expect(mapped.title).toBe(booking.title)
+    expect(mapped.href).toBe('/bookings/b1')
+  })
+
+  it('lets the office read every booking', () => {
+    const mapped = bookingToItem(booking, 'Common Hall', viewer({ roles: ['office'] }))
+
+    expect(mapped.title).toBe(booking.title)
+    expect(mapped.href).toBe('/bookings/b1')
+  })
+
+  it('marks a pending hold as awaiting the office', () => {
+    const mapped = bookingToItem(
+      { ...booking, status: 'requested' },
+      'Seminar room',
+      viewer(),
+    )
+
+    expect(mapped.detail).toBe('Seminar room · requested, awaiting the office')
+  })
+
+  it('treats the directory’s masked placeholder as not readable', () => {
+    const mapped = bookingToItem(
+      { ...booking, title: 'Booked' },
+      'Common Hall',
+      viewer({ roles: ['office'] }),
+    )
+
+    expect(mapped.title).toBe('Hall booked')
+    expect(mapped.href).toBe('/bookings')
+  })
+
+  it('renders a maintenance block as its own source with the reason', () => {
+    const mapped = hallBlockToItem(
+      {
+        id: 'blk1',
+        room_id: 'room-1',
+        starts_at: ist('2026-12-20', '08:00'),
+        ends_at: ist('2026-12-20', '18:00'),
+        reason: 'Floor polishing',
+      },
+      'Common Hall',
+    )
+
+    expect(mapped.source).toBe('hall-blocked')
+    expect(mapped.title).toBe('Hall blocked — Common Hall')
+    expect(mapped.detail).toBe('Floor polishing')
+    expect(mapped.href).toBe('/bookings')
   })
 })
 

@@ -1,24 +1,41 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { ArrowLeft, ArrowRight, Building2, Flag, Megaphone, Users } from 'lucide-react'
+import {
+  ArrowLeft,
+  ArrowRight,
+  Building2,
+  Flag,
+  Megaphone,
+  ShieldCheck,
+  Users,
+} from 'lucide-react'
 
 import { formatDateTime } from '@/components/admin/format'
 import { platformCopy } from '@/components/platform/copy'
+import { BreakGlassPanel } from '@/components/platform/break-glass-panel'
 import { ChangelogForm } from '@/components/platform/changelog-form'
 import { FlagToggleButton } from '@/components/platform/flag-toggle-button'
+import { OrgLifecycleActions } from '@/components/platform/org-lifecycle-actions'
 import { SetupOrgWizard } from '@/components/platform/setup-org-wizard'
 import { buttonVariants } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp } from '@/components/ui/stamp'
 import { cn } from '@/lib/utils'
 import { requirePageAccess } from '@/server/auth/guard'
 import { listPlatformFlagsAction } from '@/server/actions/platform'
 import {
-  listPlatformOrgChoices,
+  listBreakGlassHistory,
   listPlatformOrgs,
   listRecentChangelogs,
   listSetupHolders,
+  readBreakGlassState,
   type HolderOption,
   type PlatformChangelog,
   type PlatformFlag,
@@ -31,9 +48,9 @@ export const metadata: Metadata = {
   title: 'Platform console',
 }
 
-type Tab = 'organizations' | 'flags' | 'changelog'
+type Tab = 'organizations' | 'flags' | 'changelog' | 'access'
 
-const TAB_ORDER: readonly Tab[] = ['organizations', 'flags', 'changelog']
+const TAB_ORDER: readonly Tab[] = ['organizations', 'flags', 'changelog', 'access']
 
 function resolveTab(value: string | string[] | undefined): Tab {
   const raw = Array.isArray(value) ? value[0] : value
@@ -43,12 +60,14 @@ function resolveTab(value: string | string[] | undefined): Tab {
 function tabLabel(tab: Tab): string {
   if (tab === 'flags') return platformCopy.tabs.flags
   if (tab === 'changelog') return platformCopy.tabs.changelog
+  if (tab === 'access') return platformCopy.tabs.access
   return platformCopy.tabs.orgs
 }
 
 function tabIcon(tab: Tab) {
   if (tab === 'flags') return Flag
   if (tab === 'changelog') return Megaphone
+  if (tab === 'access') return ShieldCheck
   return Building2
 }
 
@@ -66,13 +85,19 @@ export default async function PlatformConsolePage({
   const params = await searchParams
   const tab = resolveTab(params.tab)
 
-  const [orgs, orgChoices, holders, flagsResult, changelogs] = await Promise.all([
-    listPlatformOrgs(),
-    listPlatformOrgChoices(),
-    listSetupHolders(),
-    listPlatformFlagsAction(),
-    listRecentChangelogs(),
-  ])
+  const [orgs, holders, flagsResult, changelogs, breakGlass, breakGlassHistory] =
+    await Promise.all([
+      listPlatformOrgs(),
+      listSetupHolders(),
+      listPlatformFlagsAction(),
+      listRecentChangelogs(),
+      readBreakGlassState(session.id),
+      listBreakGlassHistory(session.id),
+    ])
+
+  const orgChoices: PlatformOrgChoice[] = orgs
+    .filter((org) => org.active)
+    .map((org) => ({ id: org.id, code: org.code, name: org.name }))
 
   const flags = flagsResult.ok ? flagsResult.flags : []
   const flagsError = flagsResult.ok ? null : flagsResult.message
@@ -121,6 +146,26 @@ export default async function PlatformConsolePage({
         })}
       </nav>
 
+      {breakGlass.active ? (
+        <div className="border-l-2 border-gold bg-gold-50/50 px-4 py-3">
+          <p className="text-[12px] leading-relaxed text-ink-600">
+            <ShieldCheck
+              aria-hidden="true"
+              strokeWidth={1.75}
+              className="mr-1.5 inline size-3.5 text-gold-700"
+            />
+            {platformCopy.access.activeTitle} · {platformCopy.access.expires}{' '}
+            {formatDateTime(breakGlass.expiresAt)} ·{' '}
+            <Link
+              href="/admin/platform?tab=access"
+              className="font-medium underline underline-offset-2"
+            >
+              {platformCopy.access.end}
+            </Link>
+          </p>
+        </div>
+      ) : null}
+
       {tab === 'organizations' ? (
         <OrganizationsTab
           orgs={orgs}
@@ -133,6 +178,10 @@ export default async function PlatformConsolePage({
       {tab === 'flags' ? <FlagsTab flags={flags} error={flagsError} /> : null}
 
       {tab === 'changelog' ? <ChangelogTab changelogs={changelogs} /> : null}
+
+      {tab === 'access' ? (
+        <BreakGlassPanel state={breakGlass} history={breakGlassHistory} />
+      ) : null}
     </div>
   )
 }
@@ -154,6 +203,9 @@ function OrganizationsTab({
         <p className="text-[12px] leading-relaxed text-ink-600">
           {platformCopy.orgs.boundary}
         </p>
+        <p className="mt-1.5 text-[11px] leading-relaxed text-ink-500">
+          {platformCopy.orgs.lifecycleNote}
+        </p>
       </div>
 
       <Card>
@@ -172,7 +224,7 @@ function OrganizationsTab({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[48rem] border-collapse text-left">
+              <table className="w-full min-w-[56rem] border-collapse text-left">
                 <thead>
                   <tr className="border-b border-line bg-paper">
                     {[
@@ -182,6 +234,7 @@ function OrganizationsTab({
                       platformCopy.orgs.columns.status,
                       platformCopy.orgs.columns.setup,
                       platformCopy.orgs.columns.created,
+                      platformCopy.orgs.columns.actions,
                     ].map((heading) => (
                       <th
                         key={heading}
@@ -196,20 +249,24 @@ function OrganizationsTab({
                 <tbody>
                   {orgs.map((org) => {
                     const complete = org.setupCompletedAt !== null
+                    const isHome = org.code.toUpperCase() === 'CQST'
                     return (
-                      <tr key={org.id} className="border-b border-line align-top last:border-0">
+                      <tr
+                        key={org.id}
+                        className="border-b border-line align-top last:border-0"
+                      >
                         <td className="px-4 py-3 font-mono text-[11px] text-ink">
                           {org.code}
                         </td>
                         <td className="px-4 py-3 text-[12px] text-ink-600">
                           {org.name}
-                          {org.code.toUpperCase() === 'CQST' ? (
+                          {isHome ? (
                             <span className="mt-1 block max-w-xs text-[11px] leading-relaxed text-ink-400">
                               {platformCopy.orgs.seededNote}
                             </span>
                           ) : null}
                         </td>
-                        <td className="px-4 py-3 text-[12px] capitalize text-ink-500">
+                        <td className="px-4 py-3 text-[12px] text-ink-500 capitalize">
                           {org.kind}
                         </td>
                         <td className="px-4 py-3">
@@ -234,6 +291,22 @@ function OrganizationsTab({
                         </td>
                         <td className="px-4 py-3 text-[12px] text-ink-500">
                           {formatDateTime(org.createdAt)}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-col items-start gap-2">
+                            <OrgLifecycleActions
+                              orgId={org.id}
+                              orgCode={org.code}
+                              active={org.active}
+                              isHome={isHome}
+                            />
+                            <Link
+                              href={`/admin/org?org=${org.id}`}
+                              className="text-[11px] font-medium text-ink-500 underline-offset-2 hover:text-ink hover:underline"
+                            >
+                              {platformCopy.accounts.seats}
+                            </Link>
+                          </div>
                         </td>
                       </tr>
                     )
@@ -288,13 +361,7 @@ function OrganizationsTab({
   )
 }
 
-function FlagsTab({
-  flags,
-  error,
-}: {
-  flags: PlatformFlag[]
-  error: string | null
-}) {
+function FlagsTab({ flags, error }: { flags: PlatformFlag[]; error: string | null }) {
   return (
     <div className="space-y-6">
       <Card>
@@ -339,7 +406,10 @@ function FlagsTab({
                 </thead>
                 <tbody>
                   {flags.map((flag) => (
-                    <tr key={flag.key} className="border-b border-line align-top last:border-0">
+                    <tr
+                      key={flag.key}
+                      className="border-b border-line align-top last:border-0"
+                    >
                       <td className="px-4 py-3 font-mono text-[11px] break-all text-ink">
                         {flag.key}
                       </td>
@@ -353,7 +423,9 @@ function FlagsTab({
                       </td>
                       <td className="px-4 py-3 text-[11px] text-ink-400">
                         {flag.updatedByName ?? platformCopy.flags.noUpdater}
-                        <span className="mt-0.5 block">{formatDateTime(flag.updatedAt)}</span>
+                        <span className="mt-0.5 block">
+                          {formatDateTime(flag.updatedAt)}
+                        </span>
                       </td>
                       <td className="px-4 py-3">
                         <FlagToggleButton
@@ -378,11 +450,7 @@ function FlagsTab({
   )
 }
 
-function ChangelogTab({
-  changelogs,
-}: {
-  changelogs: PlatformChangelog[]
-}) {
+function ChangelogTab({ changelogs }: { changelogs: PlatformChangelog[] }) {
   return (
     <div className="space-y-6">
       <Card>
@@ -424,7 +492,7 @@ function ChangelogTab({
                       ? ` · ${platformCopy.changelog.by} ${entry.authorName}`
                       : ''}
                   </p>
-                  <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap text-[12px] leading-relaxed text-ink-500">
+                  <p className="mt-1.5 line-clamp-3 text-[12px] leading-relaxed whitespace-pre-wrap text-ink-500">
                     {entry.bodyMd}
                   </p>
                   <Link
@@ -432,7 +500,11 @@ function ChangelogTab({
                     className="mt-2 inline-flex items-center gap-1 text-[12px] font-medium text-ink-600 hover:text-ink"
                   >
                     {platformCopy.changelog.view}
-                    <ArrowRight aria-hidden="true" strokeWidth={1.75} className="size-3" />
+                    <ArrowRight
+                      aria-hidden="true"
+                      strokeWidth={1.75}
+                      className="size-3"
+                    />
                   </Link>
                 </li>
               ))}

@@ -5,9 +5,10 @@ import {
   createClient as createSupabaseClient,
   type SupabaseClient,
 } from '@supabase/supabase-js'
-import { cookies } from 'next/headers'
+import { cookies, headers } from 'next/headers'
 
 import { env } from '@/lib/env'
+import { ORG_HEADER, parseOrgId } from '@/lib/org-context'
 import type { Database } from '@/types/database'
 
 /**
@@ -16,12 +17,19 @@ import type { Database } from '@/types/database'
  * `createClient()` runs as the signed-in user and is subject to RLS — use it for
  * every read and for any mutation the user is allowed to make directly.
  *
+ * The client carries the active org the proxy validated on this request
+ * (`x-org-id`, 0061), so a defaulted `org_id` and every
+ * `org_id = app.active_org_id()` policy scope a write to the org the person is
+ * looking at. The header is dropped unless it is a well-formed uuid; Postgres
+ * re-validates it against membership and falls back to the primary membership,
+ * so a request outside the proxy (or a stale header) behaves exactly as before.
+ *
  * `createAdminClient()` bypasses RLS. It exists for exactly four jobs: creating
  * an account after an invitation is accepted, writing the inbound-email ledger,
  * the cron dispatcher, and recording audit rows the user cannot forge. Reach for
  * it only when there is no policy that could express the operation.
  *
- * `cookies()` is async in Next 16.
+ * `cookies()` and `headers()` are async in Next 16.
  */
 
 function requirePublicConfig(): { url: string; anonKey: string } {
@@ -40,9 +48,16 @@ function requirePublicConfig(): { url: string; anonKey: string } {
 /** Request-scoped client that carries the user's session cookies. */
 export async function createClient(): Promise<SupabaseClient<Database>> {
   const { url, anonKey } = requirePublicConfig()
-  const cookieStore = await cookies()
+  const [cookieStore, requestHeaders] = await Promise.all([cookies(), headers()])
+
+  // `headers()` exposes what the proxy stamped. Re-validate the shape here so a
+  // malformed value never reaches PostgREST; membership is still checked in SQL.
+  const activeOrgId = parseOrgId(requestHeaders.get(ORG_HEADER))
 
   return createServerClient<Database>(url, anonKey, {
+    ...(activeOrgId
+      ? { global: { headers: { [ORG_HEADER]: activeOrgId } } }
+      : {}),
     cookies: {
       getAll() {
         return cookieStore.getAll()

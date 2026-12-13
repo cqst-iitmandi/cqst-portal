@@ -1,14 +1,18 @@
 import { createServerClient } from '@supabase/ssr'
-import { createClient as createSupabaseClient } from '@supabase/supabase-js'
+import {
+  createClient as createSupabaseClient,
+  type SupabaseClient,
+} from '@supabase/supabase-js'
 import { NextResponse, type NextRequest } from 'next/server'
 
+import { ORG_COOKIE, ORG_HEADER, parseOrgId } from '@/lib/org-context'
 import { isPrivileged, isRoleKey, type RoleKey } from '@/lib/rbac'
 import type { Database } from '@/types/database'
 
 /**
  * Session refresh + route guards.
  *
- * Three jobs:
+ * Four jobs:
  *   1. Refresh the Supabase auth cookie on every navigation so a Server
  *      Component never sees a stale token (the documented `getUser()` dance —
  *      never use `getSession()` here, it trusts the cookie without verifying it).
@@ -16,6 +20,11 @@ import type { Database } from '@/types/database'
  *      so cookies are cleared immediately (Server Components cannot clear cookies).
  *   3. Send anonymous visitors away from protected areas, signed-in visitors away
  *      from `/login`, and an AAL1 session away from every privileged surface.
+ *   4. Resolve the member's chosen org against `org_memberships` and stamp the
+ *      validated id as `x-org-id`, so `app.active_org_id()` (0061) scopes new
+ *      rows to the org the person is actually looking at. The cookie is never
+ *      forwarded raw: an id the caller is not a live member of yields no header,
+ *      and Postgres re-validates whatever is stamped.
  *
  * The AAL2 gate lives here, at the boundary, so a privileged page, a Server
  * Action POST and an API export are all covered. Previously it existed only in
@@ -66,6 +75,47 @@ function isProtectedPath(pathname: string): boolean {
   return PROTECTED_PREFIXES.some(
     (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
   )
+}
+
+/**
+ * The org the proxy may claim for this request.
+ *
+ * Only a well-formed id naming a live active membership of an org that is still
+ * `active` is accepted. Anything else — a missing cookie, a legacy code value,
+ * a hand-edited id, an ended membership — yields `null`, which lets
+ * `app.active_org_id()` and `getActiveOrg()` fall back to the primary
+ * membership together. Single-org members never set the cookie, so this costs
+ * no query at all on the CQST-only deployment.
+ */
+async function resolveActiveOrgId(
+  supabase: SupabaseClient<Database>,
+  userId: string,
+  requested: string | null,
+): Promise<string | null> {
+  const orgId = parseOrgId(requested)
+  if (!orgId) return null
+
+  const today = new Date().toISOString().slice(0, 10)
+
+  const [{ data: membership }, { data: unit }] = await Promise.all([
+    supabase
+      .from('org_memberships')
+      .select('org_id')
+      .eq('user_id', userId)
+      .eq('org_id', orgId)
+      .eq('status', 'active')
+      .lte('effective_from', today)
+      .or(`effective_to.is.null,effective_to.gte.${today}`)
+      .maybeSingle(),
+    supabase
+      .from('org_units')
+      .select('id')
+      .eq('id', orgId)
+      .eq('active', true)
+      .maybeSingle(),
+  ])
+
+  return membership && unit ? orgId : null
 }
 
 export async function updateSession(request: NextRequest): Promise<NextResponse> {
@@ -231,6 +281,27 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
   ) {
     const homeUrl = new URL(HOME_PATH, request.url)
     return withRefreshedCookies(NextResponse.redirect(homeUrl), response)
+  }
+
+  // Stamp the validated active org on the request the Server Components and
+  // Server Actions will read. An inbound `x-org-id` is always discarded first —
+  // only this proxy may set it — and a cookie that does not validate stamps
+  // nothing, so Postgres falls back to the primary membership.
+  if (userId) {
+    const activeOrgId = await resolveActiveOrgId(
+      supabase,
+      userId,
+      request.cookies.get(ORG_COOKIE)?.value ?? null,
+    )
+
+    const forwarded = new Headers(request.headers)
+    forwarded.delete(ORG_HEADER)
+    if (activeOrgId) forwarded.set(ORG_HEADER, activeOrgId)
+
+    response = withRefreshedCookies(
+      NextResponse.next({ request: { headers: forwarded } }),
+      response,
+    )
   }
 
   return response

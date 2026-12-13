@@ -14,6 +14,7 @@ import {
 import { env } from '@/lib/env'
 import { escapeHtml } from '@/lib/escape-html'
 import { hasAnyRole, isRoleKey, type RoleKey } from '@/lib/rbac'
+import { canManageOrg } from '@/lib/authority'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { getSession, type SessionUser } from '@/server/auth/session'
 import { brandedEmail } from '@/server/email/brand'
@@ -801,7 +802,10 @@ export async function assignTaGuideAction(
 
   const { scholarId, taGuideId } = parsed.data
 
-  if (!hasAnyRole(session.roles, ['office', 'chair', 'prof', 'super_admin'])) {
+  if (
+    !hasAnyRole(session.roles, ['office', 'chair', 'prof', 'super_admin']) &&
+    !canManageOrg(session)
+  ) {
     return {
       ok: false,
       message:

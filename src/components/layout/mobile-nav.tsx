@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Menu, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { useFocusTrap } from '@/components/ui/use-focus-trap'
 import { orgBranding } from '@/lib/branding'
 import { BrandHeader } from './brand-header'
 import { Sidebar } from './sidebar'
@@ -37,8 +38,14 @@ export function MobileNav({
   const [open, setOpen] = useState(false)
   const closeRef = useRef<HTMLButtonElement>(null)
   const openerRef = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   const org = orgBranding(orgCode)
   const orgLabel = orgName?.trim() || org.shortName
+
+  // Tab must stay inside the drawer and focus must return to the hamburger
+  // (audit 08 §14). The hook also covers Shift+Tab and the empty-container
+  // case, so the shortcut buttons below are the only controls it has to keep.
+  useFocusTrap(panelRef, open)
 
   useEffect(() => {
     if (!open) return
@@ -48,15 +55,15 @@ export function MobileNav({
     }
 
     const previousOverflow = document.body.style.overflow
-    const opener = openerRef.current
     document.body.style.overflow = 'hidden'
     document.addEventListener('keydown', onKeyDown)
+    // The close control is the predictable first stop; the trap's cleanup
+    // restores the hamburger (or whatever opened the drawer).
     closeRef.current?.focus()
 
     return () => {
       document.removeEventListener('keydown', onKeyDown)
       document.body.style.overflow = previousOverflow
-      opener?.focus()
     }
   }, [open])
 
@@ -77,19 +84,25 @@ export function MobileNav({
 
       {open ? (
         <div className="fixed inset-0 z-50 lg:hidden">
+          {/* Click-away target, not a control: `aria-hidden` keeps it out of
+              the accessibility tree and `tabIndex={-1}` keeps it out of the tab
+              order (audit 08 §14). Escape and the close button are the
+              keyboard paths. */}
           <button
             type="button"
-            aria-label="Close navigation"
-            className="absolute inset-0 h-full w-full cursor-default bg-ink-900/50 animate-fade"
+            tabIndex={-1}
+            aria-hidden="true"
+            className="animate-fade absolute inset-0 h-full w-full cursor-default bg-ink-900/50"
             onClick={() => setOpen(false)}
           />
 
           <div
+            ref={panelRef}
             id="mobile-navigation"
             role="dialog"
             aria-modal="true"
             aria-labelledby="mobile-navigation-title"
-            className="absolute inset-y-0 left-0 flex w-[min(18rem,86vw)] flex-col border-r border-line bg-paper animate-fade"
+            className="animate-fade absolute inset-y-0 left-0 flex w-[min(18rem,86vw)] flex-col border-r border-line bg-paper"
           >
             <div className="flex shrink-0 items-start gap-2 border-b border-line px-3 py-3">
               <div className="min-w-0 flex-1">
@@ -123,9 +136,7 @@ export function MobileNav({
             </div>
 
             <div className="border-t border-line px-4 py-4">
-              <p className="truncate text-[13px] font-medium text-ink">
-                {user.fullName}
-              </p>
+              <p className="truncate text-[13px] font-medium text-ink">{user.fullName}</p>
               <p className="mt-0.5 text-[11px] text-ink-400">{user.roleLabel}</p>
             </div>
           </div>

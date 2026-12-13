@@ -17,12 +17,12 @@ the payment process are outside the portal.
 | --------------------------------------------------- | :---------: | :--------------------------------: | :-----------------: | :----------------------------: | :--------------------------------------------: | :--------------: |
 | Submit own bill                                     |     No      |                 No                 |         Yes         |               No               |                      Yes                       |        No        |
 | Submit own contingency claim                        |     No      |                 No                 |         Yes         |               No               |         Yes, except M.Tech (Research)          |        No        |
-| Raise a bill/claim for another person with a reason |     Yes     |                 No                 |         No          |              Yes               |                       No                       |        No        |
-| Decide a bill                                       |     Yes     |                 No                 |         No          |              Yes               |                       No                       |        No        |
+| Raise a bill/claim for another person with a reason | Override only |             No                 |         No          |              Yes               |                       No                       |        No        |
+| Decide a bill                                       | Override only |             No                 |         No          |              Yes               |                       No                       |        No        |
 | Decide a contingency claim                          |     Yes     | Yes, on guide → chair stage 2 only | Guide/PI stage only | Office-routed contingency only |                       No                       |        No        |
 | Return or reject                                    |     Yes     |                Yes                 |    At own stage     |          At own stage          |                       No                       |        No        |
 | Resubmit a returned claim                           |      —      |                 —                  |         Own         |      Office proxy records      |                      Own                       |        No        |
-| Print the claim record                              |     Yes     |                Yes                 |    Own/advisees     |              Yes               |                      Own                       |        No        |
+| Print the claim record                              | Override only |              Yes                 |    Own/advisees     |              Yes               |                      Own                       |        No        |
 | Export the bills register                           |     Yes     |                Yes                 |         No          |              Yes               |                       No                       |        No        |
 | Set or freeze the yearly cycle                      |     Yes     |                Yes                 |         No          |              Yes               |                       No                       |        No        |
 
@@ -155,7 +155,8 @@ Submission/approval are `workflow`; decisions are `decision`. The outbox key is 
 decision are distinct messages while a retried action is one row. Recipients come from the shared
 seat-aware resolver: the stage-1 guide is the person, an office-routed claim uses the office seat,
 and the Chair stage uses the chair seat. Mail for more than five recipients is BCC-only (audience in
-`Bcc`, platform identity in `To`); CC roles are still policy data and are not applied — see
+`Bcc`, platform identity in `To`); the plan's office/chair seat slot is also resolved into CC by
+`src/server/email/cc.ts`, deduplicated against `To` — see
 [notifications-and-email.md](./notifications-and-email.md) §6.
 
 There is no signed-email action for claims: decisions happen in the portal. `docs/EMAIL-MATRIX.md`

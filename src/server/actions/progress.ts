@@ -18,6 +18,7 @@ import { canManageOrg, isAuthorityDenial } from '@/server/auth/authority'
 import { getSession, type SessionUser } from '@/server/auth/session'
 import { brandedEmail } from '@/server/email/brand'
 import { queueAndSendEmail } from '@/server/email/queue'
+import { writeAuditRow, type AuditClient } from '@/server/services/audit-writer'
 
 /**
  * Six-monthly / annual progress reports.
@@ -194,18 +195,32 @@ async function writeAudit(
   before: Record<string, string | null> | null,
   after: Record<string, string | null>,
 ) {
-  const admin = createAdminClient()
-  const { error } = await admin.from('audit_log').insert({
-    actor_id: actor.id,
-    actor_role: actor.primaryRole,
-    action,
-    entity_type: 'progress_report',
-    entity_id: entityId,
-    before,
-    after,
-  })
+  // `public.write_audit` derives actor_id from the request and stamps the org,
+  // so the row cannot be forged and is visible to the org that owns the record
+  // (audit 09 F4: the old service-role insert wrote `org_id = null`, which the
+  // ledger reads as a platform-only row).
+  try {
+    const user = (await createClient()) as unknown as AuditClient
+    const admin = createAdminClient() as unknown as AuditClient
 
-  if (error) console.error(`${action} audit write failed:`, error.message)
+    const ok = await writeAuditRow(
+      {
+        actorId: actor.id,
+        actorRole: actor.primaryRole,
+        action,
+        entityType: 'progress_report',
+        entityId,
+        before,
+        after,
+        orgId: actor.orgId,
+      },
+      { user, admin },
+    )
+
+    if (!ok) console.error(`${action} audit write failed`)
+  } catch (error) {
+    console.error(`${action} audit write failed:`, error)
+  }
 }
 
 // ── Submit ──────────────────────────────────────────────────────────────────
@@ -268,6 +283,18 @@ export async function submitProgressReportAction(
     }
   }
 
+  // Both gates run *before* the object is written: a closed window or a freeze
+  // used to upload the PDF and then return, leaving an orphan object in the
+  // `documents` bucket that no row could ever reference (audit 09 F11).
+  const supabase = await createClient()
+
+  if (!(await reportWindowOpen(supabase, session.id))) {
+    return { ok: false, message: REPORT_WINDOW_CLOSED_MESSAGE }
+  }
+  if (await reportFrozen(supabase, session.id)) {
+    return { ok: false, message: REPORT_FROZEN_MESSAGE }
+  }
+
   const admin = createAdminClient()
   let storagePath: string | null = null
 
@@ -283,11 +310,6 @@ export async function submitProgressReportAction(
   }
 
   const guide = await currentGuide(session.id)
-  const supabase = await createClient()
-
-  if (!(await reportWindowOpen(supabase, session.id))) {
-    return { ok: false, message: REPORT_WINDOW_CLOSED_MESSAGE }
-  }
 
   const { data: created, error } = await supabase
     .from('scholar_progress_reports')
@@ -853,16 +875,24 @@ async function auditWindow(
   after: Record<string, string | number | boolean | null>,
 ) {
   try {
-    const admin = createAdminClient()
-    await admin.from('audit_log').insert({
-      actor_id: session.id,
-      actor_role: session.primaryRole,
-      action,
-      entity_type: entityType,
-      entity_id: entityId,
-      before,
-      after,
-    })
+    const user = (await createClient()) as unknown as AuditClient
+    const admin = createAdminClient() as unknown as AuditClient
+
+    const ok = await writeAuditRow(
+      {
+        actorId: session.id,
+        actorRole: session.primaryRole,
+        action,
+        entityType,
+        entityId,
+        before,
+        after,
+        orgId: session.orgId,
+      },
+      { user, admin },
+    )
+
+    if (!ok) console.error(`${action} audit write failed`)
   } catch (error) {
     console.error(`${action} audit write failed:`, error)
   }
@@ -931,11 +961,14 @@ export async function setReviewCycleAction(input: unknown): Promise<CycleAction>
         .single()
 
   if (error || !data) {
+    if (error && !isAuthorityDenial(error)) {
+      console.error('review cycle save failed:', error.code ?? 'unknown', error.message)
+    }
     return {
       ok: false,
       message: isAuthorityDenial(error)
         ? 'Only the CQST office or the Chairperson may set a review window.'
-        : (error?.message ?? 'The review window could not be saved.'),
+        : 'The review window could not be saved. Check the dates and try again.',
     }
   }
 
@@ -952,6 +985,21 @@ export async function setReviewCycleAction(input: unknown): Promise<CycleAction>
   return { ok: true, id: data.id }
 }
 
+/**
+ * Positional arguments are still a request payload: validate them like one
+ * (audit 09 F10 — the reason was unbounded, so an oversized string reached the
+ * ledger and the button never said how long was too long).
+ */
+const freezeCycleSchema = z.object({
+  cycleId: z.string().regex(CYCLE_UUID, 'Unknown review window.'),
+  frozen: z.boolean(),
+  reason: z
+    .string()
+    .trim()
+    .min(5, 'Say why the window is changing (at least 5 characters).')
+    .max(300, 'Keep the reason under 300 characters.'),
+})
+
 export async function freezeReviewCycleAction(
   cycleId: string,
   frozen: boolean,
@@ -965,18 +1013,20 @@ export async function freezeReviewCycleAction(
   if (!canManageOrg(session)) {
     return { ok: false, message: 'Only the CQST office or the Chairperson may freeze a review window.' }
   }
-  if (!CYCLE_UUID.test(cycleId)) return { ok: false, message: 'Unknown review window.' }
 
-  const cleanReason = reason.trim()
-  if (cleanReason.length < 5) {
-    return { ok: false, message: 'Say why the window is changing (at least 5 characters).' }
+  const parsed = freezeCycleSchema.safeParse({ cycleId, frozen, reason })
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the change.' }
   }
+
+  const cleanReason = parsed.data.reason
+  const nextFrozen = parsed.data.frozen
 
   const supabase = await createClient()
   const { data: cycle } = await supabase
     .from('review_cycles')
     .select('id, year, kind, frozen_at')
-    .eq('id', cycleId)
+    .eq('id', parsed.data.cycleId)
     .maybeSingle()
 
   if (!cycle) return { ok: false, message: 'That review window no longer exists.' }
@@ -984,24 +1034,27 @@ export async function freezeReviewCycleAction(
   const now = new Date().toISOString()
   const { data: updated, error } = await supabase
     .from('review_cycles')
-    .update({ frozen_at: frozen ? now : null })
+    .update({ frozen_at: nextFrozen ? now : null })
     .eq('id', cycle.id)
     .select('id')
     .maybeSingle()
 
   if (error || !updated) {
+    if (error && !isAuthorityDenial(error)) {
+      console.error('review cycle freeze failed:', error.code ?? 'unknown', error.message)
+    }
     return {
       ok: false,
       message: isAuthorityDenial(error)
         ? 'Only the CQST office or the Chairperson may freeze a review window.'
-        : (error?.message ?? 'The review window could not be changed.'),
+        : 'The review window could not be changed. Reload and try again.',
     }
   }
 
-  await auditWindow(session, frozen ? 'reports.cycle.freeze' : 'reports.cycle.reopen', 'review_cycle', cycle.id, {
+  await auditWindow(session, nextFrozen ? 'reports.cycle.freeze' : 'reports.cycle.reopen', 'review_cycle', cycle.id, {
     frozen_at: cycle.frozen_at,
   }, {
-    frozen_at: frozen ? now : null,
+    frozen_at: nextFrozen ? now : null,
     reason: cleanReason,
   })
 
@@ -1014,7 +1067,15 @@ const reportFreezeSchema = z
   .object({
     scopeType: z.enum(['individual', 'group', 'org']).default('individual'),
     scopeId: z.string().regex(CYCLE_UUID).optional(),
-    endsAt: z.string().trim().min(1),
+    endsAt: z
+      .string()
+      .trim()
+      .min(1, 'Choose when the freeze ends.')
+      .max(40)
+      .refine(
+        (value) => Number.isFinite(Date.parse(value)),
+        'Enter the freeze end as a date and time.',
+      ),
     freezeNow: z.boolean().default(false),
     notes: z.string().trim().max(500).default(''),
   })
@@ -1062,11 +1123,14 @@ export async function setReportFreezeAction(input: unknown): Promise<CycleAction
     .single()
 
   if (error || !data) {
+    if (error && !isAuthorityDenial(error)) {
+      console.error('report freeze save failed:', error.code ?? 'unknown', error.message)
+    }
     return {
       ok: false,
       message: isAuthorityDenial(error)
         ? 'Only the CQST office or the Chairperson may freeze reports.'
-        : (error?.message ?? 'The report freeze could not be saved.'),
+        : 'The report freeze could not be saved. Check the end date and try again.',
     }
   }
 

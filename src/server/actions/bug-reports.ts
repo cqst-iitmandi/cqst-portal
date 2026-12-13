@@ -20,6 +20,7 @@ import { brandedEmail } from '@/server/email/brand'
 import { queueAndSendEmail } from '@/server/email/queue'
 import { bugReportRecipients } from '@/server/email/recipients'
 import type { EmailAddress } from '@/server/email/types'
+import { writeAuditRow, type AuditClient } from '@/server/services/audit-writer'
 
 /**
  * In-portal bug reports — the portal's own issue tracker.
@@ -108,22 +109,33 @@ async function notify(args: {
 async function writeAudit(args: {
   actorId: string
   actorRole: string
+  orgId: string | null
   reportId: string
   before: Record<string, string | null>
   after: Record<string, string | null>
 }): Promise<void> {
+  // `public.write_audit` derives the actor from the request and stamps the org,
+  // so the row is not an org-less, service-role-only write that the org's own
+  // office cannot read (audit 09 F4).
   try {
-    const admin = createAdminClient()
-    const { error } = await admin.from('audit_log').insert({
-      actor_id: args.actorId,
-      actor_role: args.actorRole,
-      action: 'bug_report.update',
-      entity_type: 'bug_report',
-      entity_id: args.reportId,
-      before: args.before,
-      after: args.after,
-    })
-    if (error) console.error('bug_report.update audit write failed:', error.message)
+    const user = (await createClient()) as unknown as AuditClient
+    const admin = createAdminClient() as unknown as AuditClient
+
+    const ok = await writeAuditRow(
+      {
+        actorId: args.actorId,
+        actorRole: args.actorRole,
+        action: 'bug_report.update',
+        entityType: 'bug_report',
+        entityId: args.reportId,
+        before: args.before,
+        after: args.after,
+        orgId: args.orgId,
+      },
+      { user, admin },
+    )
+
+    if (!ok) console.error('bug_report.update audit write failed')
   } catch (error) {
     console.error('bug_report.update audit write failed:', error)
   }
@@ -162,7 +174,8 @@ export async function createBugReportAction(input: unknown): Promise<CreateBugRe
     .single()
 
   if (error || !created) {
-    return { ok: false, message: error?.message ?? 'Could not save the report.' }
+    if (error) console.error('bug report insert failed:', error.code ?? 'unknown', error.message)
+    return { ok: false, message: 'Could not save the report. Please try again.' }
   }
 
   const ref = created.ref ?? 'CQST/BUG'
@@ -242,6 +255,24 @@ export async function updateBugReportAction(input: unknown): Promise<BugReportAc
 
   if (!existing) return { ok: false, message: 'That bug report could not be found.' }
 
+  // An assignee in another tenant would be mailed the report and then fail to
+  // open it (the restrictive org policy hides the row). Keep the assignment
+  // inside the report's own org (audit 09 F9).
+  if (assignedTo && session.orgId) {
+    const admin = createAdminClient()
+    const { data: membership } = await admin
+      .from('org_memberships')
+      .select('user_id')
+      .eq('org_id', session.orgId)
+      .eq('user_id', assignedTo)
+      .eq('status', 'active')
+      .maybeSingle()
+
+    if (!membership) {
+      return { ok: false, message: 'Choose an assignee from the same organisation.' }
+    }
+  }
+
   const allowedNext: Record<string, readonly string[]> = {
     open: ['triaged', 'in_progress', 'resolved', 'closed'],
     triaged: ['in_progress', 'resolved', 'closed'],
@@ -277,11 +308,15 @@ export async function updateBugReportAction(input: unknown): Promise<BugReportAc
     })
     .eq('id', reportId)
 
-  if (error) return { ok: false, message: error.message }
+  if (error) {
+    console.error('bug report update failed:', error.code ?? 'unknown', error.message)
+    return { ok: false, message: 'The report could not be updated. Reload and try again.' }
+  }
 
   await writeAudit({
     actorId: session.id,
     actorRole: session.primaryRole,
+    orgId: session.orgId,
     reportId,
     before: { status: existing.status },
     after: {
@@ -377,7 +412,10 @@ export async function reopenOwnBugAction(input: unknown): Promise<BugReportActio
     .update({ status: 'open', resolved_at: null, resolution_note: null, updated_at: new Date().toISOString() })
     .eq('id', existing.id)
 
-  if (error) return { ok: false, message: error.message }
+  if (error) {
+    console.error('bug report reopen failed:', error.code ?? 'unknown', error.message)
+    return { ok: false, message: 'The report could not be reopened. Reload and try again.' }
+  }
 
   revalidatePath('/bugs')
   revalidatePath(`/bugs/${existing.id}`)

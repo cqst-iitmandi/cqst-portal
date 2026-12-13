@@ -16,12 +16,15 @@ import {
 } from '@/components/leave/copy'
 import { loadLeaveQueue, type QueueItem } from '@/components/leave/data'
 import { DecisionForm } from '@/components/leave/decision-form'
+import { GuidePortalQueue } from '@/components/onboarding/guide-portal-queue'
+import { GUIDE_QUEUE_COPY } from '@/components/onboarding/copy'
 import { buttonVariants } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp } from '@/components/ui/stamp'
 import { hasAnyRole } from '@/lib/rbac'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
+import { loadGuideOnboardingQueue } from '@/server/queries/onboarding'
 import type { SessionUser } from '@/server/auth/session'
 
 export const metadata: Metadata = {
@@ -58,6 +61,9 @@ export default async function ApprovalsPage() {
 
   const { decidable, readOnly } = await loadLeaveQueue(supabase, session)
   const claimQueue = await loadClaimQueue(supabase, session)
+  const guideQueue = session.roles.includes('prof')
+    ? await loadGuideOnboardingQueue(session.id)
+    : []
 
   const isChair =
     session.isOrgChair || session.isSuperAdmin || hasAnyRole(session.roles, ['chair'])
@@ -72,15 +78,16 @@ export default async function ApprovalsPage() {
         <p className="text-stamp text-gold-700">Decisions only you can record</p>
         <h1 className="mt-2 font-display text-3xl leading-tight text-ink">Approvals</h1>
         <p className="mt-1.5 max-w-2xl text-[13px] leading-relaxed text-ink-500">
-          {LEAVE_COPY.approvalsIntro} Personal, Casual, and Vacation leaves are
-          sanctioned by the Chairperson; Medical, Maternity, Paternity, Special, Duty, and
-          Research leaves are endorsed and forwarded for Dean (Academics) sanction.
+          {LEAVE_COPY.approvalsIntro} Personal, Casual, and Vacation leaves are sanctioned
+          by the Chairperson; Medical, Maternity, Paternity, Special, Duty, and Research
+          leaves are endorsed and forwarded for Dean (Academics) sanction.
         </p>
       </header>
 
       {!isActive ? (
         <p className="max-w-2xl border-l-2 border-danger bg-danger-soft/40 px-4 py-3 text-[12px] leading-relaxed text-danger">
-          Your account status is <strong>{session.status}</strong>. Decisions are disabled.
+          Your account status is <strong>{session.status}</strong>. Decisions are
+          disabled.
         </p>
       ) : null}
 
@@ -194,6 +201,28 @@ export default async function ApprovalsPage() {
         </div>
       </section>
 
+      {session.roles.includes('prof') ? (
+        <section aria-labelledby="guide-onboarding-heading">
+          <div className="flex items-end justify-between gap-4">
+            <div>
+              <h2
+                id="guide-onboarding-heading"
+                className="font-display text-xl leading-tight text-ink"
+              >
+                {GUIDE_QUEUE_COPY.title}
+              </h2>
+              <p className="mt-1 max-w-2xl text-[12px] text-ink-500">
+                {GUIDE_QUEUE_COPY.description}
+              </p>
+            </div>
+            <StatusStamp variant={guideQueue.length > 0 ? 'pending' : 'neutral'}>
+              {guideQueue.length} {guideQueue.length === 1 ? 'applicant' : 'applicants'}
+            </StatusStamp>
+          </div>
+          <GuidePortalQueue rows={guideQueue} />
+        </section>
+      ) : null}
+
       {readOnly.length > 0 ? (
         <section aria-labelledby="readonly-heading">
           <div className="flex items-end justify-between gap-4">
@@ -257,8 +286,8 @@ export default async function ApprovalsPage() {
               {CLAIM_COPY.claimsSection}
             </h2>
             <p className="mt-1 max-w-2xl text-[12px] text-ink-500">
-              Bills waiting for the office, and contingency claims at the guide and
-              chair stages.
+              Bills waiting for the office, and contingency claims at the guide and chair
+              stages.
             </p>
           </div>
           <StatusStamp variant="pending">
@@ -297,7 +326,7 @@ export default async function ApprovalsPage() {
                         ? ` · ${item.scheme}`
                         : ''}
                     </p>
-                    <p className="mt-1 tnum text-[11px] text-ink-400">
+                    <p className="tnum mt-1 text-[11px] text-ink-400">
                       {item.summary} · {inr(item.totalAmount)} · submitted{' '}
                       {relative(item.submittedAt)}
                     </p>

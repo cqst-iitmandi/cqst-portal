@@ -27,6 +27,7 @@ const PAGE_TITLES: readonly PageTitleRule[] = [
   { label: 'Leave record', segments: ['leave', '[ref]', 'record'] },
   { label: 'Leave request', segments: ['leave', '[ref]'] },
   { label: 'Call a meeting', segments: ['meetings', 'new'] },
+  { label: 'Edit meeting', segments: ['meetings', '[id]', 'edit'] },
   { label: 'Meeting', segments: ['meetings', '[id]'] },
   { label: 'Book the hall', segments: ['bookings', 'new'] },
   { label: 'Booking', segments: ['bookings', '[id]'] },

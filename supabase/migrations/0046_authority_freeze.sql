@@ -600,6 +600,7 @@ begin
 
   -- Stage 2 (chair_review) is the chair's decision alone.
   return app.has_any(array['chair', 'super_admin']) or app.is_chair_delegate();
+end;
 $$;
 
 -- The stage-1 -> approved guard from 0043, relaxed for exactly one case: a

@@ -1,77 +1,110 @@
 # As built — implementation status
 
-An honest inventory of what the deployed portal actually does, as distinct from the plan.
-Anything marked **partial** or **not built** is intentionally stated here so it is not assumed
-working.
+An honest inventory of what the deployed portal does, as distinct from the plan. Anything marked
+**partial** or **not built** is stated so it is not assumed working. This revision describes
+`fix/deep-audit-p0` at migration `0072` (the ten-agent multi-org wave).
 
 ## Working end to end
 
 | Area | Evidence |
 |---|---|
-| Authentication | Email + password via GoTrue; neutral failure messages; sign-out; blocked/suspended accounts refused & sessions revoked; TOTP MFA (AAL2) enforced at `/mfa` for `super_admin`, `chair`, `prof` and enrolled TOTP users |
-| Route authorisation | Single matrix in `src/lib/access.ts`, enforced by `requirePageAccess()` on every restricted page (including all 7 roles with `mtech` and proxy `/claims/new`); verified by denial tests |
-| Leave | IIT Mandi `4706-13` aligned: 1 Aug – 31 Jul AY (H1/H2), 10-day advance notice, 30 d Personal Leave (21 d stretch cap), separate 30 d Medical pool, Maternity 180 d, Paternity 15 d, no clubbing, station-leave/TA/prior-sanction fields, Chair vs Dean (Academics) sanctioning, office weekend/holiday bridge exemption, office raise-back with a strong reason, returned requests corrected and resubmitted (attempt-versioned), printable `/leave/[ref]/record`, public `/verify/[ref]`, signed email action endpoint `POST /api/action` |
-| Approvals | Live queue per stage (`advisor_review` with faculty/office RPC routing, `chair_review`); approve / return / reject with comments; self-approval blocked in app & RLS |
-| Bills | Submit with receipts (or proxy entry by office/super_admin with mandatory reason), private storage, signed-URL viewer, office/chair/super_admin decisions (advisors excluded) |
-| Calendar | Create, publish, cancel; list and detail; IST-correct grouping; centre-wide (`all`) publishing restricted to `chair`/`office`/`super_admin` |
-| Announcements | Create, publish, archive; targeted audiences (`all`, `advisees`, `phd`, `mtech`, `prof`, `office`, `project_staff`); `prof` restricted to own advisees and cannot pin |
-| Hall booking | Conflict-checked booking (GiST exclusion + `room_blocks` overlap trigger), confirm/reject/cancel by `office`/`chair`/`super_admin` (0020); recurring series (daily/weekly/monthly, up to 26), outsider invites with QR tickets |
-| Meetings | Create (atomically reserving `hall_bookings` when room chosen), invite, accept/decline/tentative, cancel, detail, minutes submitted by invitees and approved by the convener |
-| Academic calendar | Office/chair maintain holidays, exams and notices; holidays feed the leave weekend/holiday bridge exemption; notices email the targeted group or role |
-| Tasks & Kanban | Group/project tasks with categories (task, deadline, submission, reading, assignment), assignee, priority, due date and submission note/URL; scoped to group members and project members |
+| Authentication | Email + password via GoTrue; neutral failure messages; five account states (`active`, `on_hold`, `blocked`, `suspended`, `alumni`); blocked/suspended refused and sessions revoked; TOTP MFA (AAL2) enforced for `super_admin`, `chair`, `prof`, `office` and live office/chair seats |
+| Route authorisation | Single matrix in `src/lib/access.ts`, enforced by `requirePageAccess()`; a live seat grants exactly its legacy role's routes, and the platform role is excluded from member-only pages |
+| Multi-org context | Proxy validates the org pick and stamps `x-org-id`; `app.active_org_id()` (0061) accepts it only for a live membership; writes/defaults follow the active org, reads union memberships; tenant keys are per org (0069, 0072) |
+| Seat authority | `app.is_org_office/chair` is the authority; the global `office`/`chair` marker is a primary-org bridge only; seat-first rewrites in 0054, 0060, 0067, 0068, 0070 and chair transfer in 0071 |
+| Leave | IIT Mandi `4706-13` aligned: 1 Aug – 31 Jul AY (H1/H2), 10-day advance notice, 30 d Personal Leave (21 d stretch cap), separate 30 d Medical pool, Maternity 180 d, Paternity 15 d, no clubbing, TA/prior-sanction fields, Chair vs Dean (Academics) sanctioning, office weekend/holiday exemption, office raise-back, attempt-versioned resubmission, printable `/leave/[ref]/record`, public `/verify/[ref]` |
+| Approvals | Live queue per stage (`advisor_review` with faculty/office RPC routing, `chair_review`); approve / return / reject with comments; self-approval blocked in app and RLS; 0058 RPCs are the only writer |
+| Bills | Submit with receipts (or proxy entry by office/super_admin with a mandatory reason), private storage, signed-URL viewer, office/chair/super_admin decisions, claim record PDF and quarterly register |
+| Calendar | Events create/publish/cancel/edit; internal and public audiences; academic items; unified month/week/agenda over events, meetings, academic items, office-request deadlines, task due dates, review/claim cycles, bookings and room blocks; Google Calendar add-link (no ICS feed) |
+| Announcements | Create, publish, archive; targeted audiences (`all`, `advisees`, `phd`, `mtech`, `prof`, `office`, `project_staff`); `prof` restricted to own advisees and cannot pin; 0067 restores role targeting |
+| Hall booking | Conflict-checked booking (GiST exclusion + `room_blocks` overlap trigger), confirm/reject/cancel by office/chair/super_admin or an advisee's guide; recurring series (up to 26), outsider QR tickets; a past booking can be completed (0063) |
+| Meetings | Create (atomically reserving a `hall_bookings` hold), invite, RSVP, cancel, in-place edit/reschedule with an invitee diff (0063), completion of a past meeting, minutes filed after the session, approved by the convener, and corrected as a recorded version (`revises_id`) |
+| Academic calendar | Office/chair maintain holidays, exams and notices; holidays feed the leave bridge exemption; targeted notices mail group/role/seat recipients |
+| Tasks & Kanban | Group/project tasks with category, assignee, priority, due date and submission; the insert policy keeps a non-staff task personal (`created_by`, `assigned_to`); staff post to a group/project they belong to or lead |
 | Tickets | Complaints, improvements, maintenance and IT support; priority, assignment, status, resolution note, public and internal comments (internal hidden from the creator) |
-| Resources | Books, PDFs, datasets, links and equipment; `common`, role-scoped or user-specific access; time-boxed resource requests approved by a resources manager |
-| Compute jobs | Submit a job against the CQST workstation with the 75% fair-use caps (96 CPU, 22 GB, 1 GPU), queue/schedule/run/complete lifecycle, manager notes, live telemetry at `/api/compute/status` |
-| Chat | Research-group, WhatsApp-bridge, support and direct channels; membership-scoped visibility (direct/support private), creator auto-enrolled, group channels follow the research group |
+| Resources | Books, PDFs, datasets, links and equipment; `common`, role-scoped or user-specific access; time-boxed requests approved by resources manager/chair/super_admin |
+| Compute jobs | Submit against the CQST workstation with the 75% fair-use caps (96 CPU, 22 GB, 1 GPU), queue/schedule/run/complete lifecycle, manager notes, telemetry at `/api/compute/status` |
+| Chat | Research-group, WhatsApp-bridge, support and direct channels; membership-scoped visibility; creator auto-enrolled; web push plus in-app, never email |
 | Public events | `/events/[slug]` renders published public events without login; guest opt-in issues a QR ticket; check-in is staff-only |
-| Onboarding | Public `/join` form with conditional faculty/scholar branches, IIT Mandi email OTP, guide approval token, office/chair approval, account creation with a single-use recovery link, automatic committee shell, server-provisioning script and a full Excel export; the office can close the form (`onboarding.enabled`) |
-| Committees & progress | DC for M.Tech (Research), APC for PhD/iPhD/Joint PhD; internal and external members; external members get a tokenized read-only review page showing only guide-approved progress reports; TA-guide history controlled by office/prof/chair |
+| Onboarding | Public `/join` with faculty/scholar branches, IIT Mandi email OTP, 30-day guide token with resend (0065), office/chair approval with a 15-minute claim, account creation with a single-use recovery link, membership written with the profile, committee shell, provisioning script and Excel export; the 0065 trigger recomputes membership from every live assignment and honours `tenure_end` |
+| Committees & progress | DC for PhD/iPhD/Joint PhD, APC for M.Tech (Research) and M.Tech (Coursework); internal and external members; a tokenized read-only review page shows only approved progress reports; committee tokens are 180 days |
+| Platform console | Organisation setup and activate/deactivate, feature flags, changelog, and the audited break-glass panel with start, banner, expiry and early end (0066) |
+| Account lifecycle | `set_account_status()` is the single writer of `profiles.status` over the five states, with compare-and-set, suspend/alumni rules, the last-super-admin guard and one audit row (0066) |
+| Notifications | In-app centre with keyset paging, per-category preferences, real bell count via `GET /api/notifications/count` (`ETag`/304), aggregate delivery metrics for office/chair/platform, event policy with caps/quiet hours/coalescing/dedupe |
+| Bulk mail privacy | Audience in `Bcc` above five recipients (40 per provider message); the office/chair seat is resolved into CC; a signed one-click unsubscribe is live with a durable `email_unsubscribes` row |
 | Server provisioning | `deploy/configure-pueue-isolation.sh` (per-account Pueue daemons), `deploy/enable-quotas.sh`, `deploy/install-jupyterhub.sh` and `deploy/provision-user.sh`; the portal generates a reviewed per-user script and never executes it. `deploy/setup-cqst-server.sh` is the pre-2026-12-11 bare-host script and is not re-run on the live host |
-| HPC access | Shared Pueue queues (`cpu` 4, `gpu` 1), NAS at `/srv/cqst/nas`, group accounts `cqst_prof`/`cqst_student`, role-based `/guide/server` pages built from the printable server guide, live host inventory in `docs/HPC.md` |
-| Office requests | Any CQST member raises an arrangement/procurement/maintenance/IT request; all members can record support with a comment; the office/chair decides. `CQST/REQ/YYYY/NNNN` |
-| Bug reports | In-portal bug/feature report form; office queue, status, assignee and resolution note; reporter notified |
-| PWA / install | Valid manifest and shortcuts, secure-context-only service worker registration, install instructions at `/install`, in-app banner; full install prompts still require HTTPS, which is intentionally not enabled |
-| Email coverage | `docs/EMAIL-MATRIX.md`: leave, claims, bookings, meetings, events, announcements, tickets, tasks, resources, compute, minutes and onboarding each notify the right next actor; chat sends in-app/push notifications only |
-| Directory | Active-member search over the safe `directory` view, with the approved profile photo |
-| Projects | Create, list, detail, add/approve/end members (`office` nominates `pending`; PI/co-PI/`chair`/`super_admin` approve) |
-| Admin | Accounts (all 7 roles incl. `mtech`), hold/block (with global session sign-out)/activate, role grant/revoke (`chair` & `super_admin` only), atomic `transfer_chair` RPC + session sign-out, settings view, audit rows |
-| Reports & exports | Official-style leave record and claim report (HTML + PDF), quarterly claims Excel export, public `/verify/[token]` |
-| Mail transport | Gmail SMTP verified from the shell and through the app (`/api/mail/probe`) |
-| Health | `/api/health` reports database, storage, mail, signing |
-| Backups & integrity | `cqst-backup.timer` runs nightly at 02:30 IST (14 daily, 8 weekly, 6 monthly snapshots); `cqst-restore --test` verified into a scratch database; `cqst-integrity.timer` verifies the file manifest hourly and reports to `/var/log/cqst-integrity.log` and the audit log |
+| Office requests | Any member raises an arrangement/procurement/maintenance/IT request; all members can record support with a comment; the office/chair decides. `CQST/REQ/YYYY/NNNN` |
+| Bug reports | In-portal report form; office queue, status, assignee and resolution note; reporter notified |
+| PWA / install | Valid manifest and shortcuts, secure-context-only service worker registration, install instructions at `/install`; full install prompts still require HTTPS, which is intentionally not enabled |
+| Email coverage | `docs/EMAIL-MATRIX.md`: leave, claims, bookings, meetings, events, announcements, tickets, tasks, resources, compute, minutes and onboarding each notify the next actor; chat sends in-app/push only |
+| Directory | Active-member search over the safe `directory` view (0067 excludes on_hold/blocked/alumni), with the approved profile photo |
+| Projects | Create, list, detail, add/approve/end members (`office` nominates `pending`; PI/co-PI/chair/super_admin approve) |
+| Admin | Accounts (all role keys), five-state lifecycle, role grant/revoke, atomic seat transfer (`transfer_org_seat`; `transfer_chair` is chair/super-admin only since 0071), settings view, org/seat view, audit rows |
+| Reports & exports | Official-style leave record and claim report (HTML + PDF), quarterly claims Excel export, onboarding and account exports, public `/verify/[token]` |
+| Mail transport | Gmail SMTP verified from the shell and through `/api/mail/probe`; generic SMTP adapter available |
+| Health | `/api/health` reports database, storage, mail and signing |
+| Backups & integrity | `cqst-backup.timer` nightly at 02:30 IST (14 daily, 8 weekly, 6 monthly snapshots); `cqst-restore --test` verified into a scratch database; `cqst-integrity.timer` verifies the file manifest hourly and reports to `/var/log/cqst-integrity.log` and the audit log |
 
-Roles now cover `super_admin`, `chair`, `prof`, `resources_manager`, `office`, `phd`, `iphd`, `joint_phd`, `mtech`, `mtech_coursework`, `postdoc`, `project_staff` and `intern`. Half-day leave is retired for new requests; historical half-day rows still render as "Half Day" in records and exports.
+Roles cover `super_admin`, `chair`, `prof`, `resources_manager`, `office`, `phd`, `iphd`,
+`joint_phd`, `mtech`, `mtech_coursework`, `postdoc`, `btech`, `msc`, `project_staff` and
+`intern`. Half-day leave is retired for new requests; historical half-day rows still render as
+"Half Day" in records and exports.
+
+## New routes, tables and functions at a glance
+
+| Layer | Added by the wave |
+|---|---|
+| Routes | `/meetings/[id]/edit`, `/calendar/[slug]/edit`, `/calendar/new/event`, `/admin/platform` Access tab, `/admin/org` lifecycle controls, shell-preserving loading/error and `src/app/global-error.tsx` |
+| API | `GET /api/notifications/count` (bell, ETag), `POST /api/unsubscribe` (one-click), `GET/POST /api/action` (signed decision, dormant), mail probe, health and exports |
+| Tables | `email_unsubscribes` (0064); per-org keys on `events`/`announcements`/`projects`/`resources` (0069), `leave_balances`/`notifications` (0072); `meeting_minutes.revises_id` (0063); `guide_token_expires_at` (0065) |
+| Functions | `app.request_org_id()` (0061), `app.platform_break_glass_active()` and `end_platform_break_glass()` (0066), `public.set_account_status()` (0066), `public.set_org_active()` (0066), `app.update_meeting`/`complete_meeting`/`complete_booking` (0063), org-scoped onboarding sweep (0068), seat-first `transfer_chair` (0071) |
 
 ## Partial
 
 | Area | What works | What does not |
 |---|---|---|
-| **Email automation** | Provider, templates, `email_outbox` table, dispatcher route, signed email action `GET/POST /api/action` | Dispatcher cron drains queued mail when scheduled; outbound triggering wired to email action tokens |
-| **MFA** | GoTrue TOTP enrolment and `/mfa` challenge/enrolment flow; AAL2 enforced for `super_admin`, `chair`, `prof` and enrolled TOTP users | Recovery-code UI is not yet built (office/admin MFA reset via Supabase Auth) |
-| **Push notifications** | Manifest, service worker, subscription storage, send helper | No event triggers a push yet. |
-| **Leave documents** | Upload to the private `documents` bucket with magic-byte checks | No server-side virus scanning. |
-| **Audit** | Every admin action writes an audit row; hash chain in the table | No audit viewer UI yet. |
+| **Email automation** | Provider, templates, `email_outbox`, dispatcher route, caps/quiet hours/digest, unsubscribe, delivery events, CC/BCC | The signed `/api/action` endpoint and `email_action_tokens` exist but no call site mints a token or inserts it into mail; approval mail links to the portal |
+| **MFA** | GoTrue TOTP enrolment and `/mfa` challenge/enrolment; AAL2 at proxy, guard and actions for privileged roles/seats | Recovery-code UI is not built (office/admin MFA reset via Supabase Auth) |
+| **Push notifications** | Manifest, service worker, subscription storage, send helper | Only three call sites (leave decision, chat, new ticket); most events do not push |
+| **Leave documents** | Upload to the private `documents` bucket with magic-byte checks | No server-side virus scanning; the Server Action 1 MB body limit is the practical ceiling |
+| **Audit** | Every admin action writes an audit row; hash chain in the table; `/admin/audit` filters by actor/action/entity/date with org/actor scope | No audit CSV export |
+| **Multi-org** | Schema, seat authority, per-org keys, active-org header and a two-org RLS fixture | Only CQST is seeded; some policy helpers still test the global role inside the tenant (0070) |
 
 ## Not built
 
 - Full-text search / command palette.
 - Publication tracking.
 - Delegation UI (the table and helper exist; no screen).
+- ICS calendar subscription feed (the proxy matcher names `api/ics`, but no handler exists).
+- Inbound mail ledger, triage queue and reply-to-decision pipeline (the route is a probe).
+- Retention purge scheduler and subject-erasure console.
 - TLS / reverse proxy (the app is served over plain HTTP on the LAN).
 
 ## Operational gaps
 
 | Item | State |
 |---|---|
-| GitHub auto-deploy | CI runs typecheck/lint/unit/build/RLS; **auto-deploy is not configured** |
+| GitHub auto-deploy | CI runs typecheck/lint/unit/`test:e2e:list`/build and a separate RLS job; **auto-deploy is not configured** |
 | Postgres port exposure | 54322 binds `0.0.0.0`; restrict by firewall if needed |
 | Secrets rotation | SSH password and Gmail App Password have appeared in chat; rotate |
+| Login rate limiting | Not wired to `consume_rate_limit` in application code; GoTrue may apply its own |
 
 ## Test coverage
 
-- Unit tests (`npm test`): 209 tests covering leave policy (IIT Mandi `4706-13` rules, Aug 1 AY, H1/H2, 10-day advance notice, 21-day stretch cap, no-clubbing, weekend/holiday bridge exemption, separate Medical/Maternity/Paternity pools, project-staff 20-day entitlement, half-day retirement), booking policy and recurrence expansion, provisioning script safety, office-request filtering, access matrix (all roles including `mtech_coursework`, `intern`, `iphd`, `joint_phd`, `postdoc` and `resources_manager`), RBAC helpers, admin permissions, crypto, hash chain, email rendering, group mail, HTML escaping.
-- Automated RLS verification suite (`tests/rls/rls-suite.mjs`): 29 checks exercising allow **and** deny paths across all roles and profile states, including the operational tables (calendar, tasks, tickets, resources, compute, minutes, invites, chat, office requests), onboarding intake, committees, progress reports, TA history, office raise-back, returned-leave resubmission, public events and the leave exemption arithmetic.
-- Playwright smoke tests: **not wired yet** (no config or `tests/e2e/` in this repo).
+- Unit tests (`npm test`): the Vitest suite is the unit gate (about 1,005 tests across 65 files at
+  this revision), covering leave policy, booking policy and recurrence, provisioning script
+  safety, office-request filtering, the access matrix for every role, RBAC, admin permissions,
+  crypto, hash chain, email rendering, group mail, escaping, the seat authority rules and the
+  platform/onboarding completion contracts.
+- Automated RLS suite (`tests/rls/rls-suite.mjs`): 76 live checks, allow **and** deny, across the
+  role set and all five profile states, including seat-only actors, the two-org fixture, per-org
+  keys, mail/provisioning/bug policies, onboarding intake, committees, progress, TA history,
+  returned-leave resubmission, freeze and the leave exemption arithmetic. The suite runs in one
+  transaction with savepoints.
+- Playwright (`tests/e2e/`): eight critical flows against a seeded local stack — auth, leave,
+  projects, claims, bookings, meetings, onboarding, platform. `npm run test:e2e:list` compiles
+  them with no server; the run itself needs `supabase start` + `db reset` and the no-real-mail
+  setting (`EMAIL_PROVIDER=smtp`, no `SMTP_HOST`). See [E2E.md](./E2E.md).
 
 ## Known defects fixed during the build
 
@@ -104,3 +137,10 @@ Worth recording because each would have broken production:
     find an event. Fixed in `0031`, which also restricts publishing a world-readable event.
 13. Project staff drew the 30-day scholar quota; the official form grants 20. Fixed in `0032` at
     balance creation and in `leave_balance_for()`.
+14. A live office/chair seat was invisible to `app.is_org_office()` in a secondary org, and every
+    write defaulted to the primary org while the chrome showed the second. Fixed by the 0061
+    request-org header (and per-org keys in 0069/0072).
+15. A role-targeted announcement lost its `announcement_targets` predicate when the function was
+    recreated, so the whole centre could see a targeted notice. Fixed in 0067.
+16. `leave_balance_for()` hard-coded 30 days where the write path derives 20 for project staff.
+    Fixed in 0067.

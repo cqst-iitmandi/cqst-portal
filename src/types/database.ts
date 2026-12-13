@@ -16,12 +16,7 @@
  */
 
 export type Json =
-  | string
-  | number
-  | boolean
-  | null
-  | { [key: string]: Json | undefined }
-  | Json[]
+  string | number | boolean | null | { [key: string]: Json | undefined } | Json[]
 
 /** Mirrors `public.roles.key` (PLAN §3.1). */
 export type RoleKey =
@@ -41,12 +36,7 @@ export type RoleKey =
   | 'project_staff'
   | 'intern'
 
-export type ProfileStatus =
-  | 'active'
-  | 'on_hold'
-  | 'blocked'
-  | 'suspended'
-  | 'alumni'
+export type ProfileStatus = 'active' | 'on_hold' | 'blocked' | 'suspended' | 'alumni'
 
 /** Mirrors `public.leave_status`. */
 export type LeaveStatus =
@@ -348,6 +338,8 @@ export type LeaveTypeRow = {
 
 export type LeaveBalanceRow = {
   id: string
+  /** Tenant boundary added by 0072: one ledger per (org, person, year). */
+  org_id: string
   user_id: string
   academic_year: string
   entitled_days: number
@@ -566,8 +558,19 @@ export type EmailEventRow = {
   created_at: string
 }
 
+export type EmailUnsubscribeRow = {
+  email: string
+  user_id: string | null
+  scope: string
+  reason: string | null
+  created_at: string
+  updated_at: string
+}
+
 export type EmailOutboxRow = {
   id: number
+  /** Delivery tenant (0060 §1). A row is visible only inside its org. */
+  org_id: string | null
   template: string
   to_email: string
   subject: string
@@ -610,6 +613,8 @@ export type EventRow = {
   registration_opens_at: string | null
   registration_closes_at: string | null
   status: string
+  /** Tenant from 0060 §1; a published event is readable only inside its org. */
+  org_id: string | null
   created_by: string
   published_at: string | null
   created_at: string
@@ -866,6 +871,8 @@ export type ProjectRow = {
   status: string
   pi_id: string | null
   description: string | null
+  /** Tenant from 0060 §1; a project code is unique per org (0069). */
+  org_id: string | null
   created_at: string
   updated_at: string
 }
@@ -967,12 +974,7 @@ export type PushSubscriptionRecord = {
 
 /** `public.claims` — a bill submission header. */
 export type ClaimStatus =
-  | 'draft'
-  | 'submitted'
-  | 'under_review'
-  | 'approved'
-  | 'rejected'
-  | 'cancelled'
+  'draft' | 'submitted' | 'under_review' | 'approved' | 'rejected' | 'cancelled'
 
 export type ClaimRow = {
   id: string
@@ -1015,7 +1017,7 @@ export type ClaimApprovalRow = {
   decided_at: string
 }
 
-/** `public.claim_items` — one bill line with its receipt. */export type ClaimItemRow = {
+/** `public.claim_items` — one bill line with its receipt. */ export type ClaimItemRow = {
   id: string
   claim_id: string
   description: string
@@ -1052,16 +1054,13 @@ export type RoomBlockRow = {
 }
 
 export type HallBookingStatus =
-  | 'requested'
-  | 'confirmed'
-  | 'rejected'
-  | 'cancelled'
-  | 'completed'
+  'requested' | 'confirmed' | 'rejected' | 'cancelled' | 'completed'
 
 /** `public.hall_bookings` */
 export type HallBookingRow = {
   id: string
   ref: string | null
+  org_id: string | null
   room_id: string
   requested_by: string
   title: string
@@ -1162,6 +1161,7 @@ export type ResourceRequestRow = {
 export type ComputeJobRow = {
   id: string
   ref: string | null
+  org_id: string | null
   submitted_by: string
   resource_id: string | null
   title: string
@@ -1199,6 +1199,8 @@ export type MeetingMinutesRow = {
   approval_note: string | null
   /** One row per session and version (0059). */
   version: number
+  /** The version this row corrects, if any (0063). */
+  revises_id: string | null
   created_at: string
   updated_at: string
 }
@@ -1353,6 +1355,8 @@ export type OnboardingApplicationRow = {
   email_otp_attempts: number
   email_verified_at: string | null
   guide_token: string | null
+  /** Last instant the emailed guide link may be used (0065). */
+  guide_token_expires_at: string | null
   guide_approved_at: string | null
   guide_note: string | null
   office_decision: 'approved' | 'rejected' | null
@@ -1396,11 +1400,7 @@ export type ProgressReportStatus = 'submitted' | 'approved' | 'returned'
 
 /** Committee disposition recorded against a report (0044). */
 export type ReviewOutcome =
-  | 'accepted'
-  | 'minor_revision'
-  | 'major_revision'
-  | 'rejected'
-  | 'deferred'
+  'accepted' | 'minor_revision' | 'major_revision' | 'rejected' | 'deferred'
 
 export type ScholarProgressReportRow = {
   id: string
@@ -1615,6 +1615,7 @@ export type MeetingResponse = 'pending' | 'accepted' | 'declined' | 'tentative'
 export type MeetingRow = {
   id: string
   ref: string | null
+  org_id: string | null
   title: string
   agenda: string | null
   room_id: string | null
@@ -1695,19 +1696,13 @@ export type Database = {
       }
       mtp_students: {
         Row: MtpStudentRow
-        Insert: InsertShape<
-          MtpStudentRow,
-          'student_id' | 'term' | 'title' | 'ends_on'
-        >
+        Insert: InsertShape<MtpStudentRow, 'student_id' | 'term' | 'title' | 'ends_on'>
         Update: Partial<MtpStudentRow>
         Relationships: []
       }
       internships: {
         Row: InternshipRow
-        Insert: InsertShape<
-          InternshipRow,
-          'person_id' | 'kind' | 'title' | 'starts_on'
-        >
+        Insert: InsertShape<InternshipRow, 'person_id' | 'kind' | 'title' | 'starts_on'>
         Update: Partial<InternshipRow>
         Relationships: []
       }
@@ -1831,7 +1826,12 @@ export type Database = {
         Row: EmailAttachmentRow
         Insert: InsertShape<
           EmailAttachmentRow,
-          'message_id' | 'file_name' | 'mime_type' | 'size_bytes' | 'storage_path' | 'sha256'
+          | 'message_id'
+          | 'file_name'
+          | 'mime_type'
+          | 'size_bytes'
+          | 'storage_path'
+          | 'sha256'
         >
         Update: Partial<EmailAttachmentRow>
         Relationships: []
@@ -1867,6 +1867,12 @@ export type Database = {
         Row: EmailEventRow
         Insert: InsertShape<EmailEventRow, 'to_email' | 'event'>
         Update: Partial<EmailEventRow>
+        Relationships: []
+      }
+      email_unsubscribes: {
+        Row: EmailUnsubscribeRow
+        Insert: InsertShape<EmailUnsubscribeRow, 'email'>
+        Update: Partial<EmailUnsubscribeRow>
         Relationships: []
       }
       events: {
@@ -1937,7 +1943,10 @@ export type Database = {
       }
       reimbursements: {
         Row: ReimbursementRow
-        Insert: InsertShape<ReimbursementRow, 'request_id' | 'claimant_id' | 'claimed_amount'>
+        Insert: InsertShape<
+          ReimbursementRow,
+          'request_id' | 'claimant_id' | 'claimed_amount'
+        >
         Update: Partial<ReimbursementRow>
         Relationships: []
       }
@@ -2034,7 +2043,10 @@ export type Database = {
       }
       rate_limits: {
         Row: RateLimitRow
-        Insert: InsertShape<RateLimitRow, 'bucket' | 'key_hash' | 'window_start' | 'expires_at'>
+        Insert: InsertShape<
+          RateLimitRow,
+          'bucket' | 'key_hash' | 'window_start' | 'expires_at'
+        >
         Update: Partial<RateLimitRow>
         Relationships: []
       }
@@ -2064,7 +2076,10 @@ export type Database = {
       }
       claim_approvals: {
         Row: ClaimApprovalRow
-        Insert: InsertShape<ClaimApprovalRow, 'claim_id' | 'stage' | 'approver_id' | 'decision'>
+        Insert: InsertShape<
+          ClaimApprovalRow,
+          'claim_id' | 'stage' | 'approver_id' | 'decision'
+        >
         Update: Partial<ClaimApprovalRow>
         Relationships: []
       }
@@ -2076,7 +2091,10 @@ export type Database = {
       }
       room_blocks: {
         Row: RoomBlockRow
-        Insert: InsertShape<RoomBlockRow, 'room_id' | 'starts_at' | 'ends_at' | 'reason' | 'created_by'>
+        Insert: InsertShape<
+          RoomBlockRow,
+          'room_id' | 'starts_at' | 'ends_at' | 'reason' | 'created_by'
+        >
         Update: Partial<RoomBlockRow>
         Relationships: []
       }
@@ -2103,7 +2121,10 @@ export type Database = {
       }
       tickets: {
         Row: TicketRow
-        Insert: InsertShape<TicketRow, 'created_by' | 'category' | 'subject' | 'description'>
+        Insert: InsertShape<
+          TicketRow,
+          'created_by' | 'category' | 'subject' | 'description'
+        >
         Update: Partial<TicketRow>
         Relationships: []
       }
@@ -2115,7 +2136,10 @@ export type Database = {
       }
       booking_invites: {
         Row: BookingInviteRow
-        Insert: InsertShape<BookingInviteRow, 'booking_id' | 'guest_name' | 'guest_email' | 'invited_by'>
+        Insert: InsertShape<
+          BookingInviteRow,
+          'booking_id' | 'guest_name' | 'guest_email' | 'invited_by'
+        >
         Update: Partial<BookingInviteRow>
         Relationships: []
       }
@@ -2127,7 +2151,10 @@ export type Database = {
       }
       resource_requests: {
         Row: ResourceRequestRow
-        Insert: InsertShape<ResourceRequestRow, 'resource_id' | 'requester_id' | 'purpose' | 'starts_at' | 'ends_at'>
+        Insert: InsertShape<
+          ResourceRequestRow,
+          'resource_id' | 'requester_id' | 'purpose' | 'starts_at' | 'ends_at'
+        >
         Update: Partial<ResourceRequestRow>
         Relationships: []
       }
@@ -2145,7 +2172,10 @@ export type Database = {
       }
       academic_calendar_items: {
         Row: AcademicCalendarItemRow
-        Insert: InsertShape<AcademicCalendarItemRow, 'item_type' | 'title' | 'starts_on' | 'ends_on' | 'created_by'>
+        Insert: InsertShape<
+          AcademicCalendarItemRow,
+          'item_type' | 'title' | 'starts_on' | 'ends_on' | 'created_by'
+        >
         Update: Partial<AcademicCalendarItemRow>
         Relationships: []
       }
@@ -2183,11 +2213,7 @@ export type Database = {
         Row: OnboardingApplicationRow
         Insert: InsertShape<
           OnboardingApplicationRow,
-          | 'full_name'
-          | 'institute_email'
-          | 'personal_email'
-          | 'phone'
-          | 'role_key'
+          'full_name' | 'institute_email' | 'personal_email' | 'phone' | 'role_key'
         >
         Update: Partial<OnboardingApplicationRow>
         Relationships: []
@@ -2314,6 +2340,27 @@ export type Database = {
       }
       cancel_meeting: {
         Args: { p_meeting_id: string }
+        Returns: Json
+      }
+      update_meeting: {
+        Args: {
+          p_meeting_id: string
+          p_title: string
+          p_agenda: string | null
+          p_starts_at: string
+          p_ends_at: string
+          p_room_id: string | null
+          p_join_url: string | null
+          p_invitees: string[]
+        }
+        Returns: Json
+      }
+      complete_meeting: {
+        Args: { p_meeting_id: string }
+        Returns: Json
+      }
+      complete_booking: {
+        Args: { p_booking_id: string }
         Returns: Json
       }
       create_meeting: {
@@ -2447,12 +2494,31 @@ export type Database = {
         Args: { p_reason: string; p_minutes?: number }
         Returns: string
       }
+      /** 0066: ends the caller's live break-glass grant early. */
+      end_platform_break_glass: {
+        Args: Record<string, never>
+        Returns: string | null
+      }
       report_cycle_open: {
         Args: { p_scholar: string }
         Returns: boolean
       }
       review_window_open: {
         Args: { p_kind: string }
+        Returns: boolean
+      }
+      set_account_status: {
+        Args: {
+          p_user: string
+          p_status: ProfileStatus
+          p_reason?: string | null
+          p_expected_status?: ProfileStatus | null
+        }
+        Returns: ProfileStatus
+      }
+      /** 0066: activate/deactivate one organisation, with a reason and an audit row. */
+      set_org_active: {
+        Args: { p_org: string; p_active: boolean; p_reason: string }
         Returns: boolean
       }
       setup_org: {

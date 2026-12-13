@@ -14,6 +14,7 @@ document in the same change.
 | Document                                                 | One line                                                                                                                 | Area               |
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------ |
 | [PLAN.md](./PLAN.md)                                     | Approved technical and design plan — the contract for scope, data model and behaviour. Read-only without sign-off.       | Contract           |
+| [FEATURES.md](./FEATURES.md)                             | The as-built feature guide: role model, route map and the cross-cutting rules, with one document per domain.             | Product            |
 | [REQUIREMENTS_CQST_NEXT.md](./REQUIREMENTS_CQST_NEXT.md) | Next-cycle requirements: schools/centres, authority, office team vs office seat, project-staff chain, account ownership. | Product / contract |
 | [USE_CASES.md](./USE_CASES.md)                           | Every workflow by role, with the current gap for each, and the testable statement behind the role checklist.             | Product            |
 | [ROLE_TEST_CHECKLIST.md](./ROLE_TEST_CHECKLIST.md)       | The RLS allow **and** deny cases each role needs, including the cases the suite does not cover yet.                      | Security / tests   |
@@ -24,7 +25,7 @@ document in the same change.
 | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------- |
 | [SECURITY.md](./SECURITY.md)                               | Threat model, authentication, RLS posture, email security, rate limits and incident response.              | Security               |
 | [MULTI_ORG_SCHEMA.md](./MULTI_ORG_SCHEMA.md)               | Multi-organisation schema contract for `0045`+, including the deferred tables and the CQST-only seed rule. | Database               |
-| [MIGRATION_CLEANUP.md](./MIGRATION_CLEANUP.md)             | Plan for collapsing `0001`–`0047` into a reviewable baseline without changing applied behaviour.           | Database               |
+| [MIGRATION_CLEANUP.md](./MIGRATION_CLEANUP.md)             | Plan for the `0001`–`0047` baseline, the generator and its pending snapshot (§8).                        | Database               |
 | [NOTIFICATIONS_AND_SCALE.md](./NOTIFICATIONS_AND_SCALE.md) | Notification taxonomy, per-category caps, quiet hours, digests, dedupe keys and the scale limits.          | Backend / email        |
 | [ORDINANCE.md](./ORDINANCE.md)                             | The three IIT Mandi forms and ordinance clauses the portal must satisfy, field by field.                   | Domain                 |
 | [IIT_MANDI_CASE_STUDY.md](./IIT_MANDI_CASE_STUDY.md)       | How IIT Mandi actually works — units, committees, approval chains — and what this portal covers.           | Domain                 |
@@ -65,12 +66,43 @@ disagree, the guide is wrong.
 | [guides/office.md](./guides/office.md)               | Accounts, rooms, bills, records and notices for the centre.         |
 | [guides/project-staff.md](./guides/project-staff.md) | Leave, reimbursement claims and the centre calendar.                |
 
+## Feature guides
+
+The domain documents behind [FEATURES.md](./FEATURES.md). Each one covers the same shape: purpose,
+roles, flow and states, routes/actions, tables and RLS, mail, edge cases, honest limits and manual
+acceptance checks. If one disagrees with the code, the code wins.
+
+| Document                                                                  | Covers                                                                                                                                                          |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [features/identity-and-access.md](./features/identity-and-access.md)      | Sign-in, MFA, password recovery, account states, profile, settings, directory, route/seat authority, active-org context.                                        |
+| [features/leave.md](./features/leave.md)                                  | Leave policy, balances, submission, guide/office/chair chain, returns, resubmission, withdrawal, records, PDF/QR verification, freeze, TA concurrence.         |
+| [features/claims.md](./features/claims.md)                                | Bills and contingency claims, receipt upload, routing, decisions, return/resubmission, record PDF, quarterly register and claim cycles.                        |
+| [features/onboarding-and-accounts.md](./features/onboarding-and-accounts.md) | Public `/join`, email OTP, guide approval, office decision, account creation, five-state lifecycle, recovery links, guide assignment, provisioning script.   |
+| [features/bookings-meetings-calendar.md](./features/bookings-meetings-calendar.md) | Hall booking, conflict/buffer rules, recurring series, outsider tickets, meetings, reschedule, completion, versioned minutes, events, academic calendar. |
+| [features/notifications-and-email.md](./features/notifications-and-email.md) | In-app centre, preferences, policy, caps/quiet hours/digest, outbox/dispatch, delivery metrics, unsubscribe, announcements, changelog.                        |
+| [features/admin-and-platform.md](./features/admin-and-platform.md)        | Admin console, seats, operations, audit, org lifecycle, flags, changelog, break-glass, tickets, resources, compute, chat, requests, bugs, guides.              |
+| [features/student-access-mtp-intern.md](./features/student-access-mtp-intern.md) | MTP/internship boundary, assignment counter, self-view, supervision, projects, personal-task rule, committees, progress reports, external review links.    |
+| [features/data-and-security.md](./features/data-and-security.md)          | Schema/RLS posture, helpers, hash chains, storage, exports, rate limits, headers, email-link security and the remaining operational gaps.                       |
+
+## Audit reports
+
+Point-in-time findings from the ten-agent deep audit (`fix/deep-audit-p0`). They describe the tree
+*before* the fix wave and are kept as evidence of what was found; where a finding is closed, the
+feature guide above is current. Do not treat an audit finding as an open bug without checking the
+code.
+
+| Directory                                                   | Contents                                                              |
+| ----------------------------------------------------------- | --------------------------------------------------------------------- |
+| [audit/](./audit/)                                          | `01-auth-platform`, `02-leave-ta`, `03-claims-progress`, `04-onboarding-access`, `05-bookings-calendar`, `06-notifications-email`, `07-db-rls`, `08-ui-perf-deploy`, `09-security-pass`, `10-second-org-proof`. |
+
 ## Contributor and area docs
 
 | Document                                                              | One line                                                                                |
 | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | [README.md](../README.md)                                             | What the portal is, how to run it locally, and the entry point to this index.           |
 | [AGENTS.md](../AGENTS.md)                                             | Conventions, file ownership map, definition of done and the migration/email checklists. |
+| [supabase/baseline/README.md](../supabase/baseline/README.md)         | The generated baseline: what it contains, how to build and check it, and the fresh-install commands. |
+| [E2E.md](./E2E.md)                                                    | Playwright critical flows: seeded accounts, environment, local run and what is not automated. |
 | [src/components/layout/README.md](../src/components/layout/README.md) | Letterhead, brand marks and org-switcher rules for the layout shell.                    |
 | [public/brand/orgs/README.md](../public/brand/orgs/README.md)         | Org mark convention and how to add one.                                                 |
 | [mobile/android/README.md](../mobile/android/README.md)               | Build and signing rules for the WebView APK.                                            |
@@ -79,13 +111,14 @@ disagree, the guide is wrong.
 ## Current scripts
 
 `package.json` scripts are the supported entry points (`dev`, `build`, `start`, `lint`,
-`typecheck`, `format`, `test`, `test:watch`, `test:rls`, `bootstrap:admin`). The files
-below are the kept helpers; anything not listed here was a one-off and lives in git
-history.
+`typecheck`, `format`, `test`, `test:watch`, `test:rls`, `test:e2e`, `test:e2e:list`,
+`bootstrap:admin`). The files below are the kept helpers; anything not listed here was
+a one-off and lives in git history.
 
 | Script                                                                                                                                                                                     | Purpose                                                                                  |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
 | [scripts/apply-sql.mjs](../scripts/apply-sql.mjs)                                                                                                                                          | Apply raw migration SQL when the Supabase CLI is not linked.                             |
+| [scripts/build-baseline.mjs](../scripts/build-baseline.mjs)                                                                                                                                | Build and statically check `supabase/baseline/` (`--check`, `--dry-run`, `--generate`).  |
 | [scripts/bootstrap-superadmin.mjs](../scripts/bootstrap-superadmin.mjs)                                                                                                                    | Create the first super administrator (`npm run bootstrap:admin`).                        |
 | [scripts/promote-admin.mjs](../scripts/promote-admin.mjs)                                                                                                                                  | Promote an existing auth user to `super_admin`.                                          |
 | [scripts/bulk-create-students.mjs](../scripts/bulk-create-students.mjs)                                                                                                                    | Idempotent roster import that creates scholar accounts and invitations.                  |

@@ -46,9 +46,16 @@ export interface NotificationListProps {
   filter: string
   /** Unread count across all categories, for the "mark all" control. */
   unreadCount: number
+  /** Keyset link for the next page, or null on the last page. */
+  olderHref?: string | null
 }
 
-export function NotificationList({ items, filter, unreadCount }: NotificationListProps) {
+export function NotificationList({
+  items,
+  filter,
+  unreadCount,
+  olderHref,
+}: NotificationListProps) {
   const router = useRouter()
   const [busyId, setBusyId] = useState<string | null>(null)
   const [markingAll, setMarkingAll] = useState(false)
@@ -105,9 +112,7 @@ export function NotificationList({ items, filter, unreadCount }: NotificationLis
     <section className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-[12px] text-ink-400">
-          {items.length === 0
-            ? 'No notifications match this filter.'
-            : `${items.length} shown${filter === 'unread' ? ' (unread only)' : ''}`}
+          {NOTIFICATIONS_COPY.shown(items.length, filter === 'unread')}
         </p>
 
         {unread > 0 ? (
@@ -124,7 +129,10 @@ export function NotificationList({ items, filter, unreadCount }: NotificationLis
       </div>
 
       {error ? (
-        <p role="alert" className="border-l-2 border-danger bg-danger-soft/40 px-3 py-2 text-[12px] text-danger">
+        <p
+          role="alert"
+          className="border-l-2 border-danger bg-danger-soft/40 px-3 py-2 text-[12px] text-danger"
+        >
           {error}
         </p>
       ) : null}
@@ -142,7 +150,10 @@ export function NotificationList({ items, filter, unreadCount }: NotificationLis
           {items.map((item) => {
             const unread = item.read_at === null
             return (
-              <li key={item.id} className={cn('px-4 py-4 sm:px-5', unread && 'bg-gold-50/30')}>
+              <li
+                key={item.id}
+                className={cn('px-4 py-4 sm:px-5', unread && 'bg-gold-50/30')}
+              >
                 <div className="flex items-start gap-3">
                   <span
                     aria-hidden="true"
@@ -153,7 +164,7 @@ export function NotificationList({ items, filter, unreadCount }: NotificationLis
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                      <p className="text-[14px] font-medium leading-snug text-ink">
+                      <p className="text-[14px] leading-snug font-medium text-ink">
                         {item.title}
                       </p>
                       <span className="text-stamp text-ink-300">
@@ -204,6 +215,18 @@ export function NotificationList({ items, filter, unreadCount }: NotificationLis
           })}
         </ul>
       )}
+
+      {items.length > 0 && olderHref ? (
+        <div className="flex justify-center pt-1">
+          <Link
+            href={olderHref}
+            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+            rel="prev"
+          >
+            {NOTIFICATIONS_COPY.loadOlder}
+          </Link>
+        </div>
+      ) : null}
     </section>
   )
 }

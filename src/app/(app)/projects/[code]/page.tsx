@@ -36,13 +36,21 @@ export default async function ProjectDetailPage({
   const { code } = await params
   const supabase = await createClient()
 
-  const { data: project } = await supabase
+  // Codes are unique per org (0069). Resolve the code inside the active org so
+  // two orgs may both run a project called the same thing without one URL
+  // opening the other org's project. A platform super admin has no active org
+  // and only an unambiguous code resolves.
+  const baseQuery = supabase
     .from('projects')
     .select(
       'id, code, title, agency, sanctioned_amount, starts_on, ends_on, status, pi_id, description',
     )
     .eq('code', code.toUpperCase())
-    .maybeSingle()
+
+  const { data: project } = await (session.orgId
+    ? baseQuery.eq('org_id', session.orgId)
+    : baseQuery
+  ).maybeSingle()
 
   if (!project) notFound()
 

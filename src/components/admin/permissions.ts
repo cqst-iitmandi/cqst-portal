@@ -23,10 +23,12 @@ import type { AdminActorShape, AdminTargetShape } from './types'
  *   except transfer-only `chair`, never self) and `chair` (roles strictly below
  *   `chair` on non-`super_admin` targets, never self). `office` CANNOT grant or
  *   revoke roles.
- * - `office` manages account status moderation (hold/block/activate below
- *   `super_admin`) and atomic chair transfer (`transferChair`).
- *   `profiles_update_admin` still excludes `office`, so status writes by
- *   `office` use the service-role client after explicit checks.
+ * - `office` manages account status moderation (hold/block/activate/alumni
+ *   below `super_admin`) and atomic chair transfer (`transferChair`). It may not
+ *   act on the chair (the org's final authority) and cannot suspend: suspension
+ *   is platform-only. `profiles_update_admin` excludes `office`, so the status
+ *   write goes through `public.set_account_status()` (0066), which applies the
+ *   same rules in the database.
  *
  * Org scope: rank alone is not authority across organisations. When the caller
  * supplies seat state (`isOrgOffice` / `isOrgChair`) it decides who is office or
@@ -163,7 +165,7 @@ function isAdminAccount(target: AdminTargetShape): boolean {
 }
 
 function isChairAccount(target: AdminTargetShape): boolean {
-  return target.roles.includes('chair')
+  return target.isChairHolder === true || target.roles.includes('chair')
 }
 
 /**
@@ -186,37 +188,15 @@ function sharesOrg(
 }
 
 /**
- * Like `sharesOrg`, but the actor must hold office/chair authority in one of
- * the target's orgs — membership alone is not enough to move a seat.
- */
-function managesTargetOrg(
-  actor: AdminActorWithOrgs,
-  target: AdminTargetWithOrgs,
-): boolean {
-  if (isSuperAdmin(actor)) return true
-
-  const authority = actor.orgs
-  if (authority) {
-    const managed = new Set([...authority.officeOrgIds, ...authority.chairOrgIds])
-    return orgsOverlap([...managed], target.orgIds)
-  }
-
-  if (hasSeatFacts(actor)) {
-    return actor.isOrgOffice === true || actor.isOrgChair === true
-  }
-
-  return actor.roles.includes('office')
-}
-
-/**
  * Status changes.
  *
- * - Nobody may change their own status.
- * - Super admin: any status, any account.
- * - Office: any status below super_admin (including the chair), in its org(s).
- * - Chair: hold/release a non-admin account only; never block, never touch an
- *   administrator or another chair. Releasing is limited to an existing hold so
- *   a chair cannot undo the office's block.
+ * - Nobody may change their own status; `alumni` is terminal.
+ * - Super admin: any status, any account (the last-super-admin guard still runs).
+ * - Office: any status below super_admin except the chair, which is the org's
+ *   final authority and needs a super_admin. `suspended` is platform-only.
+ * - Chair: hold/release a non-admin, non-chair account only. Releasing is
+ *   limited to an existing hold so a chair cannot undo the office's block.
+ * - `alumni` starts from `active` only (the RPC also refuses while a seat is held).
  */
 export function canSetStatus(
   actor: AdminActorWithOrgs,
@@ -224,11 +204,22 @@ export function canSetStatus(
   status: AccountStatus,
 ): boolean {
   if (actor.id === target.id) return false
+  if (target.status === 'alumni') return false
+  // `alumni` is a graduation of a live account, never a rescue from a hold or
+  // a block. The RPC applies the same rule for every actor, including the SA.
+  if (status === 'alumni' && target.status !== 'active') return false
   if (!sharesOrg(actor, target)) return false
 
   if (isSuperAdmin(actor)) return true
 
-  if (officeAuthority(actor, target)) return !isAdminAccount(target)
+  // Suspension is a platform decision, not an office one.
+  if (status === 'suspended') return false
+
+  if (officeAuthority(actor, target)) {
+    if (isAdminAccount(target) || isChairAccount(target)) return false
+    if (status === 'alumni') return target.status === 'active'
+    return true
+  }
 
   if (chairAuthority(actor, target)) {
     if (isAdminAccount(target) || isChairAccount(target)) return false
@@ -251,6 +242,7 @@ export function canGrant(
   role: RoleKey,
 ): boolean {
   if (actor.id === target.id) return false
+  if (target.status === 'alumni') return false
   if (role === 'chair') return false
   if (!sharesOrg(actor, target)) return false
 
@@ -273,9 +265,10 @@ export function canRevoke(
 }
 
 /**
- * Chair transfer. Office or chair of the target's org, or a platform super
- * admin; the chair cannot move its own role, and the outgoing holder never sees
- * the control on themselves. The target must be active, hold the professor role
+ * Chair transfer. The live chair of the target's org, or a platform super
+ * admin; an office seat may not install a chair above its own authority (0071).
+ * The chair cannot move its own role, and the outgoing holder never sees the
+ * control on themselves. The target must be active, hold the professor role
  * (the chair is drawn from the faculty) and must not already hold chair.
  */
 export function canTransferChair(
@@ -286,9 +279,8 @@ export function canTransferChair(
   if (target.status !== 'active' || isChairAccount(target) || isAdminAccount(target)) return false
   if (!target.roles.includes('prof')) return false
   if (!sharesOrg(actor, target)) return false
-  if (!managesTargetOrg(actor, target)) return false
 
-  return true
+  return chairAuthority(actor, target)
 }
 
 export function accountCapabilities(
@@ -301,6 +293,8 @@ export function accountCapabilities(
     canActivate: canSetStatus(actor, target, 'active'),
     canHold: canSetStatus(actor, target, 'on_hold'),
     canBlock: canSetStatus(actor, target, 'blocked'),
+    canSuspend: canSetStatus(actor, target, 'suspended'),
+    canAlumni: canSetStatus(actor, target, 'alumni'),
     grantableRoles,
     revocableRoles: grantableRoles.filter(
       (role) => target.roles.includes(role) && canRevoke(actor, target, role),
@@ -314,6 +308,8 @@ export function hasAccountActions(capabilities: AccountCapabilities): boolean {
     capabilities.canActivate ||
     capabilities.canHold ||
     capabilities.canBlock ||
+    capabilities.canSuspend ||
+    capabilities.canAlumni ||
     capabilities.grantableRoles.length > 0 ||
     capabilities.revocableRoles.length > 0 ||
     capabilities.canTransferChair

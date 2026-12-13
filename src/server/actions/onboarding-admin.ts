@@ -11,11 +11,13 @@ import {
   isFacultyRole,
   needsLinuxAccount,
   orgMemberTypeForRole,
+  projectMemberRoleForApplication,
   roleLabel,
 } from '@/lib/onboarding'
 import { isPrivileged, isRoleKey } from '@/lib/rbac'
 import { encryptField } from '@/lib/secure-fields'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { canManageOrg } from '@/server/auth/authority'
 import { requirePageAccess } from '@/server/auth/guard'
 import type { SessionUser } from '@/server/auth/session'
 import { getEmailProvider } from '@/server/email'
@@ -33,12 +35,19 @@ import {
   PUBLIC_ONBOARDING_TOGGLE_DENIAL,
   APPROVAL_LEASE_MS,
 } from '@/server/services/onboarding-admin-policy'
+import { writeAuditRow, type AuditClient } from '@/server/services/audit-writer'
+import {
+  orgIdFilterFor,
+  sessionMayAdministerOrg,
+  withOrgId,
+} from '@/server/services/org-scope'
 import {
   buildProvisioningScript,
   validateLinuxUsername,
   validateSshPublicKey,
 } from '@/server/services/provisioning'
 import type {
+  Json,
   OnboardingApplicationRow,
   ProfileRow,
   ProfileStatus,
@@ -88,6 +97,59 @@ const expireSchema = z.object({
 
 type AdminGate = { ok: true; session: SessionUser } | { ok: false; message: string }
 
+/** True when this actor may read or decide the application's org (0060). */
+function mayDecideApplication(session: SessionUser, rowOrgId: string | null): boolean {
+  // `sessionMayAdministerOrg` carries the seat rule, the platform super_admin
+  // exemption and the pre-0045 legacy bridge in one place.
+  return sessionMayAdministerOrg(session, rowOrgId)
+}
+
+/** The org predicate for the service-role application read; `undefined` = all. */
+function onboardingOrgFilter(session: SessionUser): string[] | undefined {
+  return orgIdFilterFor(session)
+}
+
+const OTHER_ORG_DENIAL =
+  'That application belongs to another organisation. Ask its office to decide it.'
+
+/**
+ * Append the office decision to the audit ledger.
+ *
+ * 0060 revoked direct `authenticated` inserts and shipped `public.write_audit`,
+ * so the row goes through the RPC. Only an absent RPC (a pre-0060 database)
+ * falls back to the legacy insert inside `writeAuditRow`.
+ */
+async function writeOnboardingAudit(
+  actor: SessionUser,
+  input: {
+    action: string
+    entityId: string | null
+    entityType?: string
+    before?: Json
+    after: Json
+    orgId?: string | null
+  },
+): Promise<void> {
+  const user = (await createClient()) as unknown as AuditClient
+  const admin = createAdminClient() as unknown as AuditClient
+
+  const ok = await writeAuditRow(
+    {
+      actorId: actor.id,
+      actorRole: actor.primaryRole,
+      action: input.action,
+      entityType: input.entityType ?? 'onboarding_application',
+      entityId: input.entityId,
+      before: input.before,
+      after: input.after,
+      orgId: input.orgId,
+    },
+    { user, admin },
+  )
+
+  if (!ok) console.error(`onboarding audit write failed: ${input.action}`)
+}
+
 /** Mirrors `hasRequiredAal` in accounts.ts: privileged roles need aal2. */
 async function hasRequiredAal(session: SessionUser): Promise<boolean> {
   if (session.mfaRequired !== undefined) {
@@ -111,14 +173,10 @@ async function requireOnboardingStaff(
 
   // Seat authority, not rank: once an org has a live seat the legacy global
   // grant stops administering it (`0045` §4). A platform super_admin stays
-  // outside the org plane.
-  const platformAdmin = session.roles.includes('super_admin')
-  const orgAdmin = session.orgs.some((org) => org.office || org.chair)
-  const legacyAdmin =
-    session.orgs.length === 0 &&
-    session.orgId === null &&
-    session.roles.some((role) => role === 'office' || role === 'chair')
-  if (!platformAdmin && !orgAdmin && !legacyAdmin) {
+  // outside the org plane. `canManageOrg()` reads the same session flags as
+  // `app.can_manage_org()`; the old local branch required `orgId === null`,
+  // which never happens for a normal account (audit 04 M5).
+  if (!canManageOrg(session)) {
     return {
       ok: false,
       message: 'Only the office, the chair or an administrator may decide applications.',
@@ -464,10 +522,15 @@ export async function approveOnboardingApplication(
 
   const admin = createAdminClient()
   const { applicationId, note } = parsed.data
-  const { row, error: loadError } = await loadOnboardingApplication(applicationId)
+  const { row, error: loadError } = await loadOnboardingApplication(applicationId, {
+    orgIds: onboardingOrgFilter(gate.session),
+  })
 
   if (loadError) return { ok: false, message: loadError }
   if (!row) return { ok: false, message: 'That application could not be found.' }
+  if (!mayDecideApplication(gate.session, row.org_id)) {
+    return { ok: false, message: OTHER_ORG_DENIAL }
+  }
 
   if (row.status !== 'office_review') {
     return {
@@ -783,8 +846,9 @@ export async function approveOnboardingApplication(
     // ── Org membership ────────────────────────────────────────────────────────
     // A profile home org is not authority; `org_memberships` is. Recording the
     // membership here is what lets the new account read its org under RLS and
-    // hold a seat later. A failure is a warning: the account is already usable
-    // through the legacy home-org fallback.
+    // hold a seat later. A new account must get one (audit 04 M5); a 23505 means
+    // the account already has an active membership in this org, which is the
+    // same outcome. Any other failure aborts and compensates.
     if (orgId) {
       const { data: currentPrimary } = await admin
         .from('org_memberships')
@@ -809,12 +873,17 @@ export async function approveOnboardingApplication(
       if (insertedMembership) {
         membershipInsertedId = insertedMembership.id
       } else if (membershipError && membershipError.code !== '23505') {
-        warnings.push(stepError(membershipError, 'Org membership') ?? '')
+        return {
+          ok: false,
+          message: `The account was not created: its organisation membership could not be recorded (${membershipError.message}).`,
+        }
       }
     } else {
-      warnings.push(
-        'No organisation was recorded; assign one before the account can act in an org.',
-      )
+      return {
+        ok: false,
+        message:
+          'The account was not created: no organisation was recorded for this application.',
+      }
     }
 
     // The directory shows a public avatar; the record copy stays in `documents`.
@@ -971,15 +1040,23 @@ export async function approveOnboardingApplication(
 
       if (row.project_id) {
         const { error } = await admin.from('project_members').upsert(
-          {
-            project_id: row.project_id,
-            user_id: userId,
-            member_role: 'staff',
-            status: 'active',
-            joined_on: row.joined_on ?? today,
-            approved_by: gate.session.id,
-            approved_at: now,
-          },
+          withOrgId(
+            {
+              project_id: row.project_id,
+              user_id: userId,
+              // A JRF/SRF/RA is not generic project staff (audit 04 M10).
+              member_role: projectMemberRoleForApplication({
+                roleKey: row.role_key,
+                fundingSource: row.funding_source,
+                academicRank: row.academic_rank,
+              }),
+              status: 'active',
+              joined_on: row.joined_on ?? today,
+              approved_by: gate.session.id,
+              approved_at: now,
+            },
+            orgId,
+          ) as TablesInsert<'project_members'>,
           { onConflict: 'project_id,user_id' },
         )
         if (error) warnings.push(stepError(error, 'Project membership') ?? '')
@@ -988,13 +1065,20 @@ export async function approveOnboardingApplication(
       const taGuideId = row.ta_guide_id ?? row.guide_id
 
       if (taGuideId) {
-        const { error } = await admin.from('ta_guide_history').insert({
-          scholar_id: userId,
-          ta_guide_id: taGuideId,
-          effective_from: today,
-          changed_by: gate.session.id,
-          reason: 'Initial onboarding',
-        })
+        const { error } = await admin.from('ta_guide_history').insert(
+          // The application's org, not the approver's default: 0060 put this
+          // table in the org plane and a child row must follow its parent.
+          withOrgId(
+            {
+              scholar_id: userId,
+              ta_guide_id: taGuideId,
+              effective_from: today,
+              changed_by: gate.session.id,
+              reason: 'Initial onboarding',
+            },
+            orgId,
+          ) as TablesInsert<'ta_guide_history'>,
+        )
         if (error) warnings.push(stepError(error, 'TA guide history') ?? '')
       }
     }
@@ -1013,11 +1097,14 @@ export async function approveOnboardingApplication(
 
       if (committeeKind) {
         const { error } = await admin.from('scholar_committees').upsert(
-          {
-            scholar_id: userId,
-            kind: committeeKind,
-            created_by: gate.session.id,
-          },
+          withOrgId(
+            {
+              scholar_id: userId,
+              kind: committeeKind,
+              created_by: gate.session.id,
+            },
+            orgId,
+          ) as TablesInsert<'scholar_committees'>,
           { onConflict: 'scholar_id,kind', ignoreDuplicates: true },
         )
         if (error) warnings.push(stepError(error, 'Committee shell') ?? '')
@@ -1039,21 +1126,35 @@ export async function approveOnboardingApplication(
         warnings.push('The project list could not be read; create the projects by hand.')
       } else {
         for (const project of parsedProjects.data) {
-          const { data: existing } = await admin
+          // `projects.code` is unique **per org** (0069), so the lookup must
+          // carry the application's org. Without it a code that exists in
+          // another org looks taken and the applicant's project is skipped. A
+          // row with no org (a pre-0045 application, platform path) keeps the
+          // global lookup.
+          let existingQuery = admin
             .from('projects')
             .select('id')
             .eq('code', project.code)
-            .maybeSingle()
+          if (orgId) existingQuery = existingQuery.eq('org_id', orgId)
+          const { data: existing } = await existingQuery.maybeSingle()
 
           if (existing) continue
 
-          const { error } = await admin.from('projects').insert({
-            code: project.code,
-            title: project.title,
-            agency: project.agency ?? null,
-            pi_id: userId,
-            status: 'active',
-          })
+          const { error } = await admin.from('projects').insert(
+            // A project created while approving an application is the new
+            // member's project in the application's org (0060 §1), never the
+            // approver's default org.
+            withOrgId(
+              {
+                code: project.code,
+                title: project.title,
+                agency: project.agency ?? null,
+                pi_id: userId,
+                status: 'active',
+              },
+              orgId,
+            ) as TablesInsert<'projects'>,
+          )
           if (error) warnings.push(stepError(error, `Project ${project.code}`) ?? '')
         }
       }
@@ -1101,17 +1202,24 @@ export async function approveOnboardingApplication(
           if (error) warnings.push(stepError(error, 'Provisioning record') ?? '')
           else provisioningStatus = 'scripted'
         } else {
-          const { error } = await admin.from('server_provisioning').insert({
-            user_id: userId,
-            application_id: row.id,
-            linux_username: row.linux_username,
-            ssh_public_key: row.ssh_public_key,
-            compute_tier: row.compute_tier,
-            requested_resources: row.requested_resources,
-            tools: row.tools,
-            status: 'scripted',
-            script,
-          })
+          const { error } = await admin.from('server_provisioning').insert(
+            // The provisioning row belongs to the application's org, not to the
+            // approver's default (0060 §1 keeps `linux_username` global).
+            withOrgId(
+              {
+                user_id: userId,
+                application_id: row.id,
+                linux_username: row.linux_username,
+                ssh_public_key: row.ssh_public_key,
+                compute_tier: row.compute_tier,
+                requested_resources: row.requested_resources,
+                tools: row.tools,
+                status: 'scripted',
+                script,
+              },
+              orgId,
+            ) as TablesInsert<'server_provisioning'>,
+          )
 
           if (error) warnings.push(stepError(error, 'Provisioning record') ?? '')
           else provisioningStatus = 'scripted'
@@ -1141,6 +1249,9 @@ export async function approveOnboardingApplication(
         provisioning_status: provisioningStatus,
         approval_claim_at: null,
         approval_claim_by: null,
+        // The mailed invitation is spent once the office records a decision.
+        guide_token: null,
+        guide_token_expires_at: null,
       })
       .eq('id', row.id)
       .eq('status', 'office_review')
@@ -1166,27 +1277,20 @@ export async function approveOnboardingApplication(
     leaseHeld = false
     approved = true
 
-    await admin
-      .from('audit_log')
-      .insert({
-        actor_id: gate.session.id,
-        actor_role: gate.session.primaryRole,
-        action: 'onboarding.approve',
-        entity_type: 'onboarding_application',
-        entity_id: row.id,
-        before: { status: row.status, office_decision: row.office_decision },
-        after: {
-          status: 'approved',
-          ref: row.ref,
-          role_key: row.role_key,
-          user_id: userId,
-          provisioning: provisioningStatus,
-          note: note ?? null,
-        },
-      })
-      .then(({ error }) => {
-        if (error) console.error('onboarding.approve audit write failed:', error.message)
-      })
+    await writeOnboardingAudit(gate.session, {
+      action: 'onboarding.approve',
+      entityId: row.id,
+      before: { status: row.status, office_decision: row.office_decision },
+      after: {
+        status: 'approved',
+        ref: row.ref,
+        role_key: row.role_key,
+        user_id: userId,
+        provisioning: provisioningStatus,
+        note: note ?? null,
+      },
+      orgId,
+    })
 
     // ── Mail (best effort: the account and decision are already stored) ───────
     const ref = applicationRef(row)
@@ -1283,10 +1387,15 @@ export async function rejectOnboardingApplication(
 
   const admin = createAdminClient()
   const { applicationId, note } = parsed.data
-  const { row, error: loadError } = await loadOnboardingApplication(applicationId)
+  const { row, error: loadError } = await loadOnboardingApplication(applicationId, {
+    orgIds: onboardingOrgFilter(gate.session),
+  })
 
   if (loadError) return { ok: false, message: loadError }
   if (!row) return { ok: false, message: 'That application could not be found.' }
+  if (!mayDecideApplication(gate.session, row.org_id)) {
+    return { ok: false, message: OTHER_ORG_DENIAL }
+  }
 
   // The same lease the approve action takes (H3). Without this, a reject could
   // land between an approval's claim and its final update, leaving a live
@@ -1311,6 +1420,8 @@ export async function rejectOnboardingApplication(
       office_note: note,
       decided_by: gate.session.id,
       decided_at: now,
+      guide_token: null,
+      guide_token_expires_at: null,
     })
     .eq('id', row.id)
     .eq('status', row.status)
@@ -1327,21 +1438,13 @@ export async function rejectOnboardingApplication(
     }
   }
 
-  await admin
-    .from('audit_log')
-    .insert({
-      actor_id: gate.session.id,
-      actor_role: gate.session.primaryRole,
-      action: 'onboarding.reject',
-      entity_type: 'onboarding_application',
-      entity_id: row.id,
-      before: { status: row.status, office_decision: row.office_decision },
-      after: { status: 'rejected', ref: row.ref, note },
-    })
-    .then(({ error: auditError }) => {
-      if (auditError)
-        console.error('onboarding.reject audit write failed:', auditError.message)
-    })
+  await writeOnboardingAudit(gate.session, {
+    action: 'onboarding.reject',
+    entityId: row.id,
+    before: { status: row.status, office_decision: row.office_decision },
+    after: { status: 'rejected', ref: row.ref, note },
+    orgId: row.org_id,
+  })
 
   let mailWarning: string | null = null
   try {
@@ -1388,10 +1491,14 @@ export async function releaseOnboardingApplication(
   const admin = createAdminClient()
   const { row, error: loadError } = await loadOnboardingApplication(
     parsed.data.applicationId,
+    { orgIds: onboardingOrgFilter(gate.session) },
   )
 
   if (loadError) return { ok: false, message: loadError }
   if (!row) return { ok: false, message: 'That application could not be found.' }
+  if (!mayDecideApplication(gate.session, row.org_id)) {
+    return { ok: false, message: OTHER_ORG_DENIAL }
+  }
   if (row.status === 'approved') {
     return {
       ok: false,
@@ -1422,6 +1529,8 @@ export async function releaseOnboardingApplication(
       office_note: parsed.data.note,
       decided_by: gate.session.id,
       decided_at: now,
+      guide_token: null,
+      guide_token_expires_at: null,
     })
     .eq('id', row.id)
     .eq('status', row.status)
@@ -1438,21 +1547,13 @@ export async function releaseOnboardingApplication(
     }
   }
 
-  await admin
-    .from('audit_log')
-    .insert({
-      actor_id: gate.session.id,
-      actor_role: gate.session.primaryRole,
-      action: 'onboarding.withdraw',
-      entity_type: 'onboarding_application',
-      entity_id: row.id,
-      before: { status: row.status, office_decision: row.office_decision },
-      after: { status: 'withdrawn', ref: row.ref, note: parsed.data.note },
-    })
-    .then(({ error: auditError }) => {
-      if (auditError)
-        console.error('onboarding.withdraw audit write failed:', auditError.message)
-    })
+  await writeOnboardingAudit(gate.session, {
+    action: 'onboarding.withdraw',
+    entityId: row.id,
+    before: { status: row.status, office_decision: row.office_decision },
+    after: { status: 'withdrawn', ref: row.ref, note: parsed.data.note },
+    orgId: row.org_id,
+  })
 
   revalidate(row.id)
 
@@ -1480,29 +1581,30 @@ export async function expireAbandonedApplicationsAction(
   const olderThanDays = parsed.data.olderThanDays ?? 30
 
   const admin = createAdminClient()
-  const { data: released, error } = await admin.rpc('expire_abandoned_onboarding', {
-    p_older_than: `${olderThanDays} days`,
-  })
+  // 0068: the service role bypasses RLS, so an office/chair sweeps only its
+  // active org. A platform super-admin keeps the intentional cross-tenant
+  // cleanup (the one-argument form).
+  const orgId = gate.session.isSuperAdmin ? null : gate.session.orgId
+  const { data: released, error } = orgId
+    ? await admin.rpc('expire_abandoned_onboarding', {
+        p_older_than: `${olderThanDays} days`,
+        p_org: orgId,
+      })
+    : await admin.rpc('expire_abandoned_onboarding', {
+        p_older_than: `${olderThanDays} days`,
+      })
 
   if (error) return { ok: false, message: error.message }
 
   const count = typeof released === 'number' ? released : 0
 
-  await admin
-    .from('audit_log')
-    .insert({
-      actor_id: gate.session.id,
-      actor_role: gate.session.primaryRole,
-      action: 'onboarding.expire',
-      entity_type: 'onboarding_application',
-      entity_id: null,
-      before: null,
-      after: { older_than_days: olderThanDays, released: count },
-    })
-    .then(({ error: auditError }) => {
-      if (auditError)
-        console.error('onboarding.expire audit write failed:', auditError.message)
-    })
+  await writeOnboardingAudit(gate.session, {
+    action: 'onboarding.expire',
+    entityId: null,
+    after: { older_than_days: olderThanDays, released: count, org_id: orgId },
+    // The sweep is scoped to the actor's org (0068); a platform run is org-less.
+    orgId: gate.session.orgId,
+  })
 
   revalidate()
 
@@ -1545,21 +1647,15 @@ export async function toggleOnboardingAction(
 
   if (error) return { ok: false, message: error.message }
 
-  await admin
-    .from('audit_log')
-    .insert({
-      actor_id: gate.session.id,
-      actor_role: gate.session.primaryRole,
-      action: 'onboarding.toggle',
-      entity_type: 'feature_flag',
-      entity_id: null,
-      before: null,
-      after: { key: 'onboarding.enabled', enabled: parsed.data.enabled },
-    })
-    .then(({ error: auditError }) => {
-      if (auditError)
-        console.error('onboarding.toggle audit write failed:', auditError.message)
-    })
+  await writeOnboardingAudit(gate.session, {
+    action: 'onboarding.toggle',
+    entityType: 'feature_flag',
+    entityId: null,
+    after: { key: 'onboarding.enabled', enabled: parsed.data.enabled },
+    // `feature_flags` is a platform setting, so the actor's own org is the
+    // only org this row may name.
+    orgId: gate.session.orgId,
+  })
 
   revalidate()
 
@@ -1585,11 +1681,14 @@ export async function removeOnboardingApplication(
   const admin = createAdminClient()
   const { data: row } = await admin
     .from('onboarding_applications')
-    .select('id, ref, full_name, institute_email, status, created_user_id')
+    .select('id, ref, full_name, institute_email, status, created_user_id, org_id')
     .eq('id', parsed.data.applicationId)
     .maybeSingle()
 
   if (!row) return { ok: false, message: 'That application could not be found.' }
+  if (!mayDecideApplication(gate.session, row.org_id)) {
+    return { ok: false, message: OTHER_ORG_DENIAL }
+  }
 
   // Storage objects are deliberately left in place: the database record is the
   // index, and deleting files would make a mistake unrecoverable.
@@ -1597,27 +1696,19 @@ export async function removeOnboardingApplication(
 
   if (error) return { ok: false, message: error.message }
 
-  await admin
-    .from('audit_log')
-    .insert({
-      actor_id: gate.session.id,
-      actor_role: gate.session.primaryRole,
-      action: 'onboarding.remove',
-      entity_type: 'onboarding_application',
-      entity_id: row.id,
-      before: {
-        ref: row.ref,
-        full_name: row.full_name,
-        institute_email: row.institute_email,
-        status: row.status,
-        created_user_id: row.created_user_id,
-      },
-      after: null,
-    })
-    .then(({ error: auditError }) => {
-      if (auditError)
-        console.error('onboarding.remove audit write failed:', auditError.message)
-    })
+  await writeOnboardingAudit(gate.session, {
+    action: 'onboarding.remove',
+    entityId: row.id,
+    before: {
+      ref: row.ref,
+      full_name: row.full_name,
+      institute_email: row.institute_email,
+      status: row.status,
+      created_user_id: row.created_user_id,
+    },
+    after: null,
+    orgId: row.org_id,
+  })
 
   revalidate()
 

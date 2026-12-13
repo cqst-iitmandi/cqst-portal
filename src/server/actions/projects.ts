@@ -287,14 +287,21 @@ export async function createProject(input: unknown): Promise<CreateProjectResult
 
   const code = data.code.toUpperCase()
 
-  const { data: duplicate } = await supabase
-    .from('projects')
-    .select('id')
-    .eq('code', code)
-    .maybeSingle()
+  // Codes are unique per org (0069), so the pre-check is scoped to the org the
+  // insert will land in. A platform super admin has no active org; the column
+  // default picks CQST for them, so the unique index is left to answer and the
+  // 23505 branch below reports the duplicate.
+  if (session.orgId) {
+    const { data: duplicate } = await supabase
+      .from('projects')
+      .select('id')
+      .eq('code', code)
+      .eq('org_id', session.orgId)
+      .maybeSingle()
 
-  if (duplicate) {
-    return { ok: false, message: `A project with the code ${code} already exists.` }
+    if (duplicate) {
+      return { ok: false, message: `A project with the code ${code} already exists.` }
+    }
   }
 
   // `projects_insert` (0015_rbac_and_ordinance_alignment.sql) admits centre staff
