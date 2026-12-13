@@ -1,10 +1,10 @@
 # Migration cleanup plan (0001 → 0047)
 
-Status: **plan plus implementation.** The audit below is unchanged. Section 8
-records what shipped on `fix/deep-audit-p0` — the generator, the
-`supabase/baseline/` path, the static checks and this documentation — and what is
-still pending (the snapshot itself, which waits for a frozen head). No existing
-migration was edited, renamed, renumbered or deleted for this work.
+Status: **plan plus implementation and snapshot.** The audit below is unchanged.
+Section 8 records what shipped on `fix/deep-audit-p0` - the generator, the
+`supabase/baseline/` snapshot at head `0077`, the static checks and this
+documentation. No existing migration was edited, renamed, renumbered or deleted
+for this work.
 
 Branch audited: `feature/cqst-standalone`, head commit `25fe99d`
 (`feat: multi-org session, PI/guide authority, freeze enforcement, org admin fixes`).
@@ -831,7 +831,7 @@ part of this document that describes code in the tree.
 | --- | --- |
 | `supabase/baseline/` | The snapshot path. `README.md` documents the workflow; `0001_schema.sql`, `0002_seed_reference.sql` and `MANIFEST.json` are generated into it. |
 | `scripts/build-baseline.mjs` | One script, three modes: `--check` (static, no database), `--dry-run` (checks plus the exact commands), `--generate` (builds the snapshot). |
-| `docs/MIGRATION_CLEANUP.md` | This section: commands, evidence, pending status and the drift rules. |
+| `docs/MIGRATION_CLEANUP.md` | This section: commands, evidence, generated snapshot and the drift rules. |
 
 No migration was touched. `supabase/migrations/` and `supabase/seed.sql` are
 byte-identical to the chain the plan audited apart from other work on the same
@@ -870,9 +870,9 @@ The dump contains only `public` and `app`; the shim never reaches the artifact.
 
 ### 8.3 Checks (requirement: a fresh install cannot be missing a seed)
 
-`--check` runs without a database. With a baseline present it validates the
-snapshot; while the baseline is pending it validates the sources, so the rule is
-enforced today rather than only after generation.
+`--check` runs without a database. With the generated baseline present it
+validates the snapshot against the migration directory, so head drift fails
+before a snapshot can be used.
 
 | Check | Failure mode it prevents |
 | --- | --- |
@@ -944,26 +944,28 @@ two competing schemas.
 - `migration repair` is only for a database that has just been built from the
   baseline; it must never be used to hide a failed apply on an existing one.
 
-### 8.7 Generation is pending
+### 8.7 The snapshot is generated (head `0077`)
 
-The snapshot is **not committed**, because the cut rule in §3.5 is not met: the
-head is not frozen. While this ran, `0045`, `0046` and `0061`–`0067` were still
-uncommitted, and `0058` changed between two runs — the fingerprint guard caught
-it. A snapshot cut from that state would describe a tree that no commit contains.
-
-The generator itself is verified. At head `0066` it produced a baseline that,
-applied to a **second** empty database, reproduced the chain exactly:
+The cut rule in §3.5 is met: `bae308c` froze the tree at head `0077`, and
+`node scripts/build-baseline.mjs --generate` produced
+`supabase/baseline/0001_schema.sql`, `0002_seed_reference.sql` and
+`MANIFEST.json` from a throwaway database on the same cluster. The generated
+baseline was applied to a second empty database and reproduced the chain:
 
 | Measure | Chain | Baseline |
 | --- | --- | --- |
 | `public` tables | 94 | 94 |
-| policies | 316 | 316 |
-| `app` + `public` functions | 473 | 473 |
+| policies | 317 | 317 |
+| `app` + `public` functions | 482 | 482 |
 | rooms | 2 | 2 |
 | `org_units` with `code = 'CQST'` | 1 | 1 |
 | roles / leave types / settings / flags | 15 / 10 / 30 / 10 | 15 / 10 / 30 / 10 |
 | tables without `ENABLE`+`FORCE` RLS | 0 | 0 |
 | retired objects (`guard_one_live_chair`, …) | 0 | 0 |
+
+`--check` is now strict: it compares the recorded head to the migration
+directory and fails on drift. Regenerate only after a new frozen commit; never
+hand-edit the snapshot.
 
 To finish, once the head is committed:
 

@@ -1,11 +1,11 @@
 # `supabase/baseline/` — squashed schema for fresh installs
 
-**Status: pending.** The generator and its checks are in place, but no snapshot is
-committed yet. The baseline may only be cut from a **frozen, committed** migration
-head ([MIGRATION_CLEANUP.md](../../docs/MIGRATION_CLEANUP.md) §3.5); the head moved
-from `0047` into the `0060s` while this tooling was written, and the newest
-migrations plus the `0045`/`0046` fixes were still uncommitted (see §8 of that
-document). `--check` always prints the live head.
+**Status: generated at head `0077`** (commit `bae308c`). `0001_schema.sql`,
+`0002_seed_reference.sql` and `MANIFEST.json` are committed; the baseline was
+applied to a second empty database and reproduced the chain exactly (94 tables,
+317 policies, 482 functions). The snapshot may only be cut from a **frozen,
+committed** migration head ([MIGRATION_CLEANUP.md](../../docs/MIGRATION_CLEANUP.md)
+§3.5); `--check` now fails on head drift. Regenerate only after a new commit.
 
 ## What this directory is
 
