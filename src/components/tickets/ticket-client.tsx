@@ -85,7 +85,11 @@ export function NewTicketForm() {
           placeholder="Provide details, location, or suggested improvement"
         />
       </div>
-      {error ? <p className="text-[12px] text-danger">{error}</p> : null}
+      {error ? (
+        <p role="alert" className="text-[12px] text-danger">
+          {error}
+        </p>
+      ) : null}
       <Button type="submit" disabled={pending}>
         {pending ? 'Submitting…' : 'Submit ticket'}
       </Button>

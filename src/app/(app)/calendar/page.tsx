@@ -27,6 +27,7 @@ import { CALENDAR_SOURCE_STYLES } from '@/components/calendar/sources'
 import { WeekGrid } from '@/components/calendar/week-grid'
 import { buttonVariants } from '@/components/ui/button'
 import { CircuitRule } from '@/components/ui/circuit-rule'
+import { InlineError } from '@/components/ui/inline-error'
 import { cn } from '@/lib/utils'
 import { hasAnyRole, requirePageAccess } from '@/server/auth/guard'
 import { loadCalendarItems } from '@/server/queries/calendar'
@@ -87,16 +88,24 @@ export default async function CalendarPage({
         ? addDays(weekStart, 7)
         : addDays(anchor, AGENDA_DAYS)
 
-  const items = await loadCalendarItems({
-    viewerId: session.id,
-    roles: session.roles,
-    window: {
-      startKey: windowStartKey,
-      endKey: windowEndKey,
-      startIso: new Date(dateKeyMs(windowStartKey)).toISOString(),
-      endIso: new Date(dateKeyMs(windowEndKey)).toISOString(),
-    },
-  })
+  // A failed read is an error panel, not an empty month: the grid would
+  // otherwise claim the centre has nothing scheduled (audit 08 §11).
+  let items: Awaited<ReturnType<typeof loadCalendarItems>> = []
+  let loadFailed = false
+  try {
+    items = await loadCalendarItems({
+      viewerId: session.id,
+      roles: session.roles,
+      window: {
+        startKey: windowStartKey,
+        endKey: windowEndKey,
+        startIso: new Date(dateKeyMs(windowStartKey)).toISOString(),
+        endIso: new Date(dateKeyMs(windowEndKey)).toISOString(),
+      },
+    })
+  } catch {
+    loadFailed = true
+  }
 
   const personalCount = items.filter((item) => item.private).length
 
@@ -234,7 +243,13 @@ export default async function CalendarPage({
         </div>
       ) : null}
 
-      {view === 'month' ? (
+      {loadFailed ? (
+        <InlineError
+          title="The calendar could not be loaded"
+          description="Your entries are safe; this view just could not be read. Try the same period again."
+          retryHref={href(view, anchor)}
+        />
+      ) : view === 'month' ? (
         <MonthGrid
           weeks={weeks}
           itemsByDay={groupItemsByDay(items)}
@@ -251,7 +266,7 @@ export default async function CalendarPage({
         <AgendaList items={items} fromKey={windowStartKey} />
       )}
 
-      {view === 'month' ? (
+      {view === 'month' && !loadFailed ? (
         <p className="text-[11px] text-ink-400">
           Tap a date to open its week. Cancelled events, closed meetings, decided
           office requests and finished tasks are not shown.
@@ -260,11 +275,13 @@ export default async function CalendarPage({
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
         <p className="text-[11px] text-ink-400">
-          {items.length} {items.length === 1 ? 'entry' : 'entries'} in this period ·
-          all times IST
-          {personalCount > 0
-            ? ` · ${personalCount} personal ${personalCount === 1 ? 'entry is' : 'entries are'} visible only to you`
-            : ''}
+          {loadFailed
+            ? 'No entry count is available while the calendar cannot be read.'
+            : `${items.length} ${items.length === 1 ? 'entry' : 'entries'} in this period · all times IST${
+                personalCount > 0
+                  ? ` · ${personalCount} personal ${personalCount === 1 ? 'entry is' : 'entries are'} visible only to you`
+                  : ''
+              }`}
         </p>
         {canCreate ? (
           <Link

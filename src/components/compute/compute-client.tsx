@@ -3,7 +3,9 @@
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
+import { Field } from '@/components/ui/field'
 import { Input, Textarea } from '@/components/ui/input'
+import { Select } from '@/components/ui/select'
 import {
   cancelComputeJobAction,
   readComputeJobLogAction,
@@ -48,7 +50,9 @@ export function SubmitComputeJobForm() {
   const [memoryGb, setMemoryGb] = useState(8)
   const [estimatedHours, setEstimatedHours] = useState(2)
   const [priority, setPriority] = useState<'low' | 'normal' | 'high'>('normal')
-  const [msg, setMsg] = useState<string | null>(null)
+  const [notice, setNotice] = useState<{ tone: 'ok' | 'error'; text: string } | null>(
+    null,
+  )
 
   function applyPreset(preset: (typeof PRESETS)[number]) {
     setCpuCores(preset.cpuCores)
@@ -60,7 +64,7 @@ export function SubmitComputeJobForm() {
 
   function onSubmit(e: React.FormEvent) {
     e.preventDefault()
-    setMsg(null)
+    setNotice(null)
     startTransition(async () => {
       const res = await submitComputeJobAction({
         title,
@@ -72,12 +76,15 @@ export function SubmitComputeJobForm() {
         priority,
       })
       if (!res.ok) {
-        setMsg(res.message)
+        setNotice({ tone: 'error', text: res.message })
         return
       }
       setTitle('')
       setCommandSummary('')
-      setMsg('Computation job queued in Pueue/portal scheduler.')
+      setNotice({
+        tone: 'ok',
+        text: 'Computation job queued in Pueue/portal scheduler.',
+      })
       router.refresh()
     })
   }
@@ -177,7 +184,16 @@ export function SubmitComputeJobForm() {
         Fair-use limits enforced automatically: 75% ceiling (96/128 threads, 22/30 GiB RAM),
         `OMP_NUM_THREADS` / `MKL_NUM_THREADS` pinned, and 1 GPU job at a time.
       </p>
-      {msg ? <p className="text-[12px] text-ink-600">{msg}</p> : null}
+      {notice ? (
+        <p
+          role={notice.tone === 'ok' ? 'status' : 'alert'}
+          className={`text-[12px] ${
+            notice.tone === 'ok' ? 'text-ink-600' : 'text-danger'
+          }`}
+        >
+          {notice.text}
+        </p>
+      ) : null}
       <Button type="submit" size="sm" disabled={pending}>
         {pending ? 'Submitting…' : 'Queue HPC job'}
       </Button>
@@ -229,7 +245,10 @@ export function ComputeJobActions({
         ) : null}
       </div>
       {logText !== null ? (
-        <pre className="max-h-48 overflow-auto rounded-xs border border-line bg-paper p-2.5 font-mono text-[11px] whitespace-pre-wrap text-ink">
+        <pre
+          aria-label="Job log"
+          className="max-h-48 overflow-auto rounded-xs border border-line bg-paper p-2.5 font-mono text-[11px] whitespace-pre-wrap text-ink"
+        >
           {logText}
         </pre>
       ) : null}
@@ -273,25 +292,31 @@ export function ComputeManagerControls({
 
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <Input
-          type="datetime-local"
-          value={scheduledStart}
-          onChange={(e) => setScheduledStart(e.target.value)}
-          className="w-44 text-[12px]"
-        />
-        <select
-          value={status}
-          onChange={(e) => setStatus(e.target.value)}
-          className="rounded-xs border border-line bg-paper px-2 py-1.5 text-[12px] text-ink"
-        >
-          <option value="queued">Queued</option>
-          <option value="scheduled">Scheduled</option>
-          <option value="running">Running</option>
-          <option value="completed">Completed</option>
-          <option value="failed">Failed</option>
-          <option value="cancelled">Cancelled</option>
-        </select>
+      <div className="flex flex-wrap items-end gap-2">
+        <Field id="compute-scheduled-start" label="Scheduled start">
+          <Input
+            id="compute-scheduled-start"
+            type="datetime-local"
+            value={scheduledStart}
+            onChange={(e) => setScheduledStart(e.target.value)}
+            className="w-44 text-[12px]"
+          />
+        </Field>
+        <Field id="compute-status" label="Status">
+          <Select
+            id="compute-status"
+            value={status}
+            onChange={(e) => setStatus(e.target.value)}
+            className="w-36 text-[12px]"
+          >
+            <option value="queued">Queued</option>
+            <option value="scheduled">Scheduled</option>
+            <option value="running">Running</option>
+            <option value="completed">Completed</option>
+            <option value="failed">Failed</option>
+            <option value="cancelled">Cancelled</option>
+          </Select>
+        </Field>
         <Button size="sm" variant="outline" disabled={pending} onClick={onUpdate}>
           Update
         </Button>

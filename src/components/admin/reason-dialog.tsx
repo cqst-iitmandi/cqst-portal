@@ -1,10 +1,11 @@
 'use client'
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 
 import { Button, type ButtonVariant } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
 import { Textarea } from '@/components/ui/input'
+import { useFocusTrap } from '@/components/ui/use-focus-trap'
 import { adminCopy } from './copy'
 
 export interface ReasonDialogProps {
@@ -31,6 +32,8 @@ export function ReasonDialog({
 }: ReasonDialogProps) {
   const [reason, setReason] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useFocusTrap(dialogRef)
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -57,15 +60,18 @@ export function ReasonDialog({
       <button
         type="button"
         aria-label={adminCopy.common.close}
+        tabIndex={-1}
         onClick={onCancel}
         disabled={busy}
         className="animate-fade absolute inset-0 h-full w-full cursor-default bg-ink-900/50"
       />
 
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="reason-dialog-title"
+        aria-describedby="reason-dialog-description"
         className="animate-fade relative w-full max-w-md rounded-sm border border-line bg-surface shadow-modal"
       >
         <div className="border-b border-line px-5 py-4">
@@ -75,7 +81,12 @@ export function ReasonDialog({
           >
             {title}
           </h2>
-          <p className="mt-1 text-[12px] leading-relaxed text-ink-500">{description}</p>
+          <p
+            id="reason-dialog-description"
+            className="mt-1 text-[12px] leading-relaxed text-ink-500"
+          >
+            {description}
+          </p>
         </div>
 
         <form onSubmit={onSubmit}>

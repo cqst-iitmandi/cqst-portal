@@ -1,9 +1,10 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { StatusStamp } from '@/components/ui/stamp'
+import { useFocusTrap } from '@/components/ui/use-focus-trap'
 import { ROLES, type RoleKey } from '@/lib/rbac'
 import { adminCopy } from './copy'
 
@@ -38,6 +39,8 @@ export function RoleEditor({
   onRevoke,
 }: RoleEditorProps) {
   const roles = manageableRoles(grantableRoles, revocableRoles)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useFocusTrap(dialogRef)
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -53,15 +56,18 @@ export function RoleEditor({
       <button
         type="button"
         aria-label={adminCopy.common.close}
+        tabIndex={-1}
         onClick={onClose}
         disabled={busyRole !== null}
         className="animate-fade absolute inset-0 h-full w-full cursor-default bg-ink-900/50"
       />
 
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="role-editor-title"
+        aria-describedby="role-editor-description"
         className="animate-fade relative w-full max-w-lg rounded-sm border border-line bg-surface shadow-modal"
       >
         <div className="border-b border-line px-5 py-4">
@@ -71,7 +77,10 @@ export function RoleEditor({
           >
             {adminCopy.actions.roleEditorTitle}
           </h2>
-          <p className="mt-1 text-[12px] leading-relaxed text-ink-500">
+          <p
+            id="role-editor-description"
+            className="mt-1 text-[12px] leading-relaxed text-ink-500"
+          >
             {adminCopy.actions.roleEditorDescription}
           </p>
         </div>

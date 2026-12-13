@@ -26,6 +26,8 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 
+import { pageTitleForPath } from './page-titles'
+
 export type Role =
   | 'super_admin'
   | 'chair'
@@ -161,7 +163,7 @@ export const NAV_SECTIONS: readonly NavSection[] = [
       { href: '/admin/operations', label: 'Operations', icon: ClipboardCheck, roles: STAFF },
       { href: '/admin/audit', label: 'Audit log', icon: ShieldCheck, roles: STAFF },
       { href: '/admin/org', label: 'Seats & organisation', icon: Building2, roles: STAFF },
-      { href: '/admin/requests', label: 'Office requests', icon: ClipboardList, roles: STAFF },
+      { href: '/admin/requests', label: 'Request queue', icon: ClipboardList, roles: STAFF },
       { href: '/admin/bugs', label: 'Bug reports', icon: Bug, roles: STAFF },
       { href: '/admin/onboarding', label: 'Onboarding', icon: UserPlus, roles: STAFF },
       { href: '/admin/users/new', label: 'New account', icon: UserPlus, roles: STAFF },
@@ -223,6 +225,14 @@ function navConditionMet(
   return flags.supervision === true
 }
 
+/**
+ * The heading for a route.
+ *
+ * Nav entries win for their own paths, but a deeper page rule wins over a
+ * shallower nav entry: `/claims/new` is "Submit a claim", not "Bills", and
+ * `/admin/users/123` is "Account", not "Accounts". Without this fallback every
+ * secondary page was titled "Dashboard" (audit 08 §12).
+ */
 export function navLabelForPath(pathname: string): string | undefined {
   let match: NavItem | undefined
   for (const section of NAV_SECTIONS) {
@@ -232,5 +242,9 @@ export function navLabelForPath(pathname: string): string | undefined {
       }
     }
   }
-  return match?.label
+
+  const navDepth = match ? match.href.split('/').filter(Boolean).length : 0
+  const page = pageTitleForPath(pathname)
+  if (page && page.depth > navDepth) return page.label
+  return match?.label ?? page?.label
 }

@@ -135,6 +135,7 @@ export function RoomDayGrid({ rooms, dateKey, bookings, blocks }: RoomDayGridPro
             return (
               <div
                 key={room.id}
+                role="group"
                 className="relative border-l border-line"
                 style={{ height: BODY_HEIGHT }}
                 aria-label={`${room.name} on ${dateKey}`}

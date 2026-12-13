@@ -248,6 +248,7 @@ export function WeekGrid({ weekStartKey, items, nowMinutes, dayHref }: WeekGridP
                 'relative border-b border-l border-line',
                 isToday && 'bg-gold-50/30',
               )}
+              role="group"
               style={{ height: GRID_BODY_HEIGHT }}
               aria-label={dayLabel(day)}
             >

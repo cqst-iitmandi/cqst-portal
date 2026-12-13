@@ -7,6 +7,7 @@ import { DirectorySearch } from '@/components/directory/directory-search'
 import { PersonCard, type DirectoryPerson } from '@/components/directory/person-card'
 import { buttonVariants } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
+import { InlineError } from '@/components/ui/inline-error'
 import { createClient } from '@/lib/supabase/server'
 import { isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
 import { pluralise } from '@/lib/utils'
@@ -69,10 +70,10 @@ export default async function DirectoryPage({
   }
 
   const { data, error } = await query
-  if (error) {
-    throw new Error('The directory could not be loaded. Try again.')
-  }
-  const people: DirectoryPerson[] = data ?? []
+  // An unreadable directory must not render as "The directory is empty": the
+  // two states lead to opposite actions (audit 08 §11).
+  const readFailed = error !== null
+  const people: DirectoryPerson[] = readFailed ? [] : (data ?? [])
 
   const rolesByUser = new Map<string, RoleKey[]>()
   if (people.length > 0) {
@@ -111,8 +112,12 @@ export default async function DirectoryPage({
         </div>
 
         <p className="text-[11px] leading-relaxed text-ink-400 sm:text-right">
-          {pluralise(people.length, 'person', 'people')}
-          {people.length === ROW_CAP ? ` · first ${ROW_CAP} shown` : null}
+          {readFailed
+            ? 'Directory unavailable'
+            : pluralise(people.length, 'person', 'people')}
+          {!readFailed && people.length === ROW_CAP
+            ? ` · first ${ROW_CAP} shown`
+            : null}
         </p>
       </header>
 
@@ -129,7 +134,13 @@ export default async function DirectoryPage({
         </Suspense>
       </div>
 
-      {people.length === 0 ? (
+      {readFailed ? (
+        <InlineError
+          title="The directory could not be loaded"
+          description="No records have been changed. Try the same search again."
+          retryHref={term ? `/directory?q=${encodeURIComponent(display)}` : '/directory'}
+        />
+      ) : people.length === 0 ? (
         <EmptyState
           icon={<Users aria-hidden="true" strokeWidth={1.5} className="size-4" />}
           title={term ? `No match for “${display}”` : 'The directory is empty'}

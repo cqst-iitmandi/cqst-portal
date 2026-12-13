@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation'
 import { orgBranding } from '@/lib/branding'
 import { cn } from '@/lib/utils'
 import { navForRoles } from './nav-config'
+import { activeNavHref } from './page-titles'
 
 export interface SidebarProps {
   roles: readonly string[]
@@ -48,6 +49,13 @@ export function Sidebar({
   const org = orgBranding(orgCode)
   const orgLabel = orgName?.trim() || org.shortName
 
+  // Only the longest matching href is the current page (audit 08 §13): a plain
+  // prefix test marked both /admin and /admin/users on an account page.
+  const currentHref = activeNavHref(
+    pathname,
+    sections.flatMap((section) => section.items.map((item) => item.href)),
+  )
+
   return (
     <nav
       aria-label={`${orgLabel} portal navigation`}
@@ -58,8 +66,7 @@ export function Sidebar({
           <p className="mb-2 px-3 text-stamp text-ink-300">{section.label}</p>
           <ul className="space-y-0.5">
             {section.items.map((item) => {
-              const active =
-                pathname === item.href || pathname.startsWith(`${item.href}/`)
+              const active = item.href === currentHref
               const Icon = item.icon
 
               return (
