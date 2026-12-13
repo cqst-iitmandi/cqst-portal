@@ -22,25 +22,25 @@ organisation seat. There is no Dean/above console and no institute-wide administ
 
 ## 2. Roles and who can do what
 
-| Capability | super_admin | chair | prof | office | scholars / project staff | btech / msc / intern |
-|---|:--:|:--:|:--:|:--:|:--:|:--:|
-| Open Administration (`/admin`) | Yes | Yes | No | Yes | No | No |
-| Accounts, onboarding, student access | Yes | Yes | No | Yes | No | No |
-| Operations, audit, seats, requests, bugs | Yes | Yes | No | Yes | No | No |
-| Settings (`/admin/settings`) | Yes | No | No | No | No | No |
-| Platform console (`/admin/platform`) | Yes | No | No | No | No | No |
-| Read audit | All | CQST scope | Own actions | Own actions | No | No |
-| Raise an office request | Yes, with a CQST membership | Yes | Yes | Yes | Yes | Yes, while assigned |
-| Support an office request | Yes, with a CQST membership | Yes | Yes | Yes | Yes | Yes, while assigned |
-| Decide an office request | Yes | Yes | No | Yes | No | No |
-| Report a bug | Yes | Yes | Yes | Yes | Yes | Yes, while assigned |
-| Triage a bug | Yes | Yes | No | Yes | No | No |
-| Create/triage a ticket | Everyone can create; office/chair/super can triage | | | | | |
-| Manage resources | Yes | Yes (permission matrix) | No | No | No | No |
-| Submit a compute job | Yes | Yes | Yes | Yes | Yes | Yes |
-| Schedule compute | resources_manager, super_admin | | | | | |
-| Chat | Everyone, membership-scoped | | | | | |
-| Reference guide and install pages | Everyone | Everyone | Everyone | Everyone | Everyone | Everyone |
+| Capability                               |                    super_admin                     |          chair          |    prof     |   office    | scholars / project staff | btech / msc / intern |
+| ---------------------------------------- | :------------------------------------------------: | :---------------------: | :---------: | :---------: | :----------------------: | :------------------: |
+| Open Administration (`/admin`)           |                        Yes                         |           Yes           |     No      |     Yes     |            No            |          No          |
+| Accounts, onboarding, student access     |                        Yes                         |           Yes           |     No      |     Yes     |            No            |          No          |
+| Operations, audit, seats, requests, bugs |                        Yes                         |           Yes           |     No      |     Yes     |            No            |          No          |
+| Settings (`/admin/settings`)             |                        Yes                         |           No            |     No      |     No      |            No            |          No          |
+| Platform console (`/admin/platform`)     |                        Yes                         |           No            |     No      |     No      |            No            |          No          |
+| Read audit                               |                        All                         |       CQST scope        | Own actions | Own actions |            No            |          No          |
+| Raise an office request                  |            Yes, with a CQST membership             |           Yes           |     Yes     |     Yes     |           Yes            | Yes, while assigned  |
+| Support an office request                |            Yes, with a CQST membership             |           Yes           |     Yes     |     Yes     |           Yes            | Yes, while assigned  |
+| Decide an office request                 |                        Yes                         |           Yes           |     No      |     Yes     |            No            |          No          |
+| Report a bug                             |                        Yes                         |           Yes           |     Yes     |     Yes     |           Yes            | Yes, while assigned  |
+| Triage a bug                             |                        Yes                         |           Yes           |     No      |     Yes     |            No            |          No          |
+| Create/triage a ticket                   | Everyone can create; office/chair/super can triage |                         |             |             |                          |                      |
+| Manage resources                         |                        Yes                         | Yes (permission matrix) |     No      |     No      |            No            |          No          |
+| Submit a compute job                     |                        Yes                         |           Yes           |     Yes     |     Yes     |           Yes            |         Yes          |
+| Schedule compute                         |           resources_manager, super_admin           |                         |             |             |                          |                      |
+| Chat                                     |            Everyone, membership-scoped             |                         |             |             |                          |                      |
+| Reference guide and install pages        |                      Everyone                      |        Everyone         |  Everyone   |  Everyone   |         Everyone         |       Everyone       |
 
 `resources_manager` is a secondary role: it can manage/approve resources and schedule compute,
 but it is not a staff console role and does not open `/admin`.
@@ -141,9 +141,10 @@ three tabs:
 
 - One-time setup wizard: code, name, kind (`school|centre|institute`), parent, logo path, office
   holder, chair holder.
-- `setupOrgAction` → `setup_org` RPC. It creates the org row, office/chair seats and memberships in
-  one transaction. It never creates an account, password or mailbox; both holders must already be
-  active profiles, the chair must hold `prof`, and one person cannot hold both seats.
+- `setupOrgAction` validates the payload (`validateOrgSetup`), then calls `setup_org`. The RPC
+  creates the org row, office/chair seats and memberships in one transaction. It never creates an
+  account, password or mailbox; both holders must already be active profiles, the chair must hold
+  `prof`, and one person cannot hold both seats.
 - Duplicate setup of the same code is refused; the RPC writes `org.setup`.
 
 **Flags**
@@ -158,8 +159,9 @@ three tabs:
 
 - `publishPlatformChangelogAction` writes an `announcements` row with `kind = 'changelog'`,
   `org_id = NULL`, and a `changelog-<version>` slug.
-- It fans out in-app notifications to active members and enqueues digest mail only for people who
-  explicitly opted into the announcement digest.
+- It fans out in-app notifications to active members in chunks of 500 through
+  `createNotificationsForRecipients`, and enqueues digest mail only for people who explicitly opted
+  into the announcement digest.
 - Write is super-admin-only; a published changelog is readable by any member.
 
 ### 3.7 Office requests
@@ -192,7 +194,10 @@ open ──triage──> triaged ──> in_progress ──> resolved ──> cl
 ```
 
 - Any active member reports a portal bug/feature request with category `bug|feature|performance|
-  access|other`, severity `low|normal|high|critical`, optional page URL and browser.
+access|other`, severity `low|normal|high|critical`, optional page URL and browser.
+- The report is mailed to the **platform owner** (`bugReportRecipients()` → `super_admin`), not to
+  the office; the office/chair triage the queue in-app. The body still carries the reporter's name,
+  page URL, browser string and free-text description.
 - Office/chair/super-admin change status, assignee and a resolution note; the reporter is notified.
 - The reporter can reopen their own resolved/closed report.
 - This is the portal's own issue tracker, separate from centre tickets.
@@ -239,44 +244,45 @@ instructions; `/manifest.ts` and `public/sw.js` supply the manifest and service 
 
 ## 4. UI routes and server actions
 
-| Route | Purpose | Actions / reads |
-|---|---|---|
-| `/admin` | Overview counts and links | direct profile counts |
-| `/admin/users*` | Accounts | see onboarding-and-accounts |
-| `/admin/onboarding*` | Applications | see onboarding-and-accounts |
-| `/admin/students` | MTP/intern access | see student-access-mtp-intern |
-| `/admin/operations` | Freeze/cycles/TA | `setLeaveFreezeAction`, `clearLeaveFreezeAction` (`leave.ts`); `setClaimCycleAction`, `freezeClaimCycleAction` (`claims.ts`); `setReviewCycleAction`, `freezeReviewCycleAction` (`progress.ts`); `ta.ts` |
-| `/admin/audit` | Audit search | `loadAuditEntries`, `loadAuditActorNames` (`src/server/queries/audit.ts`) |
-| `/admin/org` | Org and seats | `transferOrgSeatAction` (`org-seat.ts`); `transferChair` (`admin.ts`) |
-| `/admin/requests` | Office-request queue | `office-requests.ts` |
-| `/admin/bugs` | Bug queue | `bug-reports.ts` |
-| `/admin/settings` | Read-only settings | `listSettings` (`src/app/(app)/admin/_lib/data.ts`) |
-| `/admin/platform` | Orgs, flags, changelog | `setupOrgAction`, `setFeatureFlagAction`, `listPlatformFlagsAction`, `publishPlatformChangelogAction` (`platform.ts`) |
-| `/admin/groups`, `/admin/groups/[id]` | Research groups | `src/server/actions/groups.ts` |
-| `/admin/advisees` | Guide assignment | `assignAdvisor` (`accounts.ts`) |
-| `/requests`, `/requests/[id]` | Office requests | `createOfficeRequestAction`, `supportOfficeRequestAction`, `withdrawSupportAction`, `decideOfficeRequestAction`, `cancelOwnRequestAction` |
-| `/bugs`, `/bugs/[id]` | Bug reports | `createBugReportAction`, `updateBugReportAction`, `reopenOwnBugAction` |
-| `/tickets`, `/tickets/[id]` | Tickets | `createTicketAction`, `updateTicketStatusAction`, `addTicketCommentAction` |
-| `/resources` | Resources catalogue and requests | `createResourceAction`, `requestResourceAction`, `decideResourceRequestAction` |
-| `/compute` | Compute queue | `submitComputeJobAction`, `updateComputeJobAction`, `cancelComputeJobAction`, `readComputeJobLogAction` |
-| `/chat` | Channels and messages | `createChatChannelAction`, `sendChatMessageAction` |
-| `/guide`, `/guide/server/**`, `/install` | Reference and PWA | static content |
-| `/api/health` | Liveness/readiness | `src/app/api/health/route.ts` |
-| `/api/export/leave`, `/api/export/claims`, `/api/export/onboarding`, `/admin/users/export` | Registers | `src/server/actions/exports.ts` and route handlers |
-| `/api/compute/status` | Compute telemetry | `src/app/api/compute/status/route.ts` |
+| Route                                                                                      | Purpose                                       | Actions / reads                                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------ | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/admin`                                                                                   | Overview counts and links                     | direct profile counts                                                                                                                                                                                    |
+| `/admin/users*`                                                                            | Accounts                                      | see onboarding-and-accounts                                                                                                                                                                              |
+| `/admin/onboarding*`                                                                       | Applications                                  | see onboarding-and-accounts                                                                                                                                                                              |
+| `/admin/students`                                                                          | MTP/intern access                             | see student-access-mtp-intern                                                                                                                                                                            |
+| `/admin/operations`                                                                        | Freeze/cycles/TA                              | `setLeaveFreezeAction`, `clearLeaveFreezeAction` (`leave.ts`); `setClaimCycleAction`, `freezeClaimCycleAction` (`claims.ts`); `setReviewCycleAction`, `freezeReviewCycleAction` (`progress.ts`); `ta.ts` |
+| `/admin/rooms`                                                                             | Room inventory, buffer and maintenance blocks | `createRoomAction`, `updateRoomAction`, `blockRoomAction`, `deleteRoomBlockAction` (`bookings.ts`)                                                                                                       |
+| `/admin/audit`                                                                             | Audit search                                  | `loadAuditEntries`, `loadAuditActorNames` (`src/server/queries/audit.ts`)                                                                                                                                |
+| `/admin/org`                                                                               | Org and seats                                 | `transferOrgSeatAction` (`org-seat.ts`); `transferChair` (`admin.ts`)                                                                                                                                    |
+| `/admin/requests`                                                                          | Office-request queue                          | `office-requests.ts`                                                                                                                                                                                     |
+| `/admin/bugs`                                                                              | Bug queue                                     | `bug-reports.ts`                                                                                                                                                                                         |
+| `/admin/settings`                                                                          | Read-only settings                            | `listSettings` (`src/app/(app)/admin/_lib/data.ts`)                                                                                                                                                      |
+| `/admin/platform`                                                                          | Orgs, flags, changelog                        | `setupOrgAction`, `setFeatureFlagAction`, `listPlatformFlagsAction`, `publishPlatformChangelogAction` (`platform.ts`)                                                                                    |
+| `/admin/groups`, `/admin/groups/[id]`                                                      | Research groups                               | `src/server/actions/groups.ts`                                                                                                                                                                           |
+| `/admin/advisees`                                                                          | Guide assignment                              | `assignAdvisor` (`accounts.ts`)                                                                                                                                                                          |
+| `/requests`, `/requests/[id]`                                                              | Office requests                               | `createOfficeRequestAction`, `supportOfficeRequestAction`, `withdrawSupportAction`, `decideOfficeRequestAction`, `cancelOwnRequestAction`                                                                |
+| `/bugs`, `/bugs/[id]`                                                                      | Bug reports                                   | `createBugReportAction`, `updateBugReportAction`, `reopenOwnBugAction`                                                                                                                                   |
+| `/tickets`, `/tickets/[id]`                                                                | Tickets                                       | `createTicketAction`, `updateTicketStatusAction`, `addTicketCommentAction`                                                                                                                               |
+| `/resources`                                                                               | Resources catalogue and requests              | `createResourceAction`, `requestResourceAction`, `decideResourceRequestAction`                                                                                                                           |
+| `/compute`                                                                                 | Compute queue                                 | `submitComputeJobAction`, `updateComputeJobAction`, `cancelComputeJobAction`, `readComputeJobLogAction`                                                                                                  |
+| `/chat`                                                                                    | Channels and messages                         | `createChatChannelAction`, `sendChatMessageAction`                                                                                                                                                       |
+| `/guide`, `/guide/server/**`, `/install`                                                   | Reference and PWA                             | static content                                                                                                                                                                                           |
+| `/api/health`                                                                              | Liveness/readiness                            | `src/app/api/health/route.ts`                                                                                                                                                                            |
+| `/api/export/leave`, `/api/export/claims`, `/api/export/onboarding`, `/admin/users/export` | Registers                                     | `src/server/actions/exports.ts` and route handlers                                                                                                                                                       |
+| `/api/compute/status`                                                                      | Compute telemetry                             | `src/app/api/compute/status/route.ts`                                                                                                                                                                    |
 
 ## 5. Data tables and RLS helpers
 
-| Area | Objects |
-|---|---|
+| Area           | Objects                                                                                                                            |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | Administration | `profiles`, `user_roles`, `roles`, `org_units`, `org_memberships`, `org_role_seats`, `app_settings`, `feature_flags`, `audit_log`. |
-| Operations | `freeze_windows`, `claim_cycles`, `review_cycles`, `ta_incharge_assignments`, `ta_duties`, `ta_guide_history`. |
-| Requests/bugs | `office_requests`, `office_request_supporters`, `bug_reports`. |
-| Tickets | `tickets`, `ticket_comments`. |
-| Resources | `resources`, `resource_requests`. |
-| Compute | `compute_jobs`, `server_provisioning` (adjacent), `rate_limits`. |
-| Chat | `chat_channels`, `chat_channel_members`, `chat_messages`, `chat_reports`. |
-| Exports/health | `audit_log`, `profiles`, `user_roles`, `leave_requests`, `claims`, `onboarding_applications`. |
+| Operations     | `freeze_windows`, `claim_cycles`, `review_cycles`, `ta_incharge_assignments`, `ta_duties`, `ta_guide_history`.                     |
+| Requests/bugs  | `office_requests`, `office_request_supporters`, `bug_reports`.                                                                     |
+| Tickets        | `tickets`, `ticket_comments`.                                                                                                      |
+| Resources      | `resources`, `resource_requests`.                                                                                                  |
+| Compute        | `compute_jobs`, `server_provisioning` (adjacent), `rate_limits`.                                                                   |
+| Chat           | `chat_channels`, `chat_channel_members`, `chat_messages`, `chat_reports`.                                                          |
+| Exports/health | `audit_log`, `profiles`, `user_roles`, `leave_requests`, `claims`, `onboarding_applications`.                                      |
 
 RLS and helpers:
 
@@ -293,41 +299,43 @@ RLS and helpers:
 
 ## 6. Notifications and emails
 
-| Area | Message |
-|---|---|
-| Office request | Office on create; requester on decision; supporters where relevant. |
-| Bug report | Office on report; reporter on status/resolution. |
-| Ticket | Office/resources manager on create; creator on status/assignment; staff/assignee on a comment. |
-| Resource request | Resource managers on a pending request; requester on decision. |
-| Compute | Managers on submit; submitter on schedule/status/cancel. |
-| TA duty | Scholar/guide/incharge on allocation; submitter/incharge on sign-off. |
-| Chat | **No mail by design**; web push + in-app only. |
+| Area             | Message                                                                                        |
+| ---------------- | ---------------------------------------------------------------------------------------------- |
+| Office request   | Office on create; requester on decision; supporters where relevant.                            |
+| Bug report       | Platform owner (`super_admin`) on report; reporter on status/resolution.                       |
+| Ticket           | Office/resources manager on create; creator on status/assignment; staff/assignee on a comment. |
+| Resource request | Resource managers on a pending request; requester on decision.                                 |
+| Compute          | Managers on submit; submitter on schedule/status/cancel.                                       |
+| TA duty          | Scholar/guide/incharge on allocation; submitter/incharge on sign-off.                          |
+| Chat             | **No mail by design**; web push + in-app only.                                                 |
 
 All of this goes through `sendPortalEmail` / `queueAndSendEmail`; event classes and caps are in
-[notifications-and-email.md](./notifications-and-email.md). The runtime currently sends
-workflow recipients in `To`; the To/CC/BCC role plan is policy data and not yet applied.
+[notifications-and-email.md](./notifications-and-email.md). Recipients are resolved through the
+shared seat-aware resolver, and a send above five recipients is BCC-only. CC roles are still policy
+data and are not applied. Bug-report mail goes to the platform owner; chat stays mail-free and uses
+web push plus in-app.
 
 ## 7. Errors, freeze/window rules and edge cases
 
-| Situation | Behaviour |
-|---|---|
-| Non-staff opens `/admin` | Redirect to dashboard with a denial flag. |
-| Non-super-admin opens `/admin/settings` or `/admin/platform` | Redirect/deny; platform policies accept only `super_admin`. |
-| Audit read outside scope | RLS returns no rows; the screen is not an error page. |
-| Seat transfer to an inactive account | RPC refuses. |
-| Office/chair seat transfer by a non-holder | `canManageOrg`/RPC refuse. |
-| Freeze without a reason when clearing | Refused (≥5 characters). |
-| Claim cycle end before start, or grace before close | Zod refuses. |
-| TA duty decision by a non-incharge | Refused. |
-| TA duty completion before approval | Refused. |
-| Settings edit | No edit action exists; the screen is read-only. |
-| Feature flag outside the allowlist | Refused. |
-| `setup_org` duplicate code / same person for both seats | RPC refuses and audits the successful case only. |
-| Changelog slug collision | The action reserves a unique address and asks for another version if it cannot. |
-| Office request terminal state reopened | DB guard refuses. |
-| Bug/ticket/resource/compute terminal state | Guarded; the action returns a readable message. |
-| Compute over the fair-use ceiling | Zod refuses before insert. |
-| Chat non-member | Channel and messages are hidden by membership-scoped RLS. |
+| Situation                                                    | Behaviour                                                                       |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| Non-staff opens `/admin`                                     | Redirect to dashboard with a denial flag.                                       |
+| Non-super-admin opens `/admin/settings` or `/admin/platform` | Redirect/deny; platform policies accept only `super_admin`.                     |
+| Audit read outside scope                                     | RLS returns no rows; the screen is not an error page.                           |
+| Seat transfer to an inactive account                         | RPC refuses.                                                                    |
+| Office/chair seat transfer by a non-holder                   | `canManageOrg`/RPC refuse.                                                      |
+| Freeze without a reason when clearing                        | Refused (≥5 characters).                                                        |
+| Claim cycle end before start, or grace before close          | Zod refuses.                                                                    |
+| TA duty decision by a non-incharge                           | Refused.                                                                        |
+| TA duty completion before approval                           | Refused.                                                                        |
+| Settings edit                                                | No edit action exists; the screen is read-only.                                 |
+| Feature flag outside the allowlist                           | Refused.                                                                        |
+| `setup_org` duplicate code / same person for both seats      | RPC refuses and audits the successful case only.                                |
+| Changelog slug collision                                     | The action reserves a unique address and asks for another version if it cannot. |
+| Office request terminal state reopened                       | DB guard refuses.                                                               |
+| Bug/ticket/resource/compute terminal state                   | Guarded; the action returns a readable message.                                 |
+| Compute over the fair-use ceiling                            | Zod refuses before insert.                                                      |
+| Chat non-member                                              | Channel and messages are hidden by membership-scoped RLS.                       |
 
 There is no admin-wide freeze. Each module has its own freeze/cycle as described in §3.4.
 
@@ -340,7 +348,10 @@ There is no admin-wide freeze. Each module has its own freeze/cycle as described
 - **`setReportFreezeAction` has no UI.** The Operations screen exposes leave freezes, claim cycles
   and review cycles; a separate reports-freeze action exists only as a server action.
 - **No mail-ledger or triage UI.** The `email_triage` and `email_messages` tables have no screen.
-- **Room blocks have no admin action** (see bookings doc).
+- **Break-glass has no UI.** `public.request_platform_break_glass(reason, minutes)` and the audited
+  grant exist in 0054; a super-admin must call the RPC directly to read org data outside an org.
+- **Bug-report mail carries the full report.** The recipient is now the platform owner, but the
+  body still includes the free-text description and browser string.
 - **No data-erasure or retention console.**
 - **No organisation edit/retire UI.** The platform console can set up an org; changing its name,
   logo, active flag or seats beyond transfer is a database operation.
@@ -389,8 +400,8 @@ There is no admin-wide freeze. Each module has its own freeze/cycle as described
     no digest opt-in must not get mail; the changelog is readable on `/announcements/<id>`.
 12. **Office request.** Raise a request as a scholar, support it as a professor, decide it as
     office through `under_review → approved → fulfilled`. Reject another without a reason: refused.
-13. **Bug report.** Report a bug as a scholar; as office triage it and resolve it; the reporter gets
-    the notice and can reopen it.
+13. **Bug report.** Report a bug as a scholar; the platform owner receives the mail, the office sees
+    it in the queue, and triage/resolution notifies the reporter, who can reopen it.
 14. **Ticket.** Create a maintenance ticket as a scholar; as office assign it and add an internal
     note. Confirm the internal note is invisible to the creator and the public reply is visible.
 15. **Resource and compute.** Create a role-scoped resource as resources manager; request it as an

@@ -20,24 +20,24 @@ or central timetabling integration.
 
 ## 2. Roles and who can do what
 
-| Capability | super_admin | chair | prof | office | scholars / project staff | btech / msc / intern |
-|---|:--:|:--:|:--:|:--:|:--:|:--:|
-| See the hall grid and request a slot | Yes | Yes | Yes | Yes | Yes | Yes, while assigned |
-| Booking confirms on creation | Yes | Yes | **No** | Yes | No | No |
-| Confirm / reject a booking | Yes | Yes | Only own primary advisee's request | Yes | No | No |
-| Cancel a booking | Yes (any requested/confirmed) | Yes | Own request only | Yes | Own pending request only | Own pending request only |
-| Administer rooms (add/rename/buffer/deactivate) | Yes | Yes | No | Yes | No | No |
-| Block a room for maintenance | Yes | Yes | No | Yes | No | No |
-| Invite an outsider with a QR ticket | Any member who can see the booking | | | | | |
-| Call a meeting | Yes | Yes | Yes | Yes | No | No |
-| RSVP to an invitation | If invited | If invited | If invited | If invited | If invited | If invited |
-| Cancel a meeting | Yes | Yes | Own called meeting | Yes | No | No |
-| Submit minutes | Participant/conductor | | | | | |
-| Approve minutes | The convener (not the submitter) | | | | | |
-| Create an event | Yes | Yes | Yes, non-wide audience | Yes | No | No |
-| Publish `/events` publicly | Yes | Yes | No | Yes | No | No |
-| Register for a public event | Anyone with the link | | | | | |
-| Manage the academic calendar | Yes | Yes | No | Yes | No | No |
+| Capability                                      |            super_admin             |   chair    |                prof                |   office   | scholars / project staff |   btech / msc / intern   |
+| ----------------------------------------------- | :--------------------------------: | :--------: | :--------------------------------: | :--------: | :----------------------: | :----------------------: |
+| See the hall grid and request a slot            |                Yes                 |    Yes     |                Yes                 |    Yes     |           Yes            |   Yes, while assigned    |
+| Booking confirms on creation                    |                Yes                 |    Yes     |               **No**               |    Yes     |            No            |            No            |
+| Confirm / reject a booking                      |                Yes                 |    Yes     | Only own primary advisee's request |    Yes     |            No            |            No            |
+| Cancel a booking                                |   Yes (any requested/confirmed)    |    Yes     |          Own request only          |    Yes     | Own pending request only | Own pending request only |
+| Administer rooms (add/rename/buffer/deactivate) |                Yes                 |    Yes     |                 No                 |    Yes     |            No            |            No            |
+| Block a room for maintenance                    |                Yes                 |    Yes     |                 No                 |    Yes     |            No            |            No            |
+| Invite an outsider with a QR ticket             | Any member who can see the booking |            |                                    |            |                          |                          |
+| Call a meeting                                  |                Yes                 |    Yes     |                Yes                 |    Yes     |            No            |            No            |
+| RSVP to an invitation                           |             If invited             | If invited |             If invited             | If invited |        If invited        |        If invited        |
+| Cancel a meeting                                |                Yes                 |    Yes     |         Own called meeting         |    Yes     |            No            |            No            |
+| Submit minutes                                  |       Participant/conductor        |            |                                    |            |                          |                          |
+| Approve minutes                                 |  The convener (not the submitter)  |            |                                    |            |                          |                          |
+| Create an event                                 |                Yes                 |    Yes     |       Yes, non-wide audience       |    Yes     |            No            |            No            |
+| Publish `/events` publicly                      |                Yes                 |    Yes     |                 No                 |    Yes     |            No            |            No            |
+| Register for a public event                     |        Anyone with the link        |            |                                    |            |                          |                          |
+| Manage the academic calendar                    |                Yes                 |    Yes     |                 No                 |    Yes     |            No            |            No            |
 
 Two code facts differ from older prose:
 
@@ -82,14 +82,14 @@ requested ──confirm──> confirmed ──(no action)──> completed
 
 Conflict rules (`src/server/services/booking-policy.ts`):
 
-| Rule | Value |
-|---|---|
-| Room hours | 08:00–21:00 IST |
-| Turnaround buffer | The room's `buffer_minutes` (default 15), applied symmetrically |
-| Occupying statuses | `requested`, `confirmed`, `completed` |
-| Maximum duration | 12 hours per occurrence |
-| Suggestions | 30-minute steps on the same day, up to 8 free windows |
-| Maintenance holds | `room_blocks` rows are treated as confirmed occupancy |
+| Rule               | Value                                                           |
+| ------------------ | --------------------------------------------------------------- |
+| Room hours         | 08:00–21:00 IST                                                 |
+| Turnaround buffer  | The room's `buffer_minutes` (default 15), applied symmetrically |
+| Occupying statuses | `requested`, `confirmed`, `completed`                           |
+| Maximum duration   | 12 hours per occurrence                                         |
+| Suggestions        | 30-minute steps on the same day, up to 8 free windows           |
+| Maintenance holds  | `room_blocks` rows are treated as confirmed occupancy           |
 
 ### 3.2 Outsider tickets
 
@@ -159,6 +159,10 @@ draft ──publish──> published ──cancel──> cancelled
 - `createAcademicCalendarItemAction` is office/chair/super-admin only. Item types are `holiday`,
   `deadline`, `exam`, `notice`; dates are inclusive; optional target group and roles; optional
   email notification.
+- A targeted notice resolves recipients through the shared recipient module: group members plus the
+  group's guide, or the selected role grants plus the live office/chair seats, or every active
+  member when nothing is targeted. A seat transfer therefore changes who receives future calendar
+  mail; a notice above five recipients is sent BCC-only.
 - A holiday row feeds `computeBridgeExemption` when the office grants a weekend/holiday exemption
   on leave.
 - There is a create action only: no edit, delete or cancel action for an academic item.
@@ -177,42 +181,42 @@ are hand-built (no FullCalendar); `groupItemsByDay` and `sortCalendarItems` cont
 
 ## 4. UI routes and server actions
 
-| Route | Purpose | Actions / reads |
-|---|---|---|
-| `/bookings` — `src/app/(app)/bookings/page.tsx` | Day grid, room blocks, pending queue | `loadCalendarItems` not used; direct reads; `cancelBooking` |
-| `/bookings/new` | Slot, recurrence, live conflict check | `createBooking` |
-| `/bookings/[id]` | Detail, decision panel, outsider invite, cancel | `decideBooking`, `cancelBooking`, `inviteOutsiderToBookingAction` |
-| `/meetings` | List of meetings the viewer can see | direct reads |
-| `/meetings/new` | Title, agenda, time, room, invitees, join URL | `createMeeting` |
-| `/meetings/[id]` | Detail, RSVP, cancel, minutes | `respondToMeeting`, `cancelMeeting`, `submitMinutesAction`, `decideMinutesAction` |
-| `/calendar` | Month/week/agenda over all sources | `loadCalendarItems` |
-| `/calendar/[slug]` | Event detail and actions | `publishEvent`, `cancelEvent`, `updateEvent` |
-| `/calendar/new` | Choose event or academic item | — |
-| `/calendar/new/event` | Event form | `createEvent` |
-| `/calendar/academic` | Academic calendar list | `createAcademicCalendarItemAction` |
-| `/events/[slug]` | Public event page | `publicEventOptInAction` |
-| `/api/checkin` | QR ticket display and staff check-in | `src/app/api/checkin/route.ts` |
-| `/api/ics/*` | Calendar feed endpoints (proxy-excluded, token-based) | route handlers under `src/app/api` |
+| Route                                           | Purpose                                               | Actions / reads                                                                   |
+| ----------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `/bookings` — `src/app/(app)/bookings/page.tsx` | Day grid, room blocks, pending queue                  | `loadCalendarItems` not used; direct reads; `cancelBooking`                       |
+| `/bookings/new`                                 | Slot, recurrence, live conflict check                 | `createBooking`                                                                   |
+| `/bookings/[id]`                                | Detail, decision panel, outsider invite, cancel       | `decideBooking`, `cancelBooking`, `inviteOutsiderToBookingAction`                 |
+| `/meetings`                                     | List of meetings the viewer can see                   | direct reads                                                                      |
+| `/meetings/new`                                 | Title, agenda, time, room, invitees, join URL         | `createMeeting`                                                                   |
+| `/meetings/[id]`                                | Detail, RSVP, cancel, minutes                         | `respondToMeeting`, `cancelMeeting`, `submitMinutesAction`, `decideMinutesAction` |
+| `/calendar`                                     | Month/week/agenda over all sources                    | `loadCalendarItems`                                                               |
+| `/calendar/[slug]`                              | Event detail and actions                              | `publishEvent`, `cancelEvent`, `updateEvent`                                      |
+| `/calendar/new`                                 | Choose event or academic item                         | —                                                                                 |
+| `/calendar/new/event`                           | Event form                                            | `createEvent`                                                                     |
+| `/calendar/academic`                            | Academic calendar list                                | `createAcademicCalendarItemAction`                                                |
+| `/events/[slug]`                                | Public event page                                     | `publicEventOptInAction`                                                          |
+| `/api/checkin`                                  | QR ticket display and staff check-in                  | `src/app/api/checkin/route.ts`                                                    |
+| `/api/ics/*`                                    | Calendar feed endpoints (proxy-excluded, token-based) | route handlers under `src/app/api`                                                |
 
 `/calendar/new` is academic-staff only (`src/lib/access.ts`); `/bookings` and `/meetings` are open
 to everyone, with `/meetings/new` restricted to academic staff.
 
 ## 5. Data tables and RLS helpers
 
-| Object | Role |
-|---|---|
-| `rooms` | Room name, capacity, buffer, active flag. |
-| `hall_bookings` | Booking reference `CQST/HBK/YYYY/NNNN`, requester, room, window, status, decision fields, recurrence parent/rule/count. |
-| `room_blocks` | Maintenance/institute holds with a reason and window. |
-| `booking_invites` | External guest, role, QR token, check-in timestamp. |
-| `hall_booking_directory` | Definer view used for safe booking reads. |
-| `meetings` | Meeting reference `CQST/MTG/YYYY/NNNN`, title, agenda, room/join URL, status, caller, `room_booking_id`. |
-| `rooms` (org plane) | `rooms.org_id` (0059) scopes the inventory and its blocks to the org; that org's office/chair administer it. |
-| `meeting_invitees` | Invitee, response, responded timestamp. |
-| `meeting_minutes` | Meeting or event, summary, decisions, action items, status, approver, `version` (unique per session). |
-| `events` (`audience_role` for a role target), `event_occurrences`, `event_speakers`, `event_registrations`, `event_reminders` | Event, recurrence, speakers, registrations/QR, reminders. |
-| `academic_calendar_items` | Type, title, dates, target group/roles, notify flag. |
-| `audit_log` | Booking decisions and other actions where the action writes it. |
+| Object                                                                                                                        | Role                                                                                                                    |
+| ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `rooms`                                                                                                                       | Room name, capacity, buffer, active flag.                                                                               |
+| `hall_bookings`                                                                                                               | Booking reference `CQST/HBK/YYYY/NNNN`, requester, room, window, status, decision fields, recurrence parent/rule/count. |
+| `room_blocks`                                                                                                                 | Maintenance/institute holds with a reason and window.                                                                   |
+| `booking_invites`                                                                                                             | External guest, role, QR token, check-in timestamp.                                                                     |
+| `hall_booking_directory`                                                                                                      | Definer view used for safe booking reads.                                                                               |
+| `meetings`                                                                                                                    | Meeting reference `CQST/MTG/YYYY/NNNN`, title, agenda, room/join URL, status, caller, `room_booking_id`.                |
+| `rooms` (org plane)                                                                                                           | `rooms.org_id` (0059) scopes the inventory and its blocks to the org; that org's office/chair administer it.            |
+| `meeting_invitees`                                                                                                            | Invitee, response, responded timestamp.                                                                                 |
+| `meeting_minutes`                                                                                                             | Meeting or event, summary, decisions, action items, status, approver, `version` (unique per session).                   |
+| `events` (`audience_role` for a role target), `event_occurrences`, `event_speakers`, `event_registrations`, `event_reminders` | Event, recurrence, speakers, registrations/QR, reminders.                                                               |
+| `academic_calendar_items`                                                                                                     | Type, title, dates, target group/roles, notify flag.                                                                    |
+| `audit_log`                                                                                                                   | Booking decisions and other actions where the action writes it.                                                         |
 
 RLS and guards:
 
@@ -236,55 +240,58 @@ projection is needed.
 
 ## 6. Notifications and emails
 
-| Event | Template | Recipient |
-|---|---|---|
-| Booking requested | `booking-requested` | Office; requester (some paths); guide where configured |
-| Booking confirmed/rejected | `booking-decision` | Requester, with the decision note |
-| Booking cancelled/withdrawn | `booking-cancelled` / `booking-withdrawn` | The other party |
-| Outsider invite | `booking-invite` | External guest, with QR ticket |
-| Meeting invitation | `meeting-invitation` | Every invitee (caller excluded) |
-| Meeting cancelled | `meeting-cancelled` | Invitees; caller if someone else cancelled |
-| Minutes submitted / decided | `minutes-submitted` / `minutes-decision` | Convener / submitter |
-| Event published | `event-published` | Targeted internal audience; public events are not mailed |
-| Event cancelled | `event-cancelled` | Internal and external registrants |
-| Academic item | `academic-calendar` | Target group/roles or all active members |
-| Public opt-in / external invite | `event-invite` | Guest, with QR ticket |
+| Event                           | Template                                  | Recipient                                                |
+| ------------------------------- | ----------------------------------------- | -------------------------------------------------------- |
+| Booking requested               | `booking-requested`                       | Office; requester (some paths); guide where configured   |
+| Booking confirmed/rejected      | `booking-decision`                        | Requester, with the decision note                        |
+| Booking cancelled/withdrawn     | `booking-cancelled` / `booking-withdrawn` | The other party                                          |
+| Outsider invite                 | `booking-invite`                          | External guest, with QR ticket                           |
+| Meeting invitation              | `meeting-invitation`                      | Every invitee (caller excluded)                          |
+| Meeting cancelled               | `meeting-cancelled`                       | Invitees; caller if someone else cancelled               |
+| Minutes submitted / decided     | `minutes-submitted` / `minutes-decision`  | Convener / submitter                                     |
+| Event published                 | `event-published`                         | Targeted internal audience; public events are not mailed |
+| Event cancelled                 | `event-cancelled`                         | Internal and external registrants                        |
+| Academic item                   | `academic-calendar`                       | Target group/roles or all active members                 |
+| Public opt-in / external invite | `event-invite`                            | Guest, with QR ticket                                    |
 
 RSVP is not emailed. Hall bookings and meetings are in-app/push plus the mail above; the policy
 classes treat booking requests/decisions as workflow/decision, confirmations and withdrawn notices
-as in-app-only, and announcements/events as digest with opt-in. The runtime currently puts all
-recipients in `To`; the To/CC/BCC role plan is not applied (see
-[notifications-and-email.md](./notifications-and-email.md) §6).
+as in-app-only, and announcements/events as digest with opt-in. Recipients are resolved through
+`src/server/email/recipients.ts` (office/chair seats, the requester's guide, project/committee
+members), so a seat transfer moves booking and calendar mail. A send above five recipients is
+BCC-only; CC roles remain policy data and are not applied — see
+[notifications-and-email.md](./notifications-and-email.md) §6. The meeting hold and its invitees
+are written by one RPC (`app.create_meeting`), so a meeting never exists without its room row.
 
 ## 7. Errors, freeze/window rules and edge cases
 
-| Situation | Behaviour |
-|---|---|
-| Overlap | Refused before insert with the conflicting booking's title/time; a race returns the DB clash message. |
-| Buffer clash | Refused with the required turnaround minutes. |
-| Outside 08:00–21:00 | Refused; suggestions only offer in-hours slots. |
-| Start in the past | Refused (5-minute grace for clock skew). |
-| More than 12 hours | Refused. |
-| Recurrence >26 or bad rule | Refused by the schema. |
-| One occurrence clashes | The entire series is refused; nothing is written. |
-| Decision race | The update is guarded on `status = requested`; the loser gets “already decided”. |
-| Professor self-confirm | Not offered; the request goes to the office/guide. |
-| Requester cancels a confirmed booking | Allowed up to two hours before it starts; closer than that the office cancels. |
-| Cancel a hold that backs a scheduled meeting | Refused; cancel the meeting, which releases the hold. |
-| Reject a hold that backs a scheduled meeting | The meeting loses its room and stays scheduled, venue to be confirmed. |
-| Cancel a confirmed booking as the requester | Refused; the office must cancel. |
-| Room block | Created from `/admin/rooms`; the overlap trigger still refuses a block over a live booking or block. |
-| Meeting room clash | Refused by the same policy; no meeting row is created. |
-| Invitee no longer active | Refused before insert. |
-| Join URL not http(s) | Refused. |
-| RSVP after cancellation/completion | Refused. |
-| Meeting cancel by a non-caller non-manager | Refused. |
-| Minutes self-approval | Refused. A conductor who wrote the minutes has the chair/office approve. |
-| Minutes for a future or cancelled session | Refused; the session must have taken place. |
-| Minutes reject with no note | Refused; a short reason is required. |
-| Public event with an internal audience | Never appears on `/events`; the public opt-in filters `audience = public`. |
-| Academic calendar edit/delete | No action; create a correcting item instead. |
-| Calendar read failure | The whole calendar throws a readable “could not be loaded” error; a missing optional table is tolerated. |
+| Situation                                    | Behaviour                                                                                                |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Overlap                                      | Refused before insert with the conflicting booking's title/time; a race returns the DB clash message.    |
+| Buffer clash                                 | Refused with the required turnaround minutes.                                                            |
+| Outside 08:00–21:00                          | Refused; suggestions only offer in-hours slots.                                                          |
+| Start in the past                            | Refused (5-minute grace for clock skew).                                                                 |
+| More than 12 hours                           | Refused.                                                                                                 |
+| Recurrence >26 or bad rule                   | Refused by the schema.                                                                                   |
+| One occurrence clashes                       | The entire series is refused; nothing is written.                                                        |
+| Decision race                                | The update is guarded on `status = requested`; the loser gets “already decided”.                         |
+| Professor self-confirm                       | Not offered; the request goes to the office/guide.                                                       |
+| Requester cancels a confirmed booking        | Allowed up to two hours before it starts; closer than that the office cancels.                           |
+| Cancel a hold that backs a scheduled meeting | Refused; cancel the meeting, which releases the hold.                                                    |
+| Reject a hold that backs a scheduled meeting | The meeting loses its room and stays scheduled, venue to be confirmed.                                   |
+| Cancel a confirmed booking as the requester  | Refused; the office must cancel.                                                                         |
+| Room block                                   | Created from `/admin/rooms`; the overlap trigger still refuses a block over a live booking or block.     |
+| Meeting room clash                           | Refused by the same policy; no meeting row is created.                                                   |
+| Invitee no longer active                     | Refused before insert.                                                                                   |
+| Join URL not http(s)                         | Refused.                                                                                                 |
+| RSVP after cancellation/completion           | Refused.                                                                                                 |
+| Meeting cancel by a non-caller non-manager   | Refused.                                                                                                 |
+| Minutes self-approval                        | Refused. A conductor who wrote the minutes has the chair/office approve.                                 |
+| Minutes for a future or cancelled session    | Refused; the session must have taken place.                                                              |
+| Minutes reject with no note                  | Refused; a short reason is required.                                                                     |
+| Public event with an internal audience       | Never appears on `/events`; the public opt-in filters `audience = public`.                               |
+| Academic calendar edit/delete                | No action; create a correcting item instead.                                                             |
+| Calendar read failure                        | The whole calendar throws a readable “could not be loaded” error; a missing optional table is tolerated. |
 
 There is no freeze window on bookings, meetings or the calendar. Room maintenance is the intended
 hold mechanism, but see the limitation below.

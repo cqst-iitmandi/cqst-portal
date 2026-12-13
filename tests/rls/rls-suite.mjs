@@ -134,6 +134,20 @@ async function seedUser(email, fullName, status, roles) {
   return id
 }
 
+/**
+ * A stable, always-future leave date. `submit_leave` validates against the
+ * real clock (start >= IST today, plus the leave type's advance notice), so a
+ * hard-coded 2027 fixture would silently rot. The base is August 10 in
+ * (current year + 5): always ahead of the 10-day personal-leave notice and in
+ * an academic year of its own, so the balance assertions on the fixed 2027
+ * fixtures stay independent.
+ */
+function seasonDate(offsetDays = 0) {
+  const base = new Date(Date.UTC(new Date().getUTCFullYear() + 5, 7, 10))
+  base.setUTCDate(base.getUTCDate() + offsetDays)
+  return base.toISOString().slice(0, 10)
+}
+
 await client.connect()
 
 /**
@@ -200,6 +214,48 @@ try {
     alumni: await seedUser('rls-alumni@local.test', 'RLS Alumni Scholar', 'alumni', ['phd']),
   }
 
+  // Org memberships for the CQST actors. The 0045 helpers fall back to the
+  // profile home org only for a person with no membership row at all; seeding
+  // the real plane keeps RPCs that require membership (`transfer_chair`, seat
+  // checks) working and matches production. `super_admin` stays platform-global
+  // with no membership.
+  const memberTypes = [
+    [u.chair, 'faculty'],
+    [u.profAdvisor, 'faculty'],
+    [u.profDelegate, 'faculty'],
+    [u.profOther, 'faculty'],
+    [u.profDual, 'faculty'],
+    [u.office, 'staff'],
+    [u.resourcesManager, 'staff'],
+    [u.phd, 'scholar'],
+    [u.mtech, 'scholar'],
+    [u.projStaff, 'project_staff'],
+    [u.onHold, 'scholar'],
+    [u.blocked, 'scholar'],
+    [u.suspended, 'scholar'],
+    [u.alumni, 'scholar'],
+  ]
+  const { rows: cqstFixtureOrg } = await client.query(
+    `select id from public.org_units where code = 'CQST'`,
+  )
+  if (cqstFixtureOrg.length === 1) {
+    for (const [memberId, memberType] of memberTypes) {
+      const profileState =
+        memberId === u.blocked || memberId === u.suspended
+          ? 'suspended'
+          : memberId === u.alumni
+            ? 'alumni'
+            : 'active'
+      await client.query(
+        `insert into public.org_memberships
+           (org_id, user_id, member_type, is_primary, status, effective_from)
+         values ($1, $2, $3, true, $4, current_date)
+         on conflict do nothing`,
+        [cqstFixtureOrg[0].id, memberId, memberType, profileState],
+      )
+    }
+  }
+
   // Primary advisor assignments: profAdvisor advises mtech, phd, onHold, blocked
   for (const studentId of [u.mtech, u.phd, u.onHold, u.blocked]) {
     await client.query(
@@ -208,6 +264,16 @@ try {
       [studentId, u.profAdvisor, u.office],
     )
   }
+
+  // A project-staff member needs a live lead or a primary guide for the
+  // `project_lead` route (0058's submission gate). The project roster is added
+  // later; the guide fallback makes the standalone entitlement check submit
+  // before that project exists.
+  await client.query(
+    `insert into public.advisor_assignments (student_id, advisor_id, is_primary, created_by)
+     values ($1, $2, true, $3)`,
+    [u.projStaff, u.profAdvisor, u.office],
+  )
 
   // Advisor delegation: profAdvisor delegates to profDelegate
   await client.query(
@@ -585,13 +651,14 @@ try {
     assert.equal(mtechDraft.rowCount, 1)
   })
 
-  await test('leave workflow guards: advisor delegate allowed, student-delegator denied, no self-approval, stage-1 cannot jump to approved, applicant cannot mutate advisor_review dates', async () => {
-    // MTech raises and moves to advisor_review
+  await test('leave workflow guards: submit_leave/decide_leave only, advisor delegate allowed, no student-delegator, no self-approval, stage-1 cannot close', async () => {
+    // MTech raises a draft and submits it through the 0058 RPC. A direct PATCH
+    // from draft to advisor_review is refused by the database (deep-audit P0).
     const { rows: reqRows } = await asUser(u.mtech, () =>
       client.query(
         `insert into public.leave_requests (applicant_id, leave_type, starts_on, ends_on, reason, status, raised_by, on_behalf_of)
-         values ($1, 'personal', '2027-05-01', '2027-05-03', 'Family ceremony', 'draft', $1, $1) returning id`,
-        [u.mtech],
+         values ($1, 'personal', $2, $3, 'Family ceremony', 'draft', $1, $1) returning id`,
+        [u.mtech, seasonDate(0), seasonDate(3)],
       ),
     )
     const reqId = reqRows[0].id
@@ -606,12 +673,11 @@ try {
     )
     assert.equal(attOk.rowCount, 1)
 
-    await asUser(u.mtech, () =>
-      client.query(
-        `update public.leave_requests set status = 'advisor_review', current_stage = 1 where id = $1`,
-        [reqId],
-      ),
+    const submitted = await asUser(u.mtech, () =>
+      client.query(`select public.submit_leave($1) as payload`, [reqId]),
     )
+    assert.equal(submitted.rows[0].payload.status, 'advisor_review')
+    assert.equal(Number(submitted.rows[0].payload.current_stage), 1)
 
     // Attachment insert denied once in advisor_review
     await expectDeny(() =>
@@ -624,28 +690,27 @@ try {
       ),
     )
 
-    // Applicant cannot mutate dates while in advisor_review
+    // Applicant cannot PATCH the workflow while in advisor_review (0058 guard;
+    // withdrawal has its own RPC).
     await expectDeny(() =>
       asUser(u.mtech, () =>
         client.query(
-          `update public.leave_requests set status = 'withdrawn', current_stage = 0, ends_on = '2027-05-10' where id = $1`,
-          [reqId],
+          `update public.leave_requests set status = 'withdrawn', current_stage = 0, ends_on = $2 where id = $1`,
+          [reqId, seasonDate(10)],
         ),
       ),
     )
 
-    // Student-as-delegator (mtech -> phd) does NOT grant phd view or approve power
+    // Student-as-delegator (mtech -> phd) does NOT grant phd view or decide power
     const phdSee = await asUser(u.phd, () =>
       client.query(`select id from public.leave_requests where id = $1`, [reqId]),
     )
     assert.equal(phdSee.rowCount, 0)
     await expectDeny(() =>
       asUser(u.phd, () =>
-        client.query(
-          `insert into public.leave_approvals (request_id, stage, attempt, approver_id, decision, signature_hash)
-           values ($1, 1, 1, $2, 'approve', '')`,
-          [reqId, u.phd],
-        ),
+        client.query(`select public.decide_leave($1, 'approve', 'Student delegate attempt')`, [
+          reqId,
+        ]),
       ),
     )
 
@@ -664,34 +729,22 @@ try {
       ),
     )
 
-    // Stage-1 approval by profDelegate -> chair_review
+    // Stage-1 approval by profDelegate -> chair_review, with the signed row
+    // written by the RPC itself.
     const app1 = await asUser(u.profDelegate, () =>
       client.query(
-        `insert into public.leave_approvals (request_id, stage, attempt, approver_id, decision, comments, signature_hash)
-         values ($1, 1, 1, $2, 'approve', 'Recommended by delegate', '') returning id`,
-        [reqId, u.profDelegate],
-      ),
-    )
-    assert.equal(app1.rowCount, 1)
-    await asUser(u.profDelegate, () =>
-      client.query(
-        `update public.leave_requests set status = 'chair_review', current_stage = 2 where id = $1`,
+        `select public.decide_leave($1, 'approve', 'Recommended by delegate') as payload`,
         [reqId],
       ),
     )
+    assert.equal(app1.rows[0].payload.status, 'chair_review')
+    assert.equal(Number(app1.rows[0].payload.current_stage), 2)
 
     // Chair approves stage 2
     const app2 = await asUser(u.chair, () =>
-      client.query(
-        `insert into public.leave_approvals (request_id, stage, attempt, approver_id, decision, comments, signature_hash)
-         values ($1, 2, 1, $2, 'approve', 'Sanctioned', '') returning id`,
-        [reqId, u.chair],
-      ),
+      client.query(`select public.decide_leave($1, 'approve', 'Sanctioned') as payload`, [reqId]),
     )
-    assert.equal(app2.rowCount, 1)
-    await asUser(u.chair, () =>
-      client.query(`update public.leave_requests set status = 'approved' where id = $1`, [reqId]),
-    )
+    assert.equal(app2.rows[0].payload.status, 'approved')
 
     // verify_approval_chain succeeds for mtech and advisor, fails for blocked
     const chainMtech = await asUser(u.mtech, () =>
@@ -706,23 +759,18 @@ try {
     const { rows: dualReq } = await asUser(u.profDual, () =>
       client.query(
         `insert into public.leave_requests (applicant_id, leave_type, starts_on, ends_on, reason, status, raised_by, on_behalf_of)
-         values ($1, 'casual', '2027-05-15', '2027-05-16', 'Faculty conference travel', 'draft', $1, $1) returning id`,
-        [u.profDual],
+         values ($1, 'casual', $2, $3, 'Faculty conference travel', 'draft', $1, $1) returning id`,
+        [u.profDual, seasonDate(300), seasonDate(301)],
       ),
     )
     await asUser(u.profDual, () =>
-      client.query(
-        `update public.leave_requests set status = 'advisor_review', current_stage = 1 where id = $1`,
-        [dualReq[0].id],
-      ),
+      client.query(`select public.submit_leave($1)`, [dualReq[0].id]),
     )
     await expectDeny(() =>
       asUser(u.profDual, () =>
-        client.query(
-          `insert into public.leave_approvals (request_id, stage, attempt, approver_id, decision, signature_hash)
-           values ($1, 1, 1, $2, 'approve', '')`,
-          [dualReq[0].id, u.profDual],
-        ),
+        client.query(`select public.decide_leave($1, 'approve', 'Self approval attempt')`, [
+          dualReq[0].id,
+        ]),
       ),
     )
 
@@ -738,86 +786,108 @@ try {
 
     const offApp = await asUser(u.office, () =>
       client.query(
-        `insert into public.leave_approvals (request_id, stage, attempt, approver_id, decision, signature_hash)
-         values ($1, 1, 1, $2, 'approve', '') returning id`,
-        [dualReq[0].id, u.office],
+        `select public.decide_leave($1, 'approve', 'Office verified for the chair') as payload`,
+        [dualReq[0].id],
       ),
     )
-    assert.equal(offApp.rowCount, 1)
+    assert.equal(offApp.rows[0].payload.status, 'chair_review')
 
-    // Office raise-back of an approved request is allowed and bumps the attempt
-    // so the stage-2 approval row does not collide (0030).
+    // Office raise-back of an approved request is allowed through the RPC and
+    // bumps the attempt so the stage-2 approval row does not collide (0030).
     const raiseBack = await asUser(u.office, () =>
       client.query(
-        `update public.leave_requests
-            set status = 'returned', current_stage = 0, attempt = attempt + 1
-          where id = $1 returning id`,
+        `select public.decide_leave($1, 'return', 'Approved in error; the dates must be corrected.') as payload`,
         [reqId],
       ),
     )
-    assert.equal(raiseBack.rowCount, 1)
+    assert.equal(raiseBack.rows[0].payload.status, 'returned')
+    assert.equal(Number(raiseBack.rows[0].payload.attempt), 2)
 
-    // A professor cannot use the office override: after the raise-back the row
-    // is no longer in a state they can decide, so their update matches nothing.
-    const profAttempt = await asUser(u.profAdvisor, () =>
-      client.query(
-        `update public.leave_requests set status = 'returned', current_stage = 0 where id = $1 returning id`,
-        [reqId],
+    // A professor cannot use the office override: the row policy filters the
+    // update, and the RPC has no authority on a returned request.
+    await expectNoRows(() =>
+      asUser(u.profAdvisor, () =>
+        client.query(
+          `update public.leave_requests set status = 'returned', current_stage = 0 where id = $1 returning id`,
+          [reqId],
+        ),
       ),
     )
-    assert.equal(profAttempt.rowCount, 0)
+    await expectDeny(
+      () =>
+        asUser(u.profAdvisor, () =>
+          client.query(`select public.decide_leave($1, 'approve', 'Professor override attempt')`, [
+            reqId,
+          ]),
+        ),
+      ['P0001'],
+    )
   })
 
   await test('returned leave can be corrected and resubmitted on the next attempt', async () => {
     const { rows } = await asUser(u.mtech, () =>
       client.query(
         `insert into public.leave_requests (applicant_id, leave_type, starts_on, ends_on, reason, status, raised_by, on_behalf_of)
-         values ($1, 'personal', '2027-06-20', '2027-06-21', 'Original family visit', 'draft', $1, $1) returning id`,
-        [u.mtech],
+         values ($1, 'personal', $2, $3, 'Original family visit', 'draft', $1, $1) returning id`,
+        [u.mtech, seasonDate(20), seasonDate(21)],
       ),
     )
     const resubmitId = rows[0].id
 
     await asUser(u.mtech, () =>
+      client.query(`select public.submit_leave($1)`, [resubmitId]),
+    )
+    const returned = await asUser(u.profAdvisor, () =>
       client.query(
-        `update public.leave_requests set status = 'advisor_review', current_stage = 1 where id = $1`,
+        `select public.decide_leave($1, 'return', 'Please correct the dates before resubmission.') as payload`,
         [resubmitId],
       ),
     )
-    await asUser(u.profAdvisor, () =>
-      client.query(
-        `insert into public.leave_approvals (request_id, stage, attempt, approver_id, decision, signature_hash)
-         values ($1, 1, 1, $2, 'return', '')`,
-        [resubmitId, u.profAdvisor],
-      ),
-    )
-    await asUser(u.profAdvisor, () =>
-      client.query(`update public.leave_requests set status = 'returned' where id = $1`, [
-        resubmitId,
-      ]),
-    )
+    assert.equal(returned.rows[0].payload.status, 'returned')
 
     const corrected = await asUser(u.mtech, () =>
       client.query(
-        `update public.leave_requests
-            set starts_on = '2027-06-22', ends_on = '2027-06-23',
-                reason = 'Corrected family visit dates',
-                status = 'advisor_review', current_stage = 1, attempt = attempt + 1
-          where id = $1 returning id, attempt`,
-        [resubmitId],
+        `select public.submit_leave($1, $2::date, $3::date, 'Corrected family visit dates') as payload`,
+        [resubmitId, seasonDate(22), seasonDate(23)],
       ),
     )
-    assert.equal(corrected.rowCount, 1)
-    assert.equal(corrected.rows[0].attempt, 2)
+    assert.equal(corrected.rows[0].payload.status, 'advisor_review')
+    assert.equal(Number(corrected.rows[0].payload.attempt), 2)
 
     const secondStage = await asUser(u.profAdvisor, () =>
       client.query(
-        `insert into public.leave_approvals (request_id, stage, attempt, approver_id, decision, signature_hash)
-         values ($1, 1, 2, $2, 'approve', '') returning id`,
-        [resubmitId, u.profAdvisor],
+        `select public.decide_leave($1, 'approve', 'Corrected dates are acceptable.') as payload`,
+        [resubmitId],
       ),
     )
-    assert.equal(secondStage.rowCount, 1)
+    assert.equal(secondStage.rows[0].payload.status, 'chair_review')
+  })
+
+  await test('leave: an applicant cannot PATCH a draft into advisor review', async () => {
+    const { rows } = await asUser(u.mtech, () =>
+      client.query(
+        `insert into public.leave_requests (applicant_id, leave_type, starts_on, ends_on, reason, status, raised_by, on_behalf_of)
+         values ($1, 'personal', $2, $3, 'Direct patch attempt', 'draft', $1, $1) returning id`,
+        [u.mtech, seasonDate(60), seasonDate(61)],
+      ),
+    )
+    const draftId = rows[0].id
+
+    await expectDeny(() =>
+      asUser(u.mtech, () =>
+        client.query(
+          `update public.leave_requests set status = 'advisor_review', current_stage = 1 where id = $1 returning id`,
+          [draftId],
+        ),
+      ),
+    )
+
+    const { rows: after } = await client.query(
+      `select status, current_stage from public.leave_requests where id = $1`,
+      [draftId],
+    )
+    assert.equal(after[0].status, 'draft')
+    assert.equal(Number(after[0].current_stage), 0)
   })
 
   // ── 6. claims & claim_items ─────────────────────────────────────────────────
@@ -837,6 +907,9 @@ try {
         [claimId],
       ),
     )
+    // Claim submission has no RPC (0055 gates decisions and corrections, not the
+    // transition to `submitted`), so the claimant's own action-equivalent
+    // UPDATE stays; everything below is the decision path.
     await asUser(u.mtech, () =>
       client.query(`update public.claims set status = 'submitted' where id = $1`, [claimId]),
     )
@@ -873,7 +946,26 @@ try {
       )
     }
 
-    // Office CAN decide mtech's claim
+    // Deep-audit P0: an approval with no `claim_approvals` row at the closing
+    // stage is refused by the 0055 evidence trigger.
+    await expectDeny(() =>
+      asUser(u.office, () =>
+        client.query(
+          `update public.claims set status = 'approved', decided_by = $2, decided_at = now() where id = $1`,
+          [claimId, u.office],
+        ),
+      ),
+    )
+
+    // Office CAN decide mtech's claim once the trail row exists (the action
+    // inserts the approval first, then closes the header).
+    await asUser(u.office, () =>
+      client.query(
+        `insert into public.claim_approvals (claim_id, stage, approver_id, decision, comments)
+         values ($1, 1, $2, 'approve', 'Consumables verified against the receipts')`,
+        [claimId, u.office],
+      ),
+    )
     const offDecide = await asUser(u.office, () =>
       client.query(
         `update public.claims set status = 'approved', decided_by = $2, decided_at = now() where id = $1 returning id`,
@@ -883,100 +975,217 @@ try {
     assert.equal(offDecide.rowCount, 1)
   })
 
-  // Seat authority inside the claim domain (0054 + 0055).
+  // Seat authority inside the claim and leave domains (0054 + 0055 + 0058).
   //
   // A seat-only office/chair must pass the guard and the RLS policies; a stale
   // global `office` grant must fail once a live seat exists for that org/role
-  // (the 0045 bridge). Fixtures live in the rolled-back test transaction.
-  await test('claims: a seat-only office/chair can update; a stale global office cannot', async () => {
+  // (the 0045 bridge). The seat rows are created inside one savepoint and rolled
+  // back afterwards: a live CQST office seat switches the bridge off for every
+  // later test that still relies on the legacy global `office` role.
+  await test('claims & leave: a seat-only office/chair is allowed; a stale global office is denied', async () => {
     const { rows: orgRows } = await client.query(
       `select id from public.org_units where code = 'CQST'`,
     )
     if (orgRows.length === 0) return
     const orgId = orgRows[0].id
 
-    const seatOffice = await seedUser('rls-seat-office@local.test', 'RLS Seat Office', 'active', [])
-    const seatChair = await seedUser('rls-seat-chair@local.test', 'RLS Seat Chair', 'active', [])
-    const staleOffice = await seedUser('rls-stale-office@local.test', 'RLS Stale Office', 'active', [
-      'office',
-    ])
+    const sp = nextSp()
+    await client.query(`savepoint ${sp}`)
+    try {
+      const seatOffice = await seedUser('rls-seat-office@local.test', 'RLS Seat Office', 'active', [])
+      const seatChair = await seedUser('rls-seat-chair@local.test', 'RLS Seat Chair', 'active', [])
+      const staleOffice = await seedUser('rls-stale-office@local.test', 'RLS Stale Office', 'active', [
+        'office',
+      ])
 
-    for (const holder of [seatOffice, seatChair, staleOffice]) {
+      for (const holder of [seatOffice, seatChair, staleOffice]) {
+        await client.query(
+          `insert into public.org_memberships (org_id, user_id, member_type, status, effective_from)
+           values ($1, $2, 'faculty', 'active', current_date)`,
+          [orgId, holder],
+        )
+      }
+
       await client.query(
-        `insert into public.org_memberships (org_id, user_id, member_type, status, effective_from)
-         values ($1, $2, 'faculty', 'active', current_date)`,
-        [orgId, holder],
+        `insert into public.org_role_seats (org_id, role_key, holder_id, starts_on)
+         values ($1, 'office', $2, current_date), ($1, 'chair', $3, current_date)`,
+        [orgId, seatOffice, seatChair],
       )
-    }
 
-    await client.query(
-      `insert into public.org_role_seats (org_id, role_key, holder_id, starts_on)
-       values ($1, 'office', $2, current_date), ($1, 'chair', $3, current_date)`,
-      [orgId, seatOffice, seatChair],
+      const { rows: claimRows } = await asUser(u.mtech, () =>
+        client.query(
+          `insert into public.claims (claimant_id, title, incurred_on, status, raised_by, on_behalf_of)
+           values ($1, 'Seat authority bill', '2026-12-03', 'submitted', $1, $1) returning id`,
+          [u.mtech],
+        ),
+      )
+      const seatClaimId = claimRows[0].id
+
+      const seatOfficeUpdate = await asUser(seatOffice, () =>
+        client.query(`update public.claims set purpose = 'seat office' where id = $1 returning id`, [
+          seatClaimId,
+        ]),
+      )
+      assert.equal(seatOfficeUpdate.rowCount, 1, 'a live office seat must update a claim')
+
+      const seatChairUpdate = await asUser(seatChair, () =>
+        client.query(`update public.claims set purpose = 'seat chair' where id = $1 returning id`, [
+          seatClaimId,
+        ]),
+      )
+      assert.equal(seatChairUpdate.rowCount, 1, 'a live chair seat must update a claim')
+
+      const staleUpdate = await asUser(staleOffice, () =>
+        client.query(`update public.claims set purpose = 'stale global' where id = $1 returning id`, [
+          seatClaimId,
+        ]),
+      )
+      assert.equal(
+        staleUpdate.rowCount,
+        0,
+        'a global office grant must not survive a transferred seat',
+      )
+
+      // The decision itself: the seat holder records the trail row and closes
+      // the claim; the evidence trigger requires exactly this row.
+      const seatApproval = await asUser(seatOffice, () =>
+        client.query(
+          `insert into public.claim_approvals (claim_id, stage, approver_id, decision)
+           values ($1, 1, $2, 'approve') returning id`,
+          [seatClaimId, seatOffice],
+        ),
+      )
+      assert.equal(seatApproval.rowCount, 1, 'a live office seat must record the approval')
+
+      const seatApprove = await asUser(seatOffice, () =>
+        client.query(
+          `update public.claims
+              set status = 'approved', decided_by = $2, decided_at = now()
+            where id = $1 returning id`,
+          [seatClaimId, seatOffice],
+        ),
+      )
+      assert.equal(seatApprove.rowCount, 1, 'a live office seat must close the claim')
+
+      // The stale global marker cannot record a decision once the seat exists.
+      await expectDeny(() =>
+        asUser(staleOffice, () =>
+          client.query(
+            `insert into public.claim_approvals (claim_id, stage, approver_id, decision)
+             values ($1, 1, $2, 'approve')`,
+            [seatClaimId, staleOffice],
+          ),
+        ),
+      )
+
+      // ── leave side of the same authority rule ────────────────────────────────
+      const { rows: seatLeaveRows } = await asUser(u.mtech, () =>
+        client.query(
+          `insert into public.leave_requests (applicant_id, leave_type, starts_on, ends_on, reason, status, raised_by, on_behalf_of)
+           values ($1, 'personal', $2, $3, 'Seat authority leave', 'draft', $1, $1) returning id`,
+          [u.mtech, seasonDate(40), seasonDate(41)],
+        ),
+      )
+      const seatLeaveId = seatLeaveRows[0].id
+      await asUser(u.mtech, () =>
+        client.query(`select public.submit_leave($1)`, [seatLeaveId]),
+      )
+
+      const seatReturn = await asUser(seatOffice, () =>
+        client.query(
+          `select public.decide_leave($1, 'return', 'The reason needs more detail before this can proceed.') as payload`,
+          [seatLeaveId],
+        ),
+      )
+      assert.equal(
+        seatReturn.rows[0].payload.status,
+        'returned',
+        'a live office seat may raise a leave request back',
+      )
+
+      await asUser(u.mtech, () =>
+        client.query(
+          `select public.submit_leave($1, $2::date, $3::date, 'Corrected seat authority leave')`,
+          [seatLeaveId, seasonDate(44), seasonDate(45)],
+        ),
+      )
+
+      await expectDeny(() =>
+        asUser(staleOffice, () =>
+          client.query(`select public.decide_leave($1, 'approve', 'Stale global office')`, [
+            seatLeaveId,
+          ]),
+        ),
+      )
+
+      const seatChairLeave = await asUser(seatChair, () =>
+        client.query(
+          `select public.decide_leave($1, 'approve', 'Chair seat recommendation') as payload`,
+          [seatLeaveId],
+        ),
+      )
+      assert.equal(
+        seatChairLeave.rows[0].payload.status,
+        'chair_review',
+        'a live chair seat may recommend a leave request',
+      )
+    } finally {
+      await client.query(`rollback to savepoint ${sp}`)
+      await client.query(`release savepoint ${sp}`)
+    }
+  })
+
+  await test('claims: a proxy raiser cannot advance or decide; a bare approval is refused', async () => {
+    // The office raises a guide-then-chair claim for a scholar it helps. A
+    // `bill` (not `contingency`) keeps this independent of the yearly window.
+    const { rows } = await asUser(u.office, () =>
+      client.query(
+        `insert into public.claims
+           (claimant_id, raised_by, on_behalf_of, title, incurred_on,
+            route, stage, status, submitted_at)
+         values ($1, $2, $1, 'Proxy raised conference bill', current_date,
+                 'guide_chair', 1, 'submitted', now())
+         returning id`,
+        [u.mtech, u.office],
+      ),
+    )
+    const proxyClaimId = rows[0].id
+
+    // 0055: the person who raised the claim on behalf of another cannot move
+    // the route/stage/status, even though the row policy lets them edit it.
+    await expectDeny(() =>
+      asUser(u.office, () =>
+        client.query(`update public.claims set stage = 2 where id = $1 returning id`, [
+          proxyClaimId,
+        ]),
+      ),
     )
 
-    const { rows: claimRows } = await asUser(u.mtech, () =>
+    // Nor can they close it directly.
+    await expectDeny(() =>
+      asUser(u.office, () =>
+        client.query(
+          `update public.claims set status = 'approved', decided_by = $2, decided_at = now() where id = $1`,
+          [proxyClaimId, u.office],
+        ),
+      ),
+    )
+
+    // And a reviewer's bare approval is refused while no trail row exists. This
+    // uses an office-route claim, where the chair/office is the lawful decider
+    // and only the evidence trigger can refuse the write.
+    const { rows: directRows } = await asUser(u.mtech, () =>
       client.query(
         `insert into public.claims (claimant_id, title, incurred_on, status, raised_by, on_behalf_of)
-         values ($1, 'Seat authority bill', '2026-12-03', 'submitted', $1, $1) returning id`,
+         values ($1, 'No-evidence office bill', current_date, 'submitted', $1, $1) returning id`,
         [u.mtech],
       ),
     )
-    const seatClaimId = claimRows[0].id
-
-    const seatOfficeUpdate = await asUser(seatOffice, () =>
-      client.query(`update public.claims set purpose = 'seat office' where id = $1 returning id`, [
-        seatClaimId,
-      ]),
-    )
-    assert.equal(seatOfficeUpdate.rowCount, 1, 'a live office seat must update a claim')
-
-    const seatChairUpdate = await asUser(seatChair, () =>
-      client.query(`update public.claims set purpose = 'seat chair' where id = $1 returning id`, [
-        seatClaimId,
-      ]),
-    )
-    assert.equal(seatChairUpdate.rowCount, 1, 'a live chair seat must update a claim')
-
-    const staleUpdate = await asUser(staleOffice, () =>
-      client.query(`update public.claims set purpose = 'stale global' where id = $1 returning id`, [
-        seatClaimId,
-      ]),
-    )
-    assert.equal(
-      staleUpdate.rowCount,
-      0,
-      'a global office grant must not survive a transferred seat',
-    )
-
-    // The decision itself: the seat holder records the trail row and closes the
-    // claim; the evidence trigger requires exactly this row.
-    const seatApproval = await asUser(seatOffice, () =>
-      client.query(
-        `insert into public.claim_approvals (claim_id, stage, approver_id, decision)
-         values ($1, 1, $2, 'approve') returning id`,
-        [seatClaimId, seatOffice],
-      ),
-    )
-    assert.equal(seatApproval.rowCount, 1, 'a live office seat must record the approval')
-
-    const seatApprove = await asUser(seatOffice, () =>
-      client.query(
-        `update public.claims
-            set status = 'approved', decided_by = $2, decided_at = now()
-          where id = $1 returning id`,
-        [seatClaimId, seatOffice],
-      ),
-    )
-    assert.equal(seatApprove.rowCount, 1, 'a live office seat must close the claim')
-
-    // The stale global marker cannot record a decision once the seat exists.
     await expectDeny(() =>
-      asUser(staleOffice, () =>
+      asUser(u.office, () =>
         client.query(
-          `insert into public.claim_approvals (claim_id, stage, approver_id, decision)
-           values ($1, 1, $2, 'approve')`,
-          [seatClaimId, staleOffice],
+          `update public.claims set status = 'approved', decided_by = $2, decided_at = now() where id = $1`,
+          [directRows[0].id, u.office],
         ),
       ),
     )
@@ -1224,7 +1433,7 @@ try {
     const { rows } = await asUser(u.profAdvisor, () =>
       client.query(
         `insert into public.meetings (title, starts_at, ends_at, status, called_by)
-         values ('Future minutes meeting', '2027-09-10 15:00+05:30', '2027-09-10 16:00+05:30', 'scheduled', $1)
+         values ('Future minutes meeting', now() + interval '30 days', now() + interval '30 days' + interval '1 hour', 'scheduled', $1)
          returning id`,
         [u.profAdvisor],
       ),
@@ -1244,6 +1453,33 @@ try {
           `insert into public.meeting_minutes (meeting_id, submitted_by, summary)
            values ($1, $2, 'Minutes filed before the meeting happened.')`,
           [futureMeetingId, u.mtech],
+        ),
+      ),
+    )
+  })
+
+  await test('0059: minutes are refused for a cancelled meeting', async () => {
+    // A meeting that is over but was cancelled has nothing to minute.
+    const { rows } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `select app.create_meeting('Cancelled minutes meeting', null,
+           now() - interval '2 days', now() - interval '2 days' + interval '1 hour',
+           null, null, array[$1]::uuid[]) as payload`,
+        [u.mtech],
+      ),
+    )
+    const meetingId = rows[0].payload.id
+
+    await asUser(u.profAdvisor, () =>
+      client.query(`select app.cancel_meeting($1)`, [meetingId]),
+    )
+
+    await expectDeny(() =>
+      asUser(u.mtech, () =>
+        client.query(
+          `insert into public.meeting_minutes (meeting_id, submitted_by, summary)
+           values ($1, $2, 'Minutes filed for a session that was cancelled.')`,
+          [meetingId, u.mtech],
         ),
       ),
     )
@@ -1770,24 +2006,23 @@ try {
     )
     assert.equal(Number(rows[0].b.entitled_days), 20)
 
+    // The submission RPC is what creates the balance row for the request's own
+    // academic year, so read that year back instead of a fixed one.
     const { rows: draft } = await asUser(u.projStaff, () =>
       client.query(
         `insert into public.leave_requests (applicant_id, leave_type, starts_on, ends_on, reason, status, raised_by, on_behalf_of)
-         values ($1, 'personal', '2027-11-01', '2027-11-01', 'Project staff draft', 'draft', $1, $1)
-         returning id`,
-        [u.projStaff],
+         values ($1, 'personal', $2, $2, 'Project staff draft', 'draft', $1, $1)
+         returning id, academic_year`,
+        [u.projStaff, seasonDate(100)],
       ),
     )
     await asUser(u.projStaff, () =>
-      client.query(
-        `update public.leave_requests set status = 'advisor_review', current_stage = 1 where id = $1`,
-        [draft[0].id],
-      ),
+      client.query(`select public.submit_leave($1)`, [draft[0].id]),
     )
 
     const { rows: balance } = await client.query(
-      `select entitled_days from public.leave_balances where user_id = $1 and academic_year = '2027-28'`,
-      [u.projStaff],
+      `select entitled_days from public.leave_balances where user_id = $1 and academic_year = $2`,
+      [u.projStaff, draft[0].academic_year],
     )
     assert.equal(Number(balance[0].entitled_days), 20)
   })
@@ -1912,6 +2147,238 @@ try {
     )
   })
 
+  await test('onboarding: a live approval lease blocks approve and reject; a bare PATCH cannot approve', async () => {
+    const { rows } = await client.query(
+      `insert into public.onboarding_applications
+         (full_name, institute_email, personal_email, phone, role_key, affiliation, status)
+       values ('RLS Race Applicant', 'rls-race@iitmandi.ac.in', 'rls.race@example.com',
+               '9876543211', 'phd', 'cqst', 'office_review')
+       returning id`,
+    )
+    const applicationId = rows[0].id
+
+    // Staff A starts the approval; the approval action takes this 15-minute lease.
+    const claimed = await asUser(u.office, () =>
+      client.query(
+        `update public.onboarding_applications set approval_claim_at = now() where id = $1 returning id`,
+        [applicationId],
+      ),
+    )
+    assert.equal(claimed.rowCount, 1)
+
+    // Two competing finals (approve and reject) are refused while the lease runs.
+    await expectDeny(
+      () =>
+        asUser(u.office, () =>
+          client.query(
+            `update public.onboarding_applications set status = 'approved' where id = $1`,
+            [applicationId],
+          ),
+        ),
+      ['40001'],
+    )
+    await expectDeny(
+      () =>
+        asUser(u.superAdmin, () =>
+          client.query(
+            `update public.onboarding_applications set status = 'rejected' where id = $1`,
+            [applicationId],
+          ),
+        ),
+      ['40001'],
+    )
+
+    // With no lease, a bare PATCH still cannot approve: only the approval action
+    // creates the account and sets `created_user_id`.
+    await asUser(u.office, () =>
+      client.query(
+        `update public.onboarding_applications set approval_claim_at = null where id = $1`,
+        [applicationId],
+      ),
+    )
+    await expectDeny(() =>
+      asUser(u.office, () =>
+        client.query(
+          `update public.onboarding_applications set status = 'approved' where id = $1`,
+          [applicationId],
+        ),
+      ),
+    )
+
+    const { rows: after } = await client.query(
+      `select status from public.onboarding_applications where id = $1`,
+      [applicationId],
+    )
+    assert.equal(after[0].status, 'office_review')
+  })
+
+  await test('multi-org: CQST cannot read the second org and the second org cannot read CQST', async () => {
+    // The second org is created inside the rolled-back top-level transaction.
+    // It is never committed, so the shared database never sees it.
+    const { rows: cqstRows } = await client.query(
+      `select id from public.org_units where code = 'CQST'`,
+    )
+    assert.equal(cqstRows.length, 1)
+    const cqstOrgId = cqstRows[0].id
+
+    const { rows: orgRows } = await client.query(
+      `insert into public.org_units (code, name, kind)
+       values ('RLS2', 'RLS Second Centre', 'centre') returning id`,
+    )
+    const org2Id = orgRows[0].id
+
+    const org2Scholar = await seedUser(
+      'rls-org2-scholar@local.test',
+      'RLS Org2 Scholar',
+      'active',
+      ['phd'],
+    )
+    const org2Office = await seedUser(
+      'rls-org2-office@local.test',
+      'RLS Org2 Office',
+      'active',
+      ['office'],
+    )
+    await client.query(`update public.profiles set org_id = $1 where id in ($2, $3)`, [
+      org2Id,
+      org2Scholar,
+      org2Office,
+    ])
+    for (const [holder, memberType] of [
+      [org2Scholar, 'scholar'],
+      [org2Office, 'staff'],
+    ]) {
+      await client.query(
+        `insert into public.org_memberships (org_id, user_id, member_type, is_primary, status, effective_from)
+         values ($1, $2, $3, true, 'active', current_date)`,
+        [org2Id, holder, memberType],
+      )
+    }
+    await client.query(
+      `insert into public.org_role_seats (org_id, role_key, holder_id, starts_on)
+       values ($1, 'office', $2, current_date)`,
+      [org2Id, org2Office],
+    )
+
+    const { rows: room2 } = await client.query(
+      `insert into public.rooms (name, capacity, org_id) values ('RLS Org2 Room', 8, $1) returning id`,
+      [org2Id],
+    )
+    const { rows: leave2 } = await client.query(
+      `insert into public.leave_requests
+         (org_id, applicant_id, leave_type, starts_on, ends_on, reason, status,
+          current_stage, raised_by, on_behalf_of)
+       values ($1, $2, 'personal', current_date + 400, current_date + 401,
+               'Org2 leave fixture', 'approved', 0, $2, $2)
+       returning id`,
+      [org2Id, org2Scholar],
+    )
+    const { rows: claim2 } = await client.query(
+      `insert into public.claims (org_id, claimant_id, title, incurred_on, status, raised_by, on_behalf_of)
+       values ($1, $2, 'Org2 isolation bill', current_date, 'submitted', $2, $2) returning id`,
+      [org2Id, org2Scholar],
+    )
+    const { rows: claim1 } = await client.query(
+      `insert into public.claims (org_id, claimant_id, title, incurred_on, status, raised_by, on_behalf_of)
+       values ($1, $2, 'CQST isolation bill', current_date, 'submitted', $2, $2) returning id`,
+      [cqstOrgId, u.mtech],
+    )
+    const { rows: leave1 } = await client.query(
+      `insert into public.leave_requests
+         (org_id, applicant_id, leave_type, starts_on, ends_on, reason, status,
+          current_stage, raised_by, on_behalf_of)
+       values ($1, $2, 'personal', $3, $4, 'CQST isolation fixture', 'approved', 0, $2, $2)
+       returning id`,
+      [cqstOrgId, u.mtech, seasonDate(400), seasonDate(401)],
+    )
+
+    // CQST readers cannot see any second-org row.
+    assert.equal(
+      (
+        await asUser(u.mtech, () =>
+          client.query(`select id from public.leave_requests where id = $1`, [leave2[0].id]))
+      ).rowCount,
+      0,
+      'a CQST scholar must not read another org leave request',
+    )
+    assert.equal(
+      (
+        await asUser(u.office, () =>
+          client.query(`select id from public.leave_requests where id = $1`, [leave2[0].id]))
+      ).rowCount,
+      0,
+      'the CQST office must not read another org leave request',
+    )
+    assert.equal(
+      (
+        await asUser(u.office, () =>
+          client.query(`select id from public.claims where id = $1`, [claim2[0].id]))
+      ).rowCount,
+      0,
+      'the CQST office must not read another org claim',
+    )
+    assert.equal(
+      (
+        await asUser(u.office, () =>
+          client.query(`select id from public.rooms where id = $1`, [room2[0].id]))
+      ).rowCount,
+      0,
+      'the CQST office must not read another org room',
+    )
+
+    // The second org cannot see CQST rows either.
+    assert.equal(
+      (
+        await asUser(org2Office, () =>
+          client.query(`select id from public.claims where id = $1`, [claim1[0].id]))
+      ).rowCount,
+      0,
+      'the second-org office must not read a CQST claim',
+    )
+    assert.equal(
+      (
+        await asUser(org2Office, () =>
+          client.query(`select id from public.rooms where id = $1`, [roomId]))
+      ).rowCount,
+      0,
+      'the second-org office must not read a CQST room',
+    )
+    assert.equal(
+      (
+        await asUser(org2Scholar, () =>
+          client.query(`select id from public.leave_requests where id = $1`, [leave1[0].id]))
+      ).rowCount,
+      0,
+      'the second-org scholar must not read a CQST leave request',
+    )
+
+    // Cross-org room use is refused when a meeting is created.
+    await expectDeny(
+      () =>
+        asUser(u.office, () =>
+          client.query(
+            `select app.create_meeting('Cross-org room attempt', null,
+               now() + interval '10 days', now() + interval '10 days' + interval '1 hour',
+               $1, null, array[]::uuid[])`,
+            [room2[0].id],
+          ),
+        ),
+      ['22023'],
+    )
+    await expectDeny(
+      () =>
+        asUser(org2Office, () =>
+          client.query(
+            `select app.create_meeting('Cross-org room attempt', null,
+               now() + interval '11 days', now() + interval '11 days' + interval '1 hour',
+               $1, null, array[]::uuid[])`,
+            [roomId],
+          ),
+        ),
+      ['22023'],
+    )
+  })
+
   await test('office requests: any member raises, peers support, office decides', async () => {
     const { rows } = await asUser(u.mtech, () =>
       client.query(
@@ -1995,7 +2462,7 @@ try {
   })
 
   // ── 10b. Authority (0046): PI single stage, primary guide, freeze/window, TA ─
-  await test('project PI decides a project member leave in one stage; chair and another PI are denied', async () => {
+  await test('project PI decides a project member leave in one stage; chair and another professor are denied', async () => {
     // A project_staff member of `projectId` (PI = profAdvisor, Co-PI = profOther).
     await client.query(
       `insert into public.project_members (project_id, user_id, member_role, status, approved_by, approved_at)
@@ -2004,34 +2471,43 @@ try {
       [projectId, u.projStaff, u.profAdvisor],
     )
 
-    const futureStart = '2030-01-10'
-    const futureEnd = '2030-01-11'
-    const { rows: leaveRows } = await client.query(
-      `insert into public.leave_requests
-         (applicant_id, leave_type, starts_on, ends_on, reason, status, current_stage,
-          raised_by, on_behalf_of, total_days, academic_year)
-       values ($1, 'personal', $2, $3, 'RLS PI authority check', 'advisor_review', 1,
-               $1, $1, 2, '2029-2030')
-       returning id`,
-      [u.projStaff, futureStart, futureEnd],
+    const { rows: leaveRows } = await asUser(u.projStaff, () =>
+      client.query(
+        `insert into public.leave_requests
+           (applicant_id, leave_type, starts_on, ends_on, reason, status, raised_by, on_behalf_of)
+         values ($1, 'personal', $2, $3, 'RLS PI authority check', 'draft', $1, $1)
+         returning id`,
+        [u.projStaff, seasonDate(120), seasonDate(121)],
+      ),
     )
     const leaveId = leaveRows[0].id
 
+    const submitted = await asUser(u.projStaff, () =>
+      client.query(`select public.submit_leave($1) as payload`, [leaveId]),
+    )
+    assert.equal(submitted.rows[0].payload.status, 'advisor_review')
+
     // The chair is not in the project chain.
-    await expectNoRows(() =>
+    await expectDeny(() =>
       asUser(u.chair, () =>
-        client.query(
-          `update public.leave_requests
-              set status = 'approved', current_stage = 1, decided_at = now()
-            where id = $1`,
-          [leaveId],
-        ),
+        client.query(`select public.decide_leave($1, 'approve', 'Chair out-of-chain attempt')`, [
+          leaveId,
+        ]),
       ),
     )
 
     // A professor who is not the lead of that project is denied too.
-    await expectNoRows(() =>
+    await expectDeny(() =>
       asUser(u.profDelegate, () =>
+        client.query(`select public.decide_leave($1, 'approve', 'Non-lead professor attempt')`, [
+          leaveId,
+        ]),
+      ),
+    )
+
+    // Direct closing is refused; only the RPC may move the chain.
+    await expectDeny(() =>
+      asUser(u.profAdvisor, () =>
         client.query(
           `update public.leave_requests
               set status = 'approved', current_stage = 1, decided_at = now()
@@ -2042,21 +2518,20 @@ try {
     )
 
     // The PI closes it at stage 1 (no chair_review step).
-    await asUser(u.profAdvisor, () =>
+    const decidedPayload = await asUser(u.profAdvisor, () =>
       client.query(
-        `update public.leave_requests
-            set status = 'approved', current_stage = 1, decided_at = now()
-          where id = $1`,
+        `select public.decide_leave($1, 'approve', 'Project travel approved by the PI') as payload`,
         [leaveId],
       ),
     )
+    assert.equal(decidedPayload.rows[0].payload.status, 'approved')
 
     const { rows: decided } = await client.query(
       `select status, current_stage from public.leave_requests where id = $1`,
       [leaveId],
     )
     assert.equal(decided[0].status, 'approved')
-    assert.equal(decided[0].current_stage, 1)
+    assert.equal(Number(decided[0].current_stage), 1)
   })
 
   await test('co-guide reads the record but cannot decide; primary guide can', async () => {
@@ -2105,7 +2580,33 @@ try {
     )
   })
 
-  await test('a frozen leave module denies submission and decision', async () => {
+  await test('a frozen leave module denies draft insert, submission and decision', async () => {
+    // Raise one request through the RPC before the freeze, so the decision path
+    // has a live row to be refused.
+    const { rows: liveRows } = await asUser(u.projStaff, () =>
+      client.query(
+        `insert into public.leave_requests
+           (applicant_id, leave_type, starts_on, ends_on, reason, status, raised_by, on_behalf_of)
+         values ($1, 'personal', $2, $3, 'Frozen decision attempt', 'draft', $1, $1)
+         returning id`,
+        [u.projStaff, seasonDate(140), seasonDate(141)],
+      ),
+    )
+    await asUser(u.projStaff, () =>
+      client.query(`select public.submit_leave($1)`, [liveRows[0].id]),
+    )
+
+    // A draft raised before the freeze, for the submission-deny path.
+    const { rows: draftRows } = await asUser(u.projStaff, () =>
+      client.query(
+        `insert into public.leave_requests
+           (applicant_id, leave_type, starts_on, ends_on, reason, status, raised_by, on_behalf_of)
+         values ($1, 'personal', $2, $3, 'Frozen submission attempt', 'draft', $1, $1)
+         returning id`,
+        [u.projStaff, seasonDate(160), seasonDate(161)],
+      ),
+    )
+
     await client.query(
       `insert into public.freeze_windows
          (scope_type, scope_id, module, starts_at, ends_at, frozen_at, active, created_by)
@@ -2114,37 +2615,31 @@ try {
       [u.projStaff, u.office],
     )
 
+    // The office freeze policy refuses a new draft from the browser.
     await expectDeny(() =>
       asUser(u.projStaff, () =>
         client.query(
           `insert into public.leave_requests
-             (applicant_id, leave_type, starts_on, ends_on, reason, status, current_stage,
-              raised_by, on_behalf_of, total_days, academic_year)
-           values ($1, 'personal', '2030-02-10', '2030-02-11', 'Frozen submission attempt',
-                   'draft', 0, $1, $1, 2, '2029-2030')`,
-          [u.projStaff],
+             (applicant_id, leave_type, starts_on, ends_on, reason, status, raised_by, on_behalf_of)
+           values ($1, 'personal', $2, $3, 'Frozen draft attempt', 'draft', $1, $1)`,
+          [u.projStaff, seasonDate(180), seasonDate(181)],
         ),
       ),
     )
 
-    const { rows: pending } = await client.query(
-      `insert into public.leave_requests
-         (applicant_id, leave_type, starts_on, ends_on, reason, status, current_stage,
-          raised_by, on_behalf_of, total_days, academic_year)
-       values ($1, 'personal', '2030-02-12', '2030-02-13', 'Frozen decision attempt',
-               'advisor_review', 1, $1, $1, 2, '2029-2030')
-       returning id`,
-      [u.projStaff],
+    // submit_leave() refuses while the module is frozen.
+    await expectDeny(() =>
+      asUser(u.projStaff, () =>
+        client.query(`select public.submit_leave($1)`, [draftRows[0].id]),
+      ),
     )
 
-    await expectNoRows(() =>
+    // decide_leave() refuses the PI's decision while frozen.
+    await expectDeny(() =>
       asUser(u.profAdvisor, () =>
-        client.query(
-          `update public.leave_requests
-              set status = 'approved', current_stage = 1, decided_at = now()
-            where id = $1`,
-          [pending[0].id],
-        ),
+        client.query(`select public.decide_leave($1, 'approve', 'Frozen decision attempt')`, [
+          liveRows[0].id,
+        ]),
       ),
     )
   })
@@ -2280,8 +2775,12 @@ try {
     )
     assert.ok(newRoles.some((r) => r.role_key === 'chair'))
 
+    // 0054 renamed the audit action and keys the row by the new seat, with the
+    // incoming holder in `after`.
     const { rows: auditRows } = await client.query(
-      `select action, entity_id from public.audit_log where action = 'chair.transfer' and entity_id = $1`,
+      `select action, after from public.audit_log
+        where action = 'org.seat.transfer'
+          and after->>'incoming_holder_id' = $1`,
       [u.profAdvisor],
     )
     assert.equal(auditRows.length, 1)

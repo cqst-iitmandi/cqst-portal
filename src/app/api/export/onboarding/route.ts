@@ -215,8 +215,9 @@ export async function GET(request: Request): Promise<Response> {
   } = await admin
     .from('onboarding_applications')
     .select(APPLICATION_COLUMNS, { count: 'exact' })
-    // `org_id` is a 0045 column; `filter` names it without the curated row type.
-    .filter('org_id', 'eq', scope.orgId)
+    // `org_id` (0045) is in the curated row type now, so the tenant predicate is
+    // a typed `.eq()` rather than a string-named filter.
+    .eq('org_id', scope.orgId)
     .order('created_at', { ascending: false })
     .order('id', { ascending: true })
     .limit(EXPORT_ROW_LIMIT)

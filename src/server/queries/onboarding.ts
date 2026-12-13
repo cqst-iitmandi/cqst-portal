@@ -1,37 +1,16 @@
 import 'server-only'
 
-import type { SupabaseClient } from '@supabase/supabase-js'
-
 import { createAdminClient } from '@/lib/supabase/server'
-import type { Database, OnboardingApplicationRow } from '@/types/database'
+import type { OnboardingApplicationRow } from '@/types/database'
 
 /**
- * One application with the TA guide that `0034` added.
+ * One application as the office console reads it.
  *
- * `onboarding_applications.ta_guide_id` is applied in the database but has not
- * reached the generated `Database` type yet. The local extension below keeps
- * the read typed instead of falling back to `any`; delete it (and this note)
- * once `src/types/database.ts` carries the column.
+ * The curated row type carries both `ta_guide_id` (0034) and `org_id` (0045), so
+ * no local `Database` extension is needed here any more.
  */
 
-export type OnboardingApplicationWithTaGuide = OnboardingApplicationRow & {
-  ta_guide_id: string | null
-  /** Added by `0045_multi_org.sql`; not yet in the generated row type. */
-  org_id: string | null
-}
-
-type OnboardingDatabase = Omit<Database, 'public'> & {
-  public: Omit<Database['public'], 'Tables'> & {
-    Tables: Omit<Database['public']['Tables'], 'onboarding_applications'> & {
-      onboarding_applications: {
-        Row: OnboardingApplicationWithTaGuide
-        Insert: Database['public']['Tables']['onboarding_applications']['Insert']
-        Update: Database['public']['Tables']['onboarding_applications']['Update']
-        Relationships: []
-      }
-    }
-  }
-}
+export type OnboardingApplicationWithTaGuide = OnboardingApplicationRow
 
 /**
  * Every application column the office console reads. OTP hashes and the guide
@@ -54,7 +33,7 @@ export interface OnboardingApplicationLoad {
 export async function loadOnboardingApplication(
   applicationId: string,
 ): Promise<OnboardingApplicationLoad> {
-  const admin = createAdminClient() as unknown as SupabaseClient<OnboardingDatabase>
+  const admin = createAdminClient()
 
   const { data, error } = await admin
     .from('onboarding_applications')

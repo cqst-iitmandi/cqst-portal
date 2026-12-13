@@ -5,10 +5,20 @@ import { z } from 'zod'
 
 import { env } from '@/lib/env'
 import { escapeHtml, escapeHtmlMultiline } from '@/lib/escape-html'
-import { hasAnyRole, isRoleKey } from '@/lib/rbac'
+import { hasAnyRole, isRoleKey, type RoleKey } from '@/lib/rbac'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
 import { queueAndSendEmail } from '@/server/email/queue'
+import {
+  allActiveRecipients,
+  byEmail,
+  chairRecipients,
+  groupMemberRecipients,
+  officeRecipients,
+  profileRecipient,
+  roleRecipients,
+} from '@/server/email/recipients'
+import type { PortalRecipient } from '@/server/email/types'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
@@ -28,6 +38,50 @@ const createItemSchema = z
     message: 'End date must be on or after start date.',
     path: ['endsOn'],
   })
+
+/**
+ * Who an academic-calendar notice reaches: the selected research group (with
+ * its guide), the selected role grants plus the live office/chair seats, or
+ * every active member.
+ *
+ * Seat resolution is shared with workflow mail, so a seat transfer moves
+ * calendar notices as well (audit 06 H7); the local `user_roles` query this
+ * replaced kept mailing the previous holder.
+ */
+async function academicCalendarRecipients(
+  groupId: string | null,
+  roles: readonly RoleKey[],
+): Promise<PortalRecipient[]> {
+  if (groupId) {
+    const admin = createAdminClient()
+    const { data: group } = await admin
+      .from('prof_groups')
+      .select('advisor_id')
+      .eq('id', groupId)
+      .maybeSingle()
+
+    const [members, guide] = await Promise.all([
+      groupMemberRecipients(groupId),
+      profileRecipient(group?.advisor_id ?? null),
+    ])
+
+    return byEmail([...members, ...(guide ? [guide] : [])])
+  }
+
+  if (roles.length > 0) {
+    const [grants, seats] = await Promise.all([
+      roleRecipients(roles),
+      Promise.all([
+        roles.includes('office') ? officeRecipients() : [],
+        roles.includes('chair') ? chairRecipients() : [],
+      ]),
+    ])
+
+    return byEmail([...grants, ...seats.flat()])
+  }
+
+  return allActiveRecipients()
+}
 
 export async function createAcademicCalendarItemAction(
   input: unknown,
@@ -70,58 +124,14 @@ export async function createAcademicCalendarItemAction(
 
   if (parsed.data.notifyEmail) {
     try {
-      const admin = createAdminClient()
-      const recipientEmails = new Map<string, string>()
+      const recipients = await academicCalendarRecipients(
+        parsed.data.targetGroupId ?? null,
+        validRoles,
+      )
 
-      if (parsed.data.targetGroupId) {
-        const [{ data: group }, { data: members }] = await Promise.all([
-          admin
-            .from('prof_groups')
-            .select('advisor_id')
-            .eq('id', parsed.data.targetGroupId)
-            .maybeSingle(),
-          admin
-            .from('profiles')
-            .select('email, full_name')
-            .eq('group_id', parsed.data.targetGroupId)
-            .eq('status', 'active'),
-        ])
-        for (const m of members ?? []) recipientEmails.set(m.email, m.full_name)
-        if (group?.advisor_id) {
-          const { data: adv } = await admin
-            .from('profiles')
-            .select('email, full_name')
-            .eq('id', group.advisor_id)
-            .maybeSingle()
-          if (adv?.email) recipientEmails.set(adv.email, adv.full_name)
-        }
-      } else if (validRoles.length > 0) {
-        const { data: roleRows } = await admin
-          .from('user_roles')
-          .select('user_id')
-          .in('role_key', validRoles)
-        const ids = [...new Set((roleRows ?? []).map((r) => r.user_id))]
-        if (ids.length > 0) {
-          const { data: profiles } = await admin
-            .from('profiles')
-            .select('email, full_name')
-            .in('id', ids)
-            .eq('status', 'active')
-          for (const p of profiles ?? []) recipientEmails.set(p.email, p.full_name)
-        }
-      } else {
-        const { data: profiles } = await admin
-          .from('profiles')
-          .select('email, full_name')
-          .eq('status', 'active')
-          .limit(300)
-        for (const p of profiles ?? []) recipientEmails.set(p.email, p.full_name)
-      }
-
-      const to = [...recipientEmails.entries()].map(([email, name]) => ({ email, name }))
-      if (to.length > 0) {
+      if (recipients.length > 0) {
         await queueAndSendEmail({
-          to,
+          to: recipients,
           subject: `[CQST Academic ${parsed.data.itemType.toUpperCase()}] ${parsed.data.title}`,
           template: 'academic-calendar',
           entityType: 'academic_calendar_item',

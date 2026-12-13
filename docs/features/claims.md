@@ -4,7 +4,7 @@
 
 This domain covers reimbursement **bills** and research-scheme **contingency claims**: a claimant
 records a header, one or more line items, and one receipt per item; the claim then follows a
-routing chain. It is explicitly *bill submission and decision*, not a full reimbursement,
+routing chain. It is explicitly _bill submission and decision_, not a full reimbursement,
 accounting or payment-settlement system.
 
 CQST only. There is no finance office above the Centre in the workflow: the CQST office verifies a
@@ -13,18 +13,18 @@ the payment process are outside the portal.
 
 ## 2. Roles and who can do what
 
-| Capability | super_admin | chair | prof | office | phd/iphd/joint_phd/mtech/postdoc/project_staff | btech/msc/intern |
-|---|:--:|:--:|:--:|:--:|:--:|:--:|
-| Submit own bill | No | No | Yes | No | Yes | No |
-| Submit own contingency claim | No | No | Yes | No | Yes, except M.Tech (Research) | No |
-| Raise a bill/claim for another person with a reason | Yes | No | No | Yes | No | No |
-| Decide a bill | Yes | No | No | Yes | No | No |
-| Decide a contingency claim | Yes | Yes, on guide → chair stage 2 only | Guide/PI stage only | Office-routed contingency only | No | No |
-| Return or reject | Yes | Yes | At own stage | At own stage | No | No |
-| Resubmit a returned claim | — | — | Own | Office proxy records | Own | No |
-| Print the claim record | Yes | Yes | Own/advisees | Yes | Own | No |
-| Export the bills register | Yes | Yes | No | Yes | No | No |
-| Set or freeze the yearly cycle | Yes | Yes | No | Yes | No | No |
+| Capability                                          | super_admin |               chair                |        prof         |             office             | phd/iphd/joint_phd/mtech/postdoc/project_staff | btech/msc/intern |
+| --------------------------------------------------- | :---------: | :--------------------------------: | :-----------------: | :----------------------------: | :--------------------------------------------: | :--------------: |
+| Submit own bill                                     |     No      |                 No                 |         Yes         |               No               |                      Yes                       |        No        |
+| Submit own contingency claim                        |     No      |                 No                 |         Yes         |               No               |         Yes, except M.Tech (Research)          |        No        |
+| Raise a bill/claim for another person with a reason |     Yes     |                 No                 |         No          |              Yes               |                       No                       |        No        |
+| Decide a bill                                       |     Yes     |                 No                 |         No          |              Yes               |                       No                       |        No        |
+| Decide a contingency claim                          |     Yes     | Yes, on guide → chair stage 2 only | Guide/PI stage only | Office-routed contingency only |                       No                       |        No        |
+| Return or reject                                    |     Yes     |                Yes                 |    At own stage     |          At own stage          |                       No                       |        No        |
+| Resubmit a returned claim                           |      —      |                 —                  |         Own         |      Office proxy records      |                      Own                       |        No        |
+| Print the claim record                              |     Yes     |                Yes                 |    Own/advisees     |              Yes               |                      Own                       |        No        |
+| Export the bills register                           |     Yes     |                Yes                 |         No          |              Yes               |                       No                       |        No        |
+| Set or freeze the yearly cycle                      |     Yes     |                Yes                 |         No          |              Yes               |                       No                       |        No        |
 
 `src/lib/access.ts` is the UI gate (`CLAIMANT_ROLES`, `canRaiseFor`, `canSubmitClaims`,
 `canDecideClaims`). The database is stricter and authoritative.
@@ -34,12 +34,12 @@ the payment process are outside the portal.
 `src/components/claims/routing.ts` mirrors the SQL route and the claimant's **primary role**; a
 proxy claim follows the claimant, never the person who raised it.
 
-| Kind | Claimant | Route | Who decides |
-|---|---|---|---|
-| `bill` | Any eligible claimant | `office` | Office/super-admin |
-| `contingency` | `prof` or `office` | `office` | Office/super-admin |
+| Kind          | Claimant                                                           | Route         | Who decides               |
+| ------------- | ------------------------------------------------------------------ | ------------- | ------------------------- |
+| `bill`        | Any eligible claimant                                              | `office`      | Office/super-admin        |
+| `contingency` | `prof` or `office`                                                 | `office`      | Office/super-admin        |
 | `contingency` | `phd`, `iphd`, `joint_phd`, `mtech`, `mtech_coursework`, `postdoc` | `guide_chair` | Primary guide, then Chair |
-| `contingency` | `project_staff` (without a department-scholar role) | `guide` | Project PI in one stage |
+| `contingency` | `project_staff` (without a department-scholar role)                | `guide`       | Project PI in one stage   |
 
 A department-scholar role always wins over `project_staff`: a PhD who is also a JRF follows
 guide → chair, not the PI-only route.
@@ -62,7 +62,7 @@ submitted ──read──> │
 - An approval advances to `under_review` / stage 2 unless the current stage is final, in which case
   it closes as `approved` with `decided_by`, `decided_at` and `decision_note`.
 - A `return` sets `returned_at` and puts the claim back at stage 1 as `submitted`. The claim is
-  then *awaiting correction*: the claimant (or the office that raised a proxy claim) may replace
+  then _awaiting correction_: the claimant (or the office that raised a proxy claim) may replace
   the line items and receipts on `/claims/[id]`, and the reviewer decision path refuses until the
   claim is resubmitted. Resubmission bumps `claims.attempt` and notifies the stage-1 decider with
   the attempt in the event, so a second correction is a new message rather than a duplicate.
@@ -92,15 +92,15 @@ submitted ──read──> │
 
 ## 4. UI routes and server actions
 
-| Route | Purpose | Actions / reads |
-|---|---|---|
-| `/claims` — `src/app/(app)/claims/page.tsx` | List, kind filter, pending total, export buttons | direct `claims` read; `canSubmitClaims`, `canRaiseFor`, `canDecideClaims` |
-| `/claims/new` | Header, dynamic items, receipt per item, on-behalf picker | `createClaimAction` (`src/server/actions/claims.ts`) |
-| `/claims/[id]` | Detail, items, signed receipt links, approval trail, decision form, correction + resubmit form | `canDecideClaim`, `canCorrectReturnedClaim`, `listClaimApprovals` (`src/components/claims/data.ts`, `lifecycle.ts`); `decideClaim`, `resubmitClaimAction` |
-| `/claims/[id]/record/pdf` | A4 claim record PDF with QR | `buildClaimRecordDocument` + `renderReportPdf` (`src/server/reports/claim.ts`, `pdf.ts`) |
-| `/approvals` | Claim queue alongside leave | `loadClaimQueue` (`src/components/claims/data.ts`) |
-| `/api/export/claims` | Quarterly or custom-range claims register (SpreadsheetML `.xls`) | `buildClaimsExport` (`src/server/actions/exports.ts`) |
-| `/admin/operations` | Yearly contingency cycle and freeze | `setClaimCycleAction`, `freezeClaimCycleAction` |
+| Route                                       | Purpose                                                                                        | Actions / reads                                                                                                                                           |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/claims` — `src/app/(app)/claims/page.tsx` | List, kind filter, pending total, export buttons                                               | direct `claims` read; `canSubmitClaims`, `canRaiseFor`, `canDecideClaims`                                                                                 |
+| `/claims/new`                               | Header, dynamic items, receipt per item, on-behalf picker                                      | `createClaimAction` (`src/server/actions/claims.ts`)                                                                                                      |
+| `/claims/[id]`                              | Detail, items, signed receipt links, approval trail, decision form, correction + resubmit form | `canDecideClaim`, `canCorrectReturnedClaim`, `listClaimApprovals` (`src/components/claims/data.ts`, `lifecycle.ts`); `decideClaim`, `resubmitClaimAction` |
+| `/claims/[id]/record/pdf`                   | A4 claim record PDF with QR                                                                    | `buildClaimRecordDocument` + `renderReportPdf` (`src/server/reports/claim.ts`, `pdf.ts`)                                                                  |
+| `/approvals`                                | Claim queue alongside leave                                                                    | `loadClaimQueue` (`src/components/claims/data.ts`)                                                                                                        |
+| `/api/export/claims`                        | Quarterly or custom-range claims register (SpreadsheetML `.xls`)                               | `buildClaimsExport` (`src/server/actions/exports.ts`)                                                                                                     |
+| `/admin/operations`                         | Yearly contingency cycle and freeze                                                            | `setClaimCycleAction`, `freezeClaimCycleAction`                                                                                                           |
 
 The claims page export uses the current UTC quarter/year (`new Date().getUTCMonth()`), while the
 rest of the portal treats IST as the working day. For a claim incurred in the first hours of
@@ -109,15 +109,15 @@ available and is the safer check.
 
 ## 5. Data tables and RLS helpers
 
-| Object | Role |
-|---|---|
-| `claims` | Header, reference `CQST/CLM/YYYY/NNNN`, `kind`, `scheme`, total, `status`, `route`, `stage`, `raised_by`, `on_behalf_of`, `returned_at`, `resubmitted_at`, decision fields. |
-| `claim_items` | One row per bill: description, category, amount, receipt path/MIME/size/SHA-256. |
-| `claim_approvals` | One decision per (claim, stage): approver, decision, comments, timestamp. |
-| `claim_cycles` | Yearly contingency window with optional scope and `frozen_at`. |
-| `freeze_windows` | Module-wide/individual/group freeze (`module = 'claims'`). |
-| `audit_log` | Resubmission, cycle and freeze changes. |
-| `receipts` storage bucket | Private receipts; reads through 60-second signed URLs. |
+| Object                    | Role                                                                                                                                                                        |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claims`                  | Header, reference `CQST/CLM/YYYY/NNNN`, `kind`, `scheme`, total, `status`, `route`, `stage`, `raised_by`, `on_behalf_of`, `returned_at`, `resubmitted_at`, decision fields. |
+| `claim_items`             | One row per bill: description, category, amount, receipt path/MIME/size/SHA-256.                                                                                            |
+| `claim_approvals`         | One decision per (claim, stage): approver, decision, comments, timestamp.                                                                                                   |
+| `claim_cycles`            | Yearly contingency window with optional scope and `frozen_at`.                                                                                                              |
+| `freeze_windows`          | Module-wide/individual/group freeze (`module = 'claims'`).                                                                                                                  |
+| `audit_log`               | Resubmission, cycle and freeze changes.                                                                                                                                     |
+| `receipts` storage bucket | Private receipts; reads through 60-second signed URLs.                                                                                                                      |
 
 RLS helpers: `app.is_advisor_of` (now primary-guide-only), `app.is_primary_guide_of`,
 `app.is_project_lead_of`, `app.is_project_lead_for`, `app.claim_window_open`, `app.is_frozen`,
@@ -143,39 +143,43 @@ Important policies/guards:
 
 ## 6. Notifications and emails
 
-| Event | Template | Who is told |
-|---|---|---|
-| Claim submitted | `claim-submitted` | Claimant; stage-1 approver(s), excluding the actor. |
+| Event                            | Template            | Who is told                                                                      |
+| -------------------------------- | ------------------- | -------------------------------------------------------------------------------- |
+| Claim submitted                  | `claim-submitted`   | Claimant; stage-1 approver(s), excluding the actor.                              |
 | Claim resubmitted after a return | `claim-resubmitted` | The stage-1 decider (guide/PI/office), with the attempt number in the event key. |
-| Decision | `claim-decision` | Claimant on every outcome, with comments. |
-| Stage advanced | `claim-approval` | Next stage approver(s). |
+| Decision                         | `claim-decision`    | Claimant on every outcome, with comments.                                        |
+| Stage advanced                   | `claim-approval`    | Next stage approver(s).                                                          |
 
-Submission/approval are `workflow`; decisions are `decision`. Runtime recipients are deduplicated
-and capped at 500, and all addresses currently sit in `To` (the To/CC/BCC role plan is not yet
-applied — see [notifications-and-email.md](./notifications-and-email.md) §6).
+Submission/approval are `workflow`; decisions are `decision`. The outbox key is per record
+**transition**, so a return, a resubmission (`claim-resubmitted`, attempt in the key) and the final
+decision are distinct messages while a retried action is one row. Recipients come from the shared
+seat-aware resolver: the stage-1 guide is the person, an office-routed claim uses the office seat,
+and the Chair stage uses the chair seat. Mail for more than five recipients is BCC-only (audience in
+`Bcc`, platform identity in `To`); CC roles are still policy data and are not applied — see
+[notifications-and-email.md](./notifications-and-email.md) §6.
 
 There is no signed-email action for claims: decisions happen in the portal. `docs/EMAIL-MATRIX.md`
 records this.
 
 ## 7. Errors, freeze/window rules and edge cases
 
-| Situation | Behaviour |
-|---|---|
-| No receipt on a line | Refused before the claim is created. |
-| Wrong MIME despite a `.pdf` name | Refused at magic-byte check; a half-created claim is rolled back. |
-| Upload or item insert fails | Claim and already-uploaded files are removed. |
-| Missing contingency scheme | Refused with “Name the contingency scheme…”. |
-| Role outside the claimant set | Refused; office/super-admin are told to select the member instead. |
-| Proxy without a reason | Refused (≥5 characters). |
-| Self-decision | Refused in the action and by the stage policy. |
-| Another stage | Refused with “This claim is with the office/guide/Chairperson, not with you.” |
-| Duplicate decision | Unique `(claim_id, stage)` → “A decision has already been recorded at this stage.” |
-| Returned but not resubmitted | Reviewer decision refused until `resubmitted_at` is at/after `returned_at`; the claimant sees the correction form. |
-| Claim freeze | `app.is_frozen('claims', claimant)` denies insert/update, including decisions and item corrections. |
-| Contingency cycle closed | Bills are unaffected; a *new* contingency needs `claim_window_open` true. No cycle row for the current year means open. A cycle's `frozen_at` still bars new submissions. Decisions and resubmissions on claims already filed are not blocked by `closes_on`. |
-| Approval without a trail row | Refused by the evidence trigger, even for a direct API update. |
-| Stale page | Updates are guarded on the stage read, so a second reviewer's write matches zero rows and gets a clear refusal. A resubmission is guarded on `(status, attempt)`. |
-| MFA | A privileged decider needs AAL2; the action refuses otherwise. |
+| Situation                        | Behaviour                                                                                                                                                                                                                                                     |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No receipt on a line             | Refused before the claim is created.                                                                                                                                                                                                                          |
+| Wrong MIME despite a `.pdf` name | Refused at magic-byte check; a half-created claim is rolled back.                                                                                                                                                                                             |
+| Upload or item insert fails      | Claim and already-uploaded files are removed.                                                                                                                                                                                                                 |
+| Missing contingency scheme       | Refused with “Name the contingency scheme…”.                                                                                                                                                                                                                  |
+| Role outside the claimant set    | Refused; office/super-admin are told to select the member instead.                                                                                                                                                                                            |
+| Proxy without a reason           | Refused (≥5 characters).                                                                                                                                                                                                                                      |
+| Self-decision                    | Refused in the action and by the stage policy.                                                                                                                                                                                                                |
+| Another stage                    | Refused with “This claim is with the office/guide/Chairperson, not with you.”                                                                                                                                                                                 |
+| Duplicate decision               | Unique `(claim_id, stage)` → “A decision has already been recorded at this stage.”                                                                                                                                                                            |
+| Returned but not resubmitted     | Reviewer decision refused until `resubmitted_at` is at/after `returned_at`; the claimant sees the correction form.                                                                                                                                            |
+| Claim freeze                     | `app.is_frozen('claims', claimant)` denies insert/update, including decisions and item corrections.                                                                                                                                                           |
+| Contingency cycle closed         | Bills are unaffected; a _new_ contingency needs `claim_window_open` true. No cycle row for the current year means open. A cycle's `frozen_at` still bars new submissions. Decisions and resubmissions on claims already filed are not blocked by `closes_on`. |
+| Approval without a trail row     | Refused by the evidence trigger, even for a direct API update.                                                                                                                                                                                                |
+| Stale page                       | Updates are guarded on the stage read, so a second reviewer's write matches zero rows and gets a clear refusal. A resubmission is guarded on `(status, attempt)`.                                                                                             |
+| MFA                              | A privileged decider needs AAL2; the action refuses otherwise.                                                                                                                                                                                                |
 
 ## 8. Known limitations and out of scope
 

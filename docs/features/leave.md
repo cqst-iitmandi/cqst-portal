@@ -21,21 +21,21 @@ The policy is IIT Mandi Academics notification `IITMandi/Acad/Notf./2022/4706-13
 
 ## 2. Roles and who can do what
 
-| Capability | super_admin | chair | prof | office | phd/iphd/joint_phd/mtech/mtech_coursework/postdoc/project_staff | btech/msc/intern |
-|---|:--:|:--:|:--:|:--:|:--:|:--:|
-| Raise own leave | Override only | No | Yes | Yes | Yes | No — office enters it |
-| Raise on another's behalf with a reason | Yes | No | No | Yes | No | No |
-| Cancel own request | — | — | Draft/returned/advisor stage | Draft/returned/advisor stage | Draft/returned/advisor stage | No |
-| Stage 1 recommendation | Yes (override) | Any request | Own **primary** advisees | Faculty/office requests; emergency requests as configured | No | No |
-| Stage 2 decision | Yes (override) | Yes | No | No | No | No |
-| Decide from a signed email link | Yes | Yes | Own advisees | Faculty/office stage 1 | No | No |
-| View all leave | Yes | Yes | Advisees only | Read-only centre view | Own only | Own only |
-| Print/export record | Yes | Yes | Own advisees | Yes | Own | Own |
-| Certify a printed record | Yes | Yes | No | Yes | No | No |
-| Grant weekend/holiday exemption | Yes | Yes | No | Yes | No | No |
-| Office raise-back (strong reason) | Yes | No | No | Yes | No | No |
-| Set/clear a leave freeze | Yes | Yes | No | Yes | No | No |
-| Read the balance of another | Yes | Yes | Primary advisees | Yes | No | No |
+| Capability                              |  super_admin   |    chair    |             prof             |                          office                           | phd/iphd/joint_phd/mtech/mtech_coursework/postdoc/project_staff |   btech/msc/intern    |
+| --------------------------------------- | :------------: | :---------: | :--------------------------: | :-------------------------------------------------------: | :-------------------------------------------------------------: | :-------------------: |
+| Raise own leave                         | Override only  |     No      |             Yes              |                            Yes                            |                               Yes                               | No — office enters it |
+| Raise on another's behalf with a reason |      Yes       |     No      |              No              |                            Yes                            |                               No                                |          No           |
+| Cancel own request                      |       —        |      —      | Draft/returned/advisor stage |               Draft/returned/advisor stage                |                  Draft/returned/advisor stage                   |          No           |
+| Stage 1 recommendation                  | Yes (override) | Any request |   Own **primary** advisees   | Faculty/office requests; emergency requests as configured |                               No                                |          No           |
+| Stage 2 decision                        | Yes (override) |     Yes     |              No              |                            No                             |                               No                                |          No           |
+| Decide from a signed email link         |      Yes       |     Yes     |         Own advisees         |                  Faculty/office stage 1                   |                               No                                |          No           |
+| View all leave                          |      Yes       |     Yes     |        Advisees only         |                   Read-only centre view                   |                            Own only                             |       Own only        |
+| Print/export record                     |      Yes       |     Yes     |         Own advisees         |                            Yes                            |                               Own                               |          Own          |
+| Certify a printed record                |      Yes       |     Yes     |              No              |                            Yes                            |                               No                                |          No           |
+| Grant weekend/holiday exemption         |      Yes       |     Yes     |              No              |                            Yes                            |                               No                                |          No           |
+| Office raise-back (strong reason)       |      Yes       |     No      |              No              |                            Yes                            |                               No                                |          No           |
+| Set/clear a leave freeze                |      Yes       |     Yes     |              No              |                            Yes                            |                               No                                |          No           |
+| Read the balance of another             |      Yes       |     Yes     |       Primary advisees       |                            Yes                            |                               No                                |          No           |
 
 Authority is checked in the action and again in the database:
 
@@ -60,6 +60,11 @@ draft ──submit──> advisor_review ──approve──> chair_review ─�
                       └──withdraw──> withdrawn
 ```
 
+- Every workflow transition goes through a database RPC, not a bare table update (0058):
+  `submit_leave`, `decide_leave`, `withdraw_leave` and `apply_leave_exemption`. The guard
+  `app.guard_leave_request_update()` refuses a direct PostgREST status/stage change, and a decision
+  must carry its matching `leave_approvals` row in the same transaction. This closes the old path
+  where a crafted update skipped the ordinance rules and the evidence trail.
 - The submission action creates a `draft`, optionally uploads one document, then moves the row to
   `advisor_review` / stage 1. The intermediate `submitted` status is legal but the normal action
   does not stop there.
@@ -68,7 +73,8 @@ draft ──submit──> advisor_review ──approve──> chair_review ─�
 - Stage 2 approval sets `approved` and `decided_at`.
 - A `return` sets `returned`; the applicant edits dates/reason and resubmits, which increments
   `attempt`, resets to stage 1, and starts a fresh approval row (`leave_approvals` is unique on
-  request/stage/attempt).
+  request/stage/attempt). A content change after an approval is refused unless it goes through the
+  exemption RPC, which also bumps the attempt and reopens stage 1.
 - A `reject` is final.
 - The applicant may withdraw a `draft`, `returned` or `advisor_review` request. A request already
   with the Chair cannot be withdrawn from the portal.
@@ -83,19 +89,19 @@ draft ──submit──> advisor_review ──approve──> chair_review ─�
 
 `validateLeaveRequest()` collects all issues, then the action returns them joined into one message:
 
-| Check | Rule |
-|---|---|
-| Role eligibility | `leave_types.applicable_roles` / `LEAVE_TYPE_CONFIG[type].applicableRoles`. |
-| Dates | Real ISO dates, end ≥ start, at least 0.5 day, no half-day on new requests. |
-| Per-instance cap | Personal 21, Casual 3, Medical 30, Vacation 10, Duty 15, Research 30, Maternity 180, Paternity 15, Special 10. |
-| Once per tenure | Maternity and Paternity. |
-| Advance notice | 10 calendar days for Personal, Duty, Research, Vacation, Maternity, Paternity; medical/casual/special have none. An emergency exception with a ≥10-character reason waives the notice; a start date before today is never allowed. |
-| Document | Medical, Research, Maternity, Paternity and Special require a supporting file (JPEG/PNG/PDF, ≤10 MB in the action, magic-byte checked). The framework's Server Action body limit is 1 MB by default and is not raised in `next.config.ts`, so a file above ~1 MB is rejected before this check. |
-| Overlap | No overlap with a live request (`submitted`, `advisor_review`, `chair_review`, `approved`, `active`, `returned`). |
-| Continuous stretch | Personal Leave cannot exceed 21 continuous days in a semester; adjacent same-type live requests are merged. |
-| Clubbing | Two different leave types cannot sit on strictly adjacent calendar days. Weekend/holiday gaps are allowed. |
-| Sub-cap | Casual 8/AY, Medical 30/AY, Special 10/AY. |
-| Quota | `used + pending + requested` cannot exceed `entitled + carry-forward`. Pending requests count; the message shows the arithmetic. Project staff default to a 20-day entitlement (`0032`); everyone else defaults to 30. |
+| Check              | Rule                                                                                                                                                                                                                                                                                            |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Role eligibility   | `leave_types.applicable_roles` / `LEAVE_TYPE_CONFIG[type].applicableRoles`.                                                                                                                                                                                                                     |
+| Dates              | Real ISO dates, end ≥ start, at least 0.5 day, no half-day on new requests.                                                                                                                                                                                                                     |
+| Per-instance cap   | Personal 21, Casual 3, Medical 30, Vacation 10, Duty 15, Research 30, Maternity 180, Paternity 15, Special 10.                                                                                                                                                                                  |
+| Once per tenure    | Maternity and Paternity.                                                                                                                                                                                                                                                                        |
+| Advance notice     | 10 calendar days for Personal, Duty, Research, Vacation, Maternity, Paternity; medical/casual/special have none. An emergency exception with a ≥10-character reason waives the notice; a start date before today is never allowed.                                                              |
+| Document           | Medical, Research, Maternity, Paternity and Special require a supporting file (JPEG/PNG/PDF, ≤10 MB in the action, magic-byte checked). The framework's Server Action body limit is 1 MB by default and is not raised in `next.config.ts`, so a file above ~1 MB is rejected before this check. |
+| Overlap            | No overlap with a live request (`submitted`, `advisor_review`, `chair_review`, `approved`, `active`, `returned`).                                                                                                                                                                               |
+| Continuous stretch | Personal Leave cannot exceed 21 continuous days in a semester; adjacent same-type live requests are merged.                                                                                                                                                                                     |
+| Clubbing           | Two different leave types cannot sit on strictly adjacent calendar days. Weekend/holiday gaps are allowed.                                                                                                                                                                                      |
+| Sub-cap            | Casual 8/AY, Medical 30/AY, Special 10/AY.                                                                                                                                                                                                                                                      |
+| Quota              | `used + pending + requested` cannot exceed `entitled + carry-forward`. Pending requests count; the message shows the arithmetic. Project staff default to a 20-day entitlement (`0032`); everyone else defaults to 30.                                                                          |
 
 The database repeats the important invariants:
 
@@ -104,47 +110,61 @@ The database repeats the important invariants:
 - `app.compute_leave_days()` computes `total_days` and `academic_year`, freezes approved dates,
   and applies the office exemption.
 - `app.guard_leave_request_update()` blocks status regressions, applicant edits under review,
-  applicant changes to office-only fields, and stage-1 approvers closing a request except on the
-  project-PI route.
+  applicant changes to office-only fields, stage-1 approvers closing a request except on the
+  project-PI route, and any transition that did not come from a 0058 RPC.
+- `app.guard_leave_content_change()` refuses a direct edit of dates/days while the request is under
+  review; the exemption RPC is the only writer that also invalidates the earlier signature.
 - `app.can_approve_leave()` is the decision authority, including the freeze check.
+- `public.can_decide_leave(request, actor)` exposes the same rule to the signed-email page for an
+  explicit actor; `public.leave_routes_for(users[])` resolves the stage-1 route for a queue page in
+  one round trip.
+- Each approval stores a content digest (`app.leave_request_digest()`, signature v2) of the record
+  the approver actually saw, so a later edit cannot silently reuse an earlier signature. Historical
+  v1 rows still verify.
 
 ## 4. UI routes and server actions
 
-| Route | Purpose | Actions / reads |
-|---|---|---|
-| `/leave` — `src/app/(app)/leave/page.tsx` | Balance meter, own/centre register, filters, leave export | `readBalance`, `listLeaveRequests`, `readApplicantMeta` (`src/components/leave/data.ts`); `CustomExportForm` → `/api/export/leave` |
-| `/leave/new` — `src/app/(app)/leave/new/page.tsx` | Request form, live balance/context preview, on-behalf picker | `previewLeaveContext`, `submitLeaveRequest` (`src/server/actions/leave.ts`) |
-| `/leave/[ref]` | Record detail, timeline, attachments, decisions, office controls | `getLeaveByRef`, `listApprovals`, `listAttachments`, `canDecideNow`; `decideLeave`, `cancelLeave`, `resubmitLeave`, `grantBridgeExemptionAction` |
-| `/leave/[ref]/record` | Printable decision record | `loadLeaveRecordReport` (`_data.ts`), report sheet |
-| `/leave/[ref]/record/pdf` | A4 PDF with QR | `src/app/(app)/leave/[ref]/record/pdf/route.ts` → `renderReportPdf` |
-| `/approvals` | Leave queue plus claim queue | `loadLeaveQueue` + `DecisionForm`; `decideLeave` |
-| `/verify/[token]` | Public hash verification | service-role reads + `recomputeApprovalChain` |
-| `/api/action` | Signed email decision (GET confirm, POST commit) | `src/app/api/action/route.ts` |
-| `/api/export/leave` | Quarterly/custom leave register | `buildLeaveExport` (`src/server/actions/exports.ts`) |
-| `/admin/operations` | Freeze windows | `setLeaveFreezeAction`, `clearLeaveFreezeAction` |
+| Route                                             | Purpose                                                                          | Actions / reads                                                                                                                                                                  |
+| ------------------------------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/leave` — `src/app/(app)/leave/page.tsx`         | Balance meter, own/centre register, filters, leave export                        | `readBalance`, `listLeaveRequests`, `readApplicantMeta` (`src/components/leave/data.ts`); `CustomExportForm` → `/api/export/leave`                                               |
+| `/leave/new` — `src/app/(app)/leave/new/page.tsx` | Request form, live balance/context preview, on-behalf picker                     | `previewLeaveContext`, `submitLeaveRequest` (`src/server/actions/leave.ts`)                                                                                                      |
+| `/leave/[ref]`                                    | Record detail, timeline, attachments, decisions, office controls, TA concurrence | `getLeaveByRef`, `listApprovals`, `listAttachments`, `canDecideNow`; `decideLeave`, `cancelLeave`, `resubmitLeave`, `grantBridgeExemptionAction`, `recordLeaveConcurrenceAction` |
+| `/leave/[ref]/record`                             | Printable decision record                                                        | `loadLeaveRecordReport` (`_data.ts`), report sheet                                                                                                                               |
+| `/leave/[ref]/record/pdf`                         | A4 PDF with QR                                                                   | `src/app/(app)/leave/[ref]/record/pdf/route.ts` → `renderReportPdf`                                                                                                              |
+| `/approvals`                                      | Leave queue plus claim queue                                                     | `loadLeaveQueue` + `DecisionForm`; `decideLeave`                                                                                                                                 |
+| `/verify/[token]`                                 | Public hash verification                                                         | service-role reads + `recomputeApprovalChain`                                                                                                                                    |
+| `/api/action`                                     | Signed email decision (GET confirm, POST commit)                                 | `src/app/api/action/route.ts`                                                                                                                                                    |
+| `/api/export/leave`                               | Quarterly/custom leave register                                                  | `buildLeaveExport` (`src/server/actions/exports.ts`)                                                                                                                             |
+| `/admin/operations`                               | Freeze windows                                                                   | `setLeaveFreezeAction`, `clearLeaveFreezeAction`                                                                                                                                 |
 
 The leave page's “Everyone” scope is shown to office, chair and super-admin (and live seats); a
 professor sees only their own records there, while `/approvals` shows advisee requests.
 
 ## 5. Data tables and RLS helpers
 
-| Object | Role in this domain |
-|---|---|
-| `leave_types` | Type key, label, document rule, quota participation, role eligibility. |
-| `leave_requests` | The request, reference `CQST/LV/YYYY/NNNN`, dates, computed days, status/stage, declarations, sanctioning authority, `attempt`, `public_token`. |
-| `leave_balances` | Entitlement, used, pending, carry-forward per user and academic year. |
-| `leave_approvals` | One row per decision, attempt-versioned, with `signature_hash`, `prev_chain_hash`, source `portal`/`email`/`system`, IP/UA hashes. |
-| `leave_attachments` | Private file metadata; SHA-256 of the file. |
-| `leave_comments`, `leave_delegations` | Comment table and delegation data. The delegation table is honoured where rows exist, but no UI creates them. |
-| `freeze_windows` | Leave/claims/reports freeze scope and grace. |
-| `academic_calendar_items` | Holidays used when computing the bridge exemption. |
-| `audit_log` | Office raise-back, exemption and freeze actions. |
+| Object                                | Role in this domain                                                                                                                                                                                                                |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `leave_types`                         | Type key, label, document rule, quota participation, role eligibility.                                                                                                                                                             |
+| `leave_requests`                      | The request, reference `CQST/LV/YYYY/NNNN`, dates, computed days, status/stage, declarations, sanctioning authority, `attempt`, `public_token`.                                                                                    |
+| `leave_balances`                      | Entitlement, used, pending, carry-forward per user and academic year.                                                                                                                                                              |
+| `leave_approvals`                     | One row per decision, attempt-versioned, with `signature_hash`, `prev_chain_hash`, content digest, source `portal`/`email`/`system`, IP/UA hashes.                                                                                 |
+| `leave_attachments`                   | Private file metadata; SHA-256 of the file.                                                                                                                                                                                        |
+| `leave_concurrences`                  | TA incharge/supervisor concurrence or objection, one live row per request; recorded through `public.record_leave_concurrence()` and read by `public.leave_concurrences_for()`. It does not replace the guide/PI or Chair decision. |
+| `leave_comments`, `leave_delegations` | Comment table and delegation data. The delegation table is honoured where rows exist, but no UI creates them.                                                                                                                      |
+| `freeze_windows`                      | Leave/claims/reports freeze scope and grace.                                                                                                                                                                                       |
+| `academic_calendar_items`             | Holidays used when computing the bridge exemption.                                                                                                                                                                                 |
+| `audit_log`                           | Office raise-back, exemption and freeze actions.                                                                                                                                                                                   |
 
-RLS helpers: `app.can_view_leave`, `app.can_approve_leave`, `app.is_primary_guide_of`,
-`app.is_advisor_of`, `app.is_advisor_viewer_of`, `app.is_advisor_delegate_for`,
-`app.is_project_lead_of`, `app.project_lead_for`, `app.leave_authority_route`,
-`app.leave_balance_for`, `app.is_frozen`, `app.has_role`, `app.is_org_member`,
-`app.has_active_student_access`, `app.can_access_portal`, `app.is_member`.
+RLS helpers: `app.can_view_leave`, `app.can_approve_leave`, `public.can_decide_leave`,
+`public.leave_routes_for`, `app.is_primary_guide_of`, `app.is_advisor_of`,
+`app.is_advisor_viewer_of`, `app.is_advisor_delegate_for`, `app.is_project_lead_of`,
+`app.project_lead_for`, `app.leave_authority_route`, `app.leave_balance_for`, `app.is_frozen`,
+`app.has_role`, `app.is_org_member`, `app.has_active_student_access`, `app.can_access_portal`,
+`app.is_member`. The 0058 `*_for(actor)` mirrors (`app.is_member_for`, `app.has_role_for`,
+`app.has_any_for`, `app.has_org_role_for`, `app.is_primary_guide_of_for`,
+`app.is_advisor_delegate_of`, `app.can_approve_leave_for`) exist because the signed-email route
+runs with the service role (`auth.uid()` is NULL) and must ask the same authority question about an
+explicit actor.
 
 Storage: the private `documents` bucket. Reads are self, primary/co-guide or privileged; a signed
 URL lives for 60 seconds in the record view (`listAttachments`). Uploads are limited to JPEG, PNG
@@ -155,22 +175,30 @@ and PDF by magic bytes, not by extension.
 All sends are best-effort through `sendPortalEmail` (`src/server/email/notify.ts`); a failed mail
 never rolls back a decision.
 
-| Event | Template | Who is told |
-|---|---|---|
-| Submitted | `leave-submitted` | Applicant; stage-1 recipient(s), excluding the actor. |
-| Corrected and resubmitted | `leave-resubmitted` + `leave-approval` | Applicant; stage 1. |
-| Stage 1 approved | `leave-decision` | Applicant (verb “recommended to the Chairperson”). |
-| Moved to Chair | `leave-approval` | Chair seat; office added for an emergency exception. |
-| Returned / rejected | `leave-decision` | Applicant, with the approver's comments. |
-| Withdrawn | `leave-withdrawn` | Stage-1 approver, when the request was with them. |
-| Weekend/holiday exemption | `leave-exemption` | Applicant. |
+| Event                     | Template                               | Who is told                                                                          |
+| ------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------ |
+| Submitted                 | `leave-submitted`                      | Applicant; stage-1 recipient(s), excluding the actor.                                |
+| Corrected and resubmitted | `leave-resubmitted` + `leave-approval` | Applicant; stage 1.                                                                  |
+| Stage 1 approved          | `leave-decision`                       | Applicant (verb “recommended to the Chairperson”).                                   |
+| Moved to Chair            | `leave-approval`                       | Chair seat; office added for an emergency exception.                                 |
+| Returned / rejected       | `leave-decision`                       | Applicant, with the approver's comments.                                             |
+| Withdrawn                 | `leave-withdrawn`                      | Stage-1 approver, when the request was with them.                                    |
+| Weekend/holiday exemption | `leave-exemption`                      | Applicant.                                                                           |
+| TA concurrence requested  | `leave-approval` (TA variant)          | Named TA supervisor/incharge; the outcome is recorded on the record and mailed back. |
 
 Policy classes: submission/approval are `workflow`; decisions and exemptions are `decision`.
-Decision mail cannot be unsubscribed and waits outside quiet hours only where the policy allows;
-see [notifications-and-email.md](./notifications-and-email.md). The current runtime sends
-workflow mail with all recipients in `To`; the To/CC/BCC role plan in
-`src/lib/notification-policy.ts` is not yet applied. No balance, diagnosis or attachment content
-is placed in a mail body: reference, dates, status and the approver's own note only.
+Decision mail cannot be unsubscribed and is exempt from coalescing; workflow mail honours the
+person's routine email preference and is delayed rather than dropped by quiet hours or the cap.
+See [notifications-and-email.md](./notifications-and-email.md).
+
+Recipients are resolved through `src/server/email/recipients.ts`: the stage-1 guide is the person
+(a live primary advisor), the stage-2 decider is the **chair seat**, and an applicant with no
+advisor falls to the office seat. A seat transfer therefore moves new approval mail; a vacant seat
+falls back to the same role's legacy holders and leaves an in-app vacancy notice. Mail for more
+than five recipients is sent with the audience in `Bcc`, never in `To`. The outbox key is per
+record **transition**, so a return, a resubmission and the final approval are separate messages
+while a retried click is one. No balance, diagnosis or attachment content is placed in a mail body:
+reference, dates, status and the approver's own note only.
 
 Signed email decisions:
 
@@ -184,23 +212,26 @@ Signed email decisions:
 
 ## 7. Errors, freeze/window rules and edge cases
 
-| Situation | Behaviour |
-|---|---|
-| No primary advisor (scholar) | Submission refused: “No active primary Faculty Advisor… Contact the CQST office.” |
-| Project member with no PI/guide | Submission refused with the project-specific message. |
-| Overlapping request | Refused before insert with the conflicting reference and dates. |
-| Quota arithmetic | Refused with `used + pending + requested` and the limit. The Chair cannot close a request the database says is over quota. |
-| Returned request resubmission | Allowed only by the applicant, only when office did not raise it; office-raised records must be corrected by the office. |
-| Office raise-back | Office/super-admin `return` from `advisor_review`, `chair_review` or `approved`; reason ≥15 characters; writes an approval on `attempt + 1` so the unique key does not collide. |
-| Chair stage withdrawal | Refused; contact the office. |
-| Approved dates | Frozen in the database; cancel and raise a new request. |
-| Leave freeze | `app.is_frozen('leave', applicant)` makes the applicant read-only, including for approvers. `setLeaveFreezeAction` / `clearLeaveFreezeAction` require office/chair (or super-admin) and audit the change. |
-| Freeze grace | A window freezes when `now() ≥ coalesce(grace_until, ends_at)` or when `frozen_at` was set explicitly (`0044`). |
-| Weekend/holiday exemption | Only while the request is under review, only for short consecutive Personal/Casual/Special (and historical half-day) requests, and only once. At least half a day must remain chargeable. |
-| MFA | A privileged approver without AAL2 is refused by the action and cannot reach the page. |
-| Self-decision | Refused by the action and by `app.can_approve_leave`. |
-| Email link reuse | The second POST returns “already used”; the nonce is consumed atomically. |
-| Closed statuses | `completed`, `rejected`, `withdrawn` and `cancelled` cannot change status; `approved` cannot return to pending except through the audited office raise-back. |
+| Situation                       | Behaviour                                                                                                                                                                                                 |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No primary advisor (scholar)    | Submission refused: “No active primary Faculty Advisor… Contact the CQST office.”                                                                                                                         |
+| Project member with no PI/guide | Submission refused with the project-specific message.                                                                                                                                                     |
+| Overlapping request             | Refused before insert with the conflicting reference and dates.                                                                                                                                           |
+| Quota arithmetic                | Refused with `used + pending + requested` and the limit. The Chair cannot close a request the database says is over quota.                                                                                |
+| Returned request resubmission   | Allowed only by the applicant, only when office did not raise it; office-raised records must be corrected by the office.                                                                                  |
+| Office raise-back               | Office/super-admin `return` from `advisor_review`, `chair_review` or `approved`; reason ≥15 characters; writes an approval on `attempt + 1` so the unique key does not collide.                           |
+| Chair stage withdrawal          | Refused; contact the office.                                                                                                                                                                              |
+| Approved dates                  | Frozen in the database; cancel and raise a new request.                                                                                                                                                   |
+| Leave freeze                    | `app.is_frozen('leave', applicant)` makes the applicant read-only, including for approvers. `setLeaveFreezeAction` / `clearLeaveFreezeAction` require office/chair (or super-admin) and audit the change. |
+| Freeze grace                    | A window freezes when `now() ≥ coalesce(grace_until, ends_at)` or when `frozen_at` was set explicitly (`0044`).                                                                                           |
+| Weekend/holiday exemption       | Only while the request is under review, only for short consecutive Personal/Casual/Special (and historical half-day) requests, and only once. At least half a day must remain chargeable.                 |
+| MFA                             | A privileged approver without AAL2 is refused by the action and cannot reach the page.                                                                                                                    |
+| Self-decision                   | Refused by the action and by `app.can_approve_leave`.                                                                                                                                                     |
+| Email link reuse                | The second POST returns “already used”; the nonce is consumed atomically.                                                                                                                                 |
+| Direct API transition           | A bare status/stage update is refused by the guard; only the 0058 RPCs move a request.                                                                                                                    |
+| Approved record edited          | Refused; the exemption RPC is the only path that changes decided days and it reopens stage 1 with a new attempt.                                                                                          |
+| TA concurrence                  | Recorded against the request without changing its stage; a second live concurrence for the same request is refused.                                                                                       |
+| Closed statuses                 | `completed`, `rejected`, `withdrawn` and `cancelled` cannot change status; `approved` cannot return to pending except through the audited office raise-back.                                              |
 
 ## 8. Known limitations and out of scope
 
@@ -226,6 +257,11 @@ Signed email decisions:
   authorised viewer.
 - **Course-based students and interns cannot raise leave.** The office raises it on their behalf;
   interns also lack `leave.view.own`, so their leave visibility is limited.
+- **No inbound reply processing.** Replies to a decision mail are not ingested; the signed link and
+  the portal are the only decision paths.
+- **Free text can travel in mail.** A return/reject body carries the approver's own note. The
+  stricter "reference + link only" contract is not enforced and the rendered body is stored in the
+  outbox payload.
 - **Claim-style pay/settlement is not modelled.** Leave is days, not money.
 
 ## 9. Manual acceptance checks
@@ -261,9 +297,16 @@ Signed email decisions:
     the QR (or open `/verify/<token>`) and confirm “Seal: VALID” with only reference, status,
     decision date and initials shown.
 11. **Email decision.** With a real action mail, open the link. Confirm GET only describes the
-   decision. Submit the POST with a reason; the portal record must show source email and the
-   request must advance. Re-open the same link and confirm it is refused as already used.
+    decision. Submit the POST with a reason; the portal record must show source email and the
+    request must advance. Re-open the same link and confirm it is refused as already used.
 12. **Self-approval.** As a professor who is also the applicant, confirm no decision form appears
     on their own request and that forcing the action returns the self-approval refusal.
 13. **Project member route.** As a `project_staff` member on an active project, submit leave. The
-   PI's single approval must close it as Approved; the Chair queue must not receive it.
+    PI's single approval must close it as Approved; the Chair queue must not receive it.
+14. **Transition evidence.** With an approved request, attempt a direct PostgREST `update` of
+    `status`/`stage` as the approver: the guard must refuse it. Attempt an approval without a
+    matching `leave_approvals` row: refused. Confirm every genuine decision has one approval row
+    with a content digest, and that the `/verify/<token>` chain still recomputes.
+15. **TA concurrence.** Submit a request that declares a TA duty. The named TA supervisor gets the
+    concurrence mail and can record concurrence or an objection from the record; the request stays
+    at the same stage and the guide/Chair decision is still required.

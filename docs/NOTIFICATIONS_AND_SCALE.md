@@ -1,20 +1,24 @@
 # Notification, mail and platform-scale contract
 
-Status: **planning contract.** Implements the management rules for CQST now and
-for every school/centre later. No mail account is created by this document.
+Status: **contract, partially implemented.** The policy engine, seat-aware recipient resolver,
+BCC/chunking, per-transition dedupe, suppression and the digest are live (commit `3fcdab6`); CC
+routing, one-click unsubscribe, delivery webhooks and the multi-org mail identity are not. §12
+lists every still-open item, and
+[features/notifications-and-email.md](./features/notifications-and-email.md) describes the runtime
+in detail. No mail account is created by this document.
 
 ---
 
 ## 1. Ownership and responsibility
 
-| Area | Owner | Not the owner |
-|---|---|---|
-| Platform, deployments, incidents, bugs, integrations, mail platform identity, account lifecycle, break-glass | **super_admin** (developer/platform account) | chair, office |
-| School data, day-to-day operations, onboarding, accounts in the school, bookings, resources, seats, TA allocation, freeze/grace, exports | **office** | super_admin |
-| Authority signature and final approval, faculty/office leave, org policy | **chair** | office, super_admin |
-| Academic decisions, thesis supervision, recommendations, TA academic sign-off | **guide / PI** | chair, office |
-| APC/DC review and progress tracking | **committee**, with the guide as decision maker | office |
-| Project hierarchy, PI/Co-PI, project members | **PI** | guide (unless the PI is also the guide) |
+| Area                                                                                                                                     | Owner                                           | Not the owner                           |
+| ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | --------------------------------------- |
+| Platform, deployments, incidents, bugs, integrations, mail platform identity, account lifecycle, break-glass                             | **super_admin** (developer/platform account)    | chair, office                           |
+| School data, day-to-day operations, onboarding, accounts in the school, bookings, resources, seats, TA allocation, freeze/grace, exports | **office**                                      | super_admin                             |
+| Authority signature and final approval, faculty/office leave, org policy                                                                 | **chair**                                       | office, super_admin                     |
+| Academic decisions, thesis supervision, recommendations, TA academic sign-off                                                            | **guide / PI**                                  | chair, office                           |
+| APC/DC review and progress tracking                                                                                                      | **committee**, with the guide as decision maker | office                                  |
+| Project hierarchy, PI/Co-PI, project members                                                                                             | **PI**                                          | guide (unless the PI is also the guide) |
 
 **Super-admin is not a data role.** It can break glass only with a reason,
 a time limit, and an audit entry. It does not sit in academic or operational
@@ -37,35 +41,38 @@ Three channels, in this order:
 
 ### 2.1 What may send email
 
-| Case | Email? | Why |
-|---|---|---|
-| Formal decision record (leave/claim approved, rejected, returned) | **Yes** | The record is evidence and may be needed outside the portal |
-| External party (guest speaker, external DC member, outside applicant) | **Yes** | They have no portal account |
-| Account recovery / onboarding link | **Yes** | It is the only way in |
-| Statutory or deadline notice from the office | **Yes** | Must reach the person even if they do not sign in |
-| Freeze/grace warning before a window closes | **Yes, once** | Prevents a missed submission |
-| Security alert (new device, role/seat change, break-glass) | **Yes** | Account safety |
-| Approval waiting for you | **No — push + in-app** | The portal queue is the source |
-| New announcement / event / task | **No — in-app**, optional digest | High volume, low urgency |
-| Chat message | **No** | Never email chat |
-| Ticket/office request status | **In-app**; email only on final decision | Avoid noise |
-| Compute job status | **In-app**; email only on failure that needs action | Avoid noise |
-| Reminder (deadline, DC review) | **Digest**, not per-item | Batch |
-| Bug report / platform incident | **Super-admin email only** | Developer responsibility |
+| Case                                                                  | Email?                                              | Why                                                         |
+| --------------------------------------------------------------------- | --------------------------------------------------- | ----------------------------------------------------------- |
+| Formal decision record (leave/claim approved, rejected, returned)     | **Yes**                                             | The record is evidence and may be needed outside the portal |
+| External party (guest speaker, external DC member, outside applicant) | **Yes**                                             | They have no portal account                                 |
+| Account recovery / onboarding link                                    | **Yes**                                             | It is the only way in                                       |
+| Statutory or deadline notice from the office                          | **Yes**                                             | Must reach the person even if they do not sign in           |
+| Freeze/grace warning before a window closes                           | **Yes, once**                                       | Prevents a missed submission                                |
+| Security alert (new device, role/seat change, break-glass)            | **Yes**                                             | Account safety                                              |
+| Approval waiting for you                                              | **No — push + in-app**                              | The portal queue is the source                              |
+| New announcement / event / task                                       | **No — in-app**, optional digest                    | High volume, low urgency                                    |
+| Chat message                                                          | **No**                                              | Never email chat                                            |
+| Ticket/office request status                                          | **In-app**; email only on final decision            | Avoid noise                                                 |
+| Compute job status                                                    | **In-app**; email only on failure that needs action | Avoid noise                                                 |
+| Reminder (deadline, DC review)                                        | **Digest**, not per-item                            | Batch                                                       |
+| Bug report / platform incident                                        | **Super-admin email only**                          | Developer responsibility                                    |
 
 ### 2.2 Hard limits
 
 - Per-user email cap: **prof 10/day, chair 15/day, office 30/day, scholar 5/day**.
   A cap breach queues into the next digest, never drops silently.
 - Quiet hours: **20:00–08:00 IST**. Non-urgent mail waits for 08:00.
-- Coalescing: same event key within 5 minutes = one message.
-- Deduplication: one email per (event, recipient, decision) even if the action
-  is retried.
-- Every non-statutory email has an unsubscribe/preference link. Statutory and
+- Coalescing: same event key within 5 minutes is folded into one digest item, not
+  discarded.
+- Deduplication: one email per (event, recipient, **record transition**) even if the
+  action is retried.
+- Every non-statutory email has a preference link. Statutory and
   security mail cannot be unsubscribed.
-- Bulk mail > 5 recipients must use **BCC**; the recipient list is never exposed.
+- Bulk mail > 5 recipients **is sent with the audience in BCC**; the recipient list is
+  never exposed in `To`.
 - No email body contains a balance, diagnosis, bank detail, attachment or
-  password. Reference + authenticated link only.
+  password. Reference + authenticated link only (the current runtime also includes the
+  decision-maker's own note on a return/reject).
 
 ---
 
@@ -74,24 +81,24 @@ Three channels, in this order:
 The rule is: **To** the actor who must act; **CC** the accountable role; **BCC**
 the distribution list.
 
-| Event | To | CC | BCC |
-|---|---|---|---|
-| Leave submitted (scholar) | guide | office seat | — |
-| Guide recommends | office seat | chair seat | — |
-| Chair final decision | applicant | guide, office seat | — |
-| Claim submitted (scholar) | guide | office seat | — |
-| Claim final (scholar) | applicant | guide, chair seat | — |
-| Claim (faculty/office) | chair seat | office seat | — |
-| Booking request | office seat | guide (scholar request) | — |
-| Booking decision | requester | office seat | — |
-| Meeting invite | invitees | chair (if org meeting) | — |
-| Announcement to a group | group list | — | all recipients |
-| Onboarding decision | applicant | office seat | — |
-| Seat/role change | affected person | chair, office | — |
-| Freeze/grace notice | affected people | chair | — |
-| DC/APC review | scholar, guide, committee | office seat | external members |
-| TA duty allocation | scholar, guide, incharge | office seat | — |
-| Incident/bug | super-admin | office (if school-impacting) | — |
+| Event                     | To                        | CC                           | BCC              |
+| ------------------------- | ------------------------- | ---------------------------- | ---------------- |
+| Leave submitted (scholar) | guide                     | office seat                  | —                |
+| Guide recommends          | office seat               | chair seat                   | —                |
+| Chair final decision      | applicant                 | guide, office seat           | —                |
+| Claim submitted (scholar) | guide                     | office seat                  | —                |
+| Claim final (scholar)     | applicant                 | guide, chair seat            | —                |
+| Claim (faculty/office)    | chair seat                | office seat                  | —                |
+| Booking request           | office seat               | guide (scholar request)      | —                |
+| Booking decision          | requester                 | office seat                  | —                |
+| Meeting invite            | invitees                  | chair (if org meeting)       | —                |
+| Announcement to a group   | group list                | —                            | all recipients   |
+| Onboarding decision       | applicant                 | office seat                  | —                |
+| Seat/role change          | affected person           | chair, office                | —                |
+| Freeze/grace notice       | affected people           | chair                        | —                |
+| DC/APC review             | scholar, guide, committee | office seat                  | external members |
+| TA duty allocation        | scholar, guide, incharge  | office seat                  | —                |
+| Incident/bug              | super-admin               | office (if school-impacting) | —                |
 
 Rules:
 
@@ -101,6 +108,11 @@ Rules:
 - The guide is a person; use the guide's own address, not a seat.
 - A person in more than one role gets one message, not one per role.
 - External DC members are BCC; they never see the scholar's address list.
+
+**Runtime note.** The resolver in `src/server/email/recipients.ts` implements the seat half (live
+seat → legacy bridge → vacancy notice). The BCC half is decided by recipient count: a send above
+five recipients uses the platform identity in `To` and 40-address `Bcc` chunks. The `CC` column is
+not applied and `recipientPlanFor()` has no runtime caller.
 
 ---
 
@@ -130,11 +142,13 @@ Rules:
 
 ### Deliverability
 
-- SPF, DKIM, DMARC for every sending domain.
-- `List-Unsubscribe` and `List-Unsubscribe-Post` for non-statutory mail.
-- Bounce/complaint handling: hard bounce → suppress, fall back to in-app, alert
-  the office; soft bounce → retry with backoff.
-- Per-org suppression list; no cross-org suppression leakage.
+- SPF, DKIM, DMARC for every sending domain: **deployment concern**, not application code.
+- `List-Unsubscribe` and `List-Unsubscribe-Post` for non-statutory mail: **not implemented**.
+- Bounce/complaint handling: **implemented for a synchronous permanent provider failure** — the
+  address is suppressed, in-app delivery continues and the office gets an in-app alert. Soft
+  failures retry up to five attempts. There is no delivered/complained webhook.
+- Per-org suppression list: `email_suppressions.org_id` exists (0057); the same address is
+  suppressed once and the row records the org it happened in. Cross-org uniqueness is not enforced.
 
 ---
 
@@ -155,10 +169,12 @@ Every event has:
 ### Storage
 
 - `notifications` (in-app, per user, read/unread, org-scoped).
-- `notification_preferences` (per user, per category: in-app/push/email/none).
-- `email_outbox` (leased worker, attempts, backoff, dead-letter).
-- `email_events` (sent, delivered, bounced, complained, unsubscribed).
-- `notification_digest_queue` (daily/weekly batch).
+- `notification_preferences` (per user, per category: in-app/push/email/none). One table; the
+  retired `digest_preferences` is no longer read by any screen.
+- `email_outbox` (leased worker, attempts, status, schedule; idempotency per record transition).
+- `email_events` (sent, failed, bounced, suppressed, deferred) — implemented in 0057.
+- `email_suppressions` (org, reason, source, timestamp) — enforced as a pre-send gate.
+- `notification_digest_queue` (daily/weekly batch and quiet-hours deferral).
 
 ### Fan-out
 
@@ -184,25 +200,29 @@ Every event has:
 
 ### Application
 
-- Outbox worker batch size 20–50; exponential backoff; dead-letter after 5.
-- Digest job runs every 15 minutes; quiet hours respected.
+- Outbox worker batch size 20 (per cron call); fixed five attempts; no exponential
+  backoff and no separate dead-letter state (`suppressed` is the terminal state for a
+  permanent failure).
+- The same `/api/cron/dispatch` call drains the digest queue, then leases outbox rows. The systemd
+  timer runs it every two minutes; quiet hours and the daily cap are re-evaluated at dispatch.
 - Cache reference data (roles, rooms, leave types, org settings) with tags.
-- No service-role fan-out on a request path; use a job.
+- No service-role fan-out on a request path; use a job. The immediate send on the request path is
+  best-effort and still leaves the durable outbox row.
 - Image/logo assets are static and cached; document previews use signed URLs
   with short TTL.
 
 ### Capacity targets
 
-| Metric | Target |
-|---|---|
-| In-app notification insert p95 | < 50 ms |
-| Email queued → sent p95 | < 60 s (immediate), < 15 min (digest) |
-| Outbox backlog | < 100 rows |
-| Failed jobs in 24h | 0 unexplained |
-| Email bounce rate | < 2% |
-| Complaint rate | < 0.1% |
-| Per-user email volume | under the cap |
-| Duplicate notifications | 0 |
+| Metric                         | Target                                |
+| ------------------------------ | ------------------------------------- |
+| In-app notification insert p95 | < 50 ms                               |
+| Email queued → sent p95        | < 60 s (immediate), < 15 min (digest) |
+| Outbox backlog                 | < 100 rows                            |
+| Failed jobs in 24h             | 0 unexplained                         |
+| Email bounce rate              | < 2%                                  |
+| Complaint rate                 | < 0.1%                                |
+| Per-user email volume          | under the cap                         |
+| Duplicate notifications        | 0                                     |
 
 ---
 
@@ -219,10 +239,11 @@ Every event has:
   and reporting for chat/mail; attachment scanning.
 - **Reliability:** idempotent actions, leases, retries, dead-letter, circuit
   breaker around the mail provider, graceful shutdown.
-- **Observability:** structured logs with event key and org, metrics for queue
-  age/failures/bounces, alerting for backlog, bounce spike, 5xx, restore age.
-- **Testing:** RLS allow+deny per role/org, email policy matrix tests, E2E for
-  the critical flows, load test for fan-out, failure injection for the provider.
+- **Observability:** structured logs with event key and org are implemented; metrics for queue
+  age/failures/bounces and alerting for backlog, bounce spike, 5xx and restore age are **targets**,
+  not wired. `/api/health` reports mail configuration, not backlog.
+- **Testing:** RLS allow+deny per role/org and the email policy matrix exist; queue/drain/trigger
+  integration tests and failure injection are still missing.
 
 ---
 
@@ -251,28 +272,34 @@ Every event has:
 
 ## 9. Implementation phases
 
-1. **Notification centre + preferences** (in-app first; email policy table).
-2. **Email policy engine** (email_allowed, caps, quiet hours, dedupe, digest).
-3. **Seat-aware recipient resolver** (org office/chair, guide, PI, committee).
-4. **CC/BCC composer + suppression/bounce handling.**
-5. **Org mail identity + sender resolver** (CQST platform identity now; schools later).
-6. **Inbound ingestion opt-in** per org/category.
-7. **Resource optimization** (outbox batching, indexes, pagination, caching).
-8. **Observability + load/failure tests + runbooks.**
+Status at `3fcdab6`:
+
+1. **Notification centre + preferences** — done; one preference table is rendered.
+2. **Email policy engine** (email_allowed, caps, quiet hours, dedupe, digest) — done.
+3. **Seat-aware recipient resolver** — done for every workflow caller.
+4. **CC/BCC composer + suppression/bounce handling** — BCC and suppression done; CC routing open.
+5. **Org mail identity + sender resolver** — open; the CQST platform identity sends everything.
+6. **Inbound ingestion opt-in** — open; the inbound route is a connectivity probe.
+7. **Resource optimization** (outbox batching, indexes, pagination, caching) — chunking and the
+   due index are done; notification pagination and digest batching remain open.
+8. **Observability + load/failure tests + runbooks** — runbooks exist; metrics and load/failure
+   tests are open.
 
 ## 10. Acceptance tests
 
-- A professor receives no more than the daily cap and zero duplicate emails.
-- A scholar's leave decision goes to the scholar, CC guide, BCC office; no
-  student addresses are exposed.
-- A group announcement is BCC-only and chunked.
-- A quiet-hours message is queued, not dropped.
-- A provider outage leaves mail queued and in-app working.
-- A bounce suppresses the address and alerts the office.
-- A seat transfer keeps the same address and kills pre-handover action links.
-- A super-admin data access is impossible without a recorded break-glass.
-- A CQST record is never visible to another org (when seeded).
-- Every non-statutory email has a working unsubscribe link.
+Status at `3fcdab6`; an item is a target unless marked **passing**.
+
+- **Passing:** a professor receives no more than the daily cap and zero duplicate emails; a group
+  announcement is BCC-only and chunked; a quiet-hours message is queued, not dropped; a provider
+  outage leaves mail queued and in-app working; a bounce suppresses the address and alerts the
+  office; a seat transfer keeps the same address and moves workflow mail.
+- **Passing:** every non-statutory email has a footer preference link (authenticated settings
+  page), and decision/security mail cannot be turned off.
+- **Open:** a scholar's leave decision goes to the scholar, **CC guide**, BCC office; the CC half is
+  not executed.
+- **Open:** a super-admin data access is impossible without a recorded break-glass (the RLS policy
+  exists, but no UI requests the grant).
+- **Open:** an unsubscribe link works without a login, and `List-Unsubscribe` is present.
 
 ---
 
@@ -287,3 +314,21 @@ Every event has:
 6. Break-glass: 30 minutes, reason required, notify chair + office.
 7. Notification/email retention: 12 months, audit 7 years.
 8. Professors may opt out of non-statutory email but not security/decision mail.
+
+## 12. Known limitations (open)
+
+- **CC routing is not executed**, and `To` is chosen by recipient count, not by role.
+- **No `List-Unsubscribe` header or unauthenticated one-click unsubscribe.**
+- **No delivered/complained webhook**; bounce is inferred from a synchronous permanent failure.
+- **Onboarding acknowledgement and office-review mail are dead code** because their policy class is
+  `never`.
+- **Free-text approver notes travel in mail** and are stored in the outbox payload, whose select
+  policy is not org-scoped.
+- **The mail probe fails open on an empty allowlist**; its throttle is per process.
+- **No backlog/bounce metrics**; the dispatcher runs every two minutes.
+- **No notification pagination control**; the bell polls every 60 seconds per tab.
+- **Org mail identity and inbound ingestion are not built**; CQST is hard-coded in the digest
+  subject and no per-centre mailbox exists.
+- **The email ledger (`email_messages`/`threads`/`attachments`/`triage`) has no runtime or UI.**
+- **No attachments and no virus scanning**; mail is HTML + text.
+- **Break-glass has no console surface**; the RPC must be called directly.

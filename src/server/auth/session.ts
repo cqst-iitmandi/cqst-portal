@@ -7,8 +7,9 @@ import {
   resolveStudentAccess,
   type StudentAssignments,
 } from '@/lib/access'
+import { requiresMfa } from '@/lib/authority'
 import { getActiveOrg, listMyOrgs } from '@/lib/org'
-import { isPrivileged, isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
+import { isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
 import { todayIST } from '@/server/services/leave-policy'
 import type { Json, OrgMemberType, ProfileStatus } from '@/types/database'
 
@@ -247,8 +248,17 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
   const aal: 'aal1' | 'aal2' | null =
     rawAal === 'aal1' ? 'aal1' : rawAal === 'aal2' ? 'aal2' : null
   const mfaEnrolled = aalData?.nextLevel === 'aal2'
-  const mfaFlagEnabled = mfaFlag ? Boolean(mfaFlag.enabled) : true
-  const mfaRequired = (mfaFlagEnabled && isPrivileged(roles)) || mfaEnrolled
+  // Seat flags are part of the MFA rule (audit 01 H3): a live office/chair seat
+  // carries operational authority in Postgres, so it must not be usable from a
+  // password-only session just because the person's portal role is unprivileged.
+  // Any org counts: the caller can switch the chrome to a seat-bearing org, and
+  // the next request re-evaluates this.
+  const mfaRequired = requiresMfa({
+    roles,
+    hasOrgSeat: sessionOrgs.some((org) => org.office || org.chair),
+    mfaEnrolled,
+    policyEnabled: mfaFlag ? Boolean(mfaFlag.enabled) : true,
+  })
 
   let statusReason: string | null = null
   if (resolvedProfile.status === 'on_hold' || resolvedProfile.status === 'alumni') {

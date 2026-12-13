@@ -14,16 +14,17 @@ documents sometimes describe a stronger or future control, and those differences
 
 Security is not a role screenset; every authenticated role is subject to the same layers:
 
-| Layer | What it decides | Where |
-|---|---|---|
-| Supabase Auth | Is there a verified session? | `src/lib/supabase/server.ts`, middleware |
-| Profile status | active / on_hold / blocked / suspended / alumni | `app.can_access_portal()`, `app.is_member()` |
-| Course boundary | Does a btech/msc/intern have a live assignment? | `app.has_active_student_access()` |
-| Role and rank | Which role keys, what may be granted | `app.has_role/any/rank/can_grant_role`, `rbac.ts` |
-| Org membership and seat | Which org, is the caller its office/chair? | `app.is_org_member/office/chair`, `is_org_*` |
-| Relationship | Guide, primary guide, project lead, committee member, TA incharge | `app.is_advisor_of`, `is_primary_guide_of`, `is_project_lead_of`, `is_committee_member`, `is_ta_incharge` |
-| Object/freeze | Is this record readable/decidable now? | `can_view_leave`, `can_approve_leave`, `claim_window_open`, `is_frozen`, `report_cycle_open` |
-| Row policy | final allow/deny | `CREATE POLICY` in `0002`, `0015`, `0043`–`0053` |
+| Layer                   | What it decides                                                   | Where                                                                                                     |
+| ----------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Supabase Auth           | Is there a verified session?                                      | `src/lib/supabase/server.ts`, middleware                                                                  |
+| Profile status          | active / on_hold / blocked / suspended / alumni                   | `app.can_access_portal()`, `app.is_member()`                                                              |
+| Course boundary         | Does a btech/msc/intern have a live assignment?                   | `app.has_active_student_access()`                                                                         |
+| Role and rank           | Which role keys, what may be granted                              | `app.has_role/any/rank/can_grant_role`, `rbac.ts`                                                         |
+| Org membership and seat | Which org, is the caller its office/chair?                        | `app.is_org_member/office/chair`, `is_org_*`                                                              |
+| Relationship            | Guide, primary guide, project lead, committee member, TA incharge | `app.is_advisor_of`, `is_primary_guide_of`, `is_project_lead_of`, `is_committee_member`, `is_ta_incharge` |
+| Object/freeze           | Is this record readable/decidable now?                            | `can_view_leave`, `can_approve_leave`, `claim_window_open`, `is_frozen`, `report_cycle_open`              |
+| Platform access         | Is this a super-admin action, or a time-bounded break-glass read? | `platform_break_glass_active()`, `request_platform_break_glass()` (0054)                                  |
+| Row policy              | final allow/deny                                                  | `CREATE POLICY` in `0002`, `0015`, `0043`–`0059`                                                          |
 
 Ordinary members cannot read another person's notifications, mail ledger, audit rows outside their
 own actor scope, or private storage objects. Office/chair have broad operational reads but not
@@ -60,20 +61,21 @@ Important properties:
 
 ## 4. UI routes, actions and APIs that expose security surfaces
 
-| Surface | Security-relevant behaviour |
-|---|---|
-| `/login`, `/forgot-password`, `/reset-password`, `/mfa` | Neutral auth errors, recovery links, TOTP, AAL2 gate. |
-| `/api/action` | Signed single-use leave decision; GET never mutates; POST consumes the nonce and re-checks authority. |
-| `/verify/[token]` | Public leave hash verifier; token regex, service read, no PII beyond initials. |
-| `/committee/[token]` | Public committee review; token regex, expiry, closed-committee 404, approved reports only. |
-| `/join`, `/join/verify`, `/join/guide/[token]` | Unauthenticated intake; OTP hash + attempts, guide token, rate limits, service writes. |
-| `/events/[slug]`, `/api/checkin` | Public event page and QR tickets; check-in POST requires staff. |
-| `/api/cron/dispatch`, `/api/cron/inbound` | `CRON_SECRET` in constant time; dispatcher processes outbox, inbound is a probe. |
-| `/api/mail/probe` | Separate `MAIL_PROBE_SECRET`, allowlist, rate limit. |
-| `/api/email-preview/[template]` | Separate `EMAIL_PREVIEW_SECRET`; 404 when unset. |
-| `/api/health` | Public `{ ok }`; detailed checks only with the cron secret. |
-| `/api/export/*`, `/admin/users/export` | Role-gated, AAL2 where privileged; sensitive columns. |
-| `/admin/audit` | Chair sees org scope, others their own actor rows only. |
+| Surface                                                 | Security-relevant behaviour                                                                              |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `/login`, `/forgot-password`, `/reset-password`, `/mfa` | Neutral auth errors, recovery links, TOTP, AAL2 gate.                                                    |
+| `/api/action`                                           | Signed single-use leave decision; GET never mutates; POST consumes the nonce and re-checks authority.    |
+| `/verify/[token]`                                       | Public leave hash verifier; token regex, service read, no PII beyond initials.                           |
+| `/committee/[token]`                                    | Public committee review; token regex, expiry, closed-committee 404, approved reports only.               |
+| `/join`, `/join/verify`, `/join/guide/[token]`          | Unauthenticated intake; OTP hash + attempts, guide token, rate limits, service writes.                   |
+| `/events/[slug]`, `/api/checkin`                        | Public event page and QR tickets; check-in POST requires staff.                                          |
+| `/api/cron/dispatch`, `/api/cron/inbound`               | `CRON_SECRET` in constant time; dispatcher processes outbox, inbound is a probe.                         |
+| `/api/mail/probe`                                       | Separate `MAIL_PROBE_SECRET`, allowlist, rate limit.                                                     |
+| `/api/email-preview/[template]`                         | Separate `EMAIL_PREVIEW_SECRET`; 404 when unset.                                                         |
+| `/api/health`                                           | Public `{ ok }`; detailed checks only with the cron secret.                                              |
+| `/api/export/*`, `/admin/users/export`                  | Shared export guard: role gate, AAL2 for a seat-only office holder, audited row count; formula-safe CSV. |
+| `/admin/audit`                                          | Chair sees org scope, others their own actor rows only.                                                  |
+| `/admin/platform`                                       | Platform role only, outside the org plane; org data requires the audited break-glass path.               |
 
 ## 5. Data tables, RLS helpers and evidence
 
@@ -93,11 +95,11 @@ Guards: `guard_last_super_admin`, `guard_one_live_chair`, `guard_profile_columns
 ### 5.2 Workflow and evidence
 
 `leave_requests`, `leave_balances`, `leave_approvals`, `leave_attachments`, `leave_comments`,
-`leave_delegations`; `claims`, `claim_items`, `claim_approvals`, `claim_cycles`;
-`freeze_windows`; `scholar_progress_reports`, `scholar_committees`, `scholar_committee_members`,
-`review_cycles`; `hall_bookings`, `room_blocks`, `booking_invites`; `meetings`,
-`meeting_invitees`, `meeting_minutes`; `events`, `event_registrations`;
-`academic_calendar_items`.
+`leave_delegations`, `leave_concurrences`; `claims`, `claim_items`, `claim_approvals`,
+`claim_cycles`; `freeze_windows`; `scholar_progress_reports`, `scholar_committees`,
+`scholar_committee_members`, `review_cycles`, `progress_report_decisions`; `hall_bookings`,
+`room_blocks`, `booking_invites`; `meetings`, `meeting_invitees`, `meeting_minutes`; `events`,
+`event_registrations`; `academic_calendar_items`.
 
 Helpers: `can_view_leave`, `can_approve_leave`, `is_primary_guide_of`, `is_advisor_viewer_of`,
 `is_advisor_delegate_for`, `is_project_lead_of`, `leave_authority_route`, `leave_balance_for`,
@@ -105,30 +107,35 @@ Helpers: `can_view_leave`, `can_approve_leave`, `is_primary_guide_of`, `is_advis
 `can_manage_meeting`, `is_committee_member`, `can_view_committee`, `review_kind_for`,
 `report_cycle_open`, `review_window_open`.
 
-Guards: `guard_leave_request_insert/update`, `guard_claim_columns`,
-`claims_stage_one_relationship_only`, `guard_hall_booking_room_block`,
-`guard_room_block_overlap`, `hall_no_overlap`, `leave_requests_no_overlap`,
-`sync_leave_balance`, `sync_claim_total`, `sync_student_membership_end`.
+Guards: `guard_leave_request_insert/update`, `guard_leave_content_change`,
+`guard_claim_columns`, `require_claim_approval_evidence`, `claims_stage_one_relationship_only`,
+`guard_hall_booking_room_block`, `guard_hall_booking_meeting_link`, `guard_room_block_overlap`,
+`hall_no_overlap`, `leave_requests_no_overlap`, `sync_leave_balance`, `sync_claim_total`,
+`sync_student_membership_end`, `guard_ta_incharge_insert`.
 
 ### 5.3 Communications and services
 
 `announcements`, `announcement_targets`, `announcement_reads`; `notifications`,
-`notification_preferences`, `notification_digest_queue`; `email_outbox`, `email_action_tokens`,
-`email_messages`, `email_threads`, `email_attachments`, `email_triage`, `email_suppressions`;
-`tickets`, `ticket_comments`; `resources`, `resource_requests`; `compute_jobs`;
-`office_requests`, `office_request_supporters`; `bug_reports`; `chat_channels`,
-`chat_channel_members`, `chat_messages`, `chat_reports`; `audit_log`, `auth_events`,
-`rate_limits`, `job_runs`.
+`notification_preferences`, `notification_digest_queue`; `email_outbox`, `email_events`,
+`email_suppressions`, `email_action_tokens`, `email_messages`, `email_threads`,
+`email_attachments`, `email_triage`; `tickets`, `ticket_comments`; `resources`,
+`resource_requests`; `compute_jobs`; `office_requests`, `office_request_supporters`;
+`bug_reports`; `chat_channels`, `chat_channel_members`, `chat_messages`, `chat_reports`;
+`audit_log`, `auth_events`, `rate_limits`, `job_runs`.
 
 ### 5.4 Hash chains and append-only evidence
 
 - **Leave approvals:** every decision writes `leave_approvals` with `signature_hash` and
-  `prev_chain_hash`, linked by `seq`, never by timestamp. `app.approval_signature()` computes the
-  hash; `public.verify_approval_chain(p_request)` verifies it; the public `/verify/[token]` page
-  recomputes the same chain in TypeScript.
+  `prev_chain_hash`, linked by `seq`, never by timestamp, plus a content digest of the request the
+  approver saw (signature v2; historical v1 rows still verify). `app.approval_signature()` computes
+  the hash; `public.verify_approval_chain(p_request)` verifies it; the public `/verify/[token]` page
+  recomputes the same chain in TypeScript. A transition that did not come from a 0058 RPC is refused
+  by the guard, and an `approved` row without its approval evidence cannot be written.
+- **Claims:** `app.require_claim_approval_evidence()` refuses an `approved` claim that has no
+  `claim_approvals` row at the stage being closed, even for a direct API update.
 - **Audit log:** `app.set_audit_hash()` takes an advisory transaction lock, reads the previous
   row's hash, and hashes `prev_hash | org_id | actor | role | action | entity | before | after |
-  UTC timestamp`. `org_id` is immutable (`guard_audit_org`). `audit_log` has no update/delete
+UTC timestamp`. `org_id` is immutable (`guard_audit_org`). `audit_log` has no update/delete
   grant to `authenticated`.
 - **Inbound email:** `app.set_email_hash()` hashes the direction, parties, subject, body digest,
   linked record, classification and received timestamp. The table is append-only. The runtime does
@@ -151,28 +158,33 @@ disagree; the PDF's QR encodes `/verify/<public_token>?h=<head hash>`.
 ## 6. Notifications and the security of mail
 
 - Workflow mail is persisted in `email_outbox`; the body carries a reference and a portal link,
-  not a balance, diagnosis, receipt, OTP or password.
+  not a balance, diagnosis, receipt, OTP or password. Free-text approver notes can still appear in
+  a return/reject body and in the stored payload.
 - OTP and recovery payloads are redacted in the outbox.
+- A bulk send places the audience in `Bcc` (platform identity in `To`, 40 per message); CC roles are
+  not populated.
+- A permanent bounce suppresses the address in `email_suppressions`, records the event in
+  `email_events`, and falls back to in-app with an office alert.
 - Signed leave links are HMAC-SHA256 tokens bound to reference, stage, approver, decision, expiry
   and a single-use nonce. Only the current and previous signing secrets are accepted; a retired
   secret stops working (`getSigningSecrets`).
 - `GET /api/action` never mutates. `POST` consumes the nonce atomically, re-reads the request and
-  approver, checks AAL2/authority, then writes the approval, the request update and the audit row.
-  A failed request update rolls the approval and the nonce back.
+  approver, checks AAL2/authority through `can_decide_leave`, then commits through the `decide_leave`
+  RPC so the approval, the request update and the audit row are one transaction.
 - Mail bodies are HTML-escaped; subjects are single-line; links are absolute to `APP_URL`.
-- The To/CC/BCC role plan is **not enforced by the runtime** at this commit. Bulk announcements
-  expose recipients in `To`. See [notifications-and-email.md](./notifications-and-email.md) §6.
+- There is no `List-Unsubscribe` header or unauthenticated unsubscribe endpoint; the footer links to
+  `/settings#notifications`.
 
 ## 7. Storage, exports and retention
 
 ### 7.1 Storage buckets
 
-| Bucket | Public | Limit | Read | Write |
-|---|---|---|---|---|
-| `avatars` | Yes | 2 MB, JPEG/PNG/WebP | Any signed-in user | Owner prefix `{uid}/` |
-| `documents` | No | 10 MB, PDF/JPEG/PNG | Owner, primary/co-guide, project lead, office/chair/super-admin | Owner prefix |
-| `receipts` | No | 10 MB, PDF/JPEG/PNG | Owner, office/chair/super-admin | Owner prefix |
-| `records` | No | 10 MB, PDF | Owner, office/chair/super-admin | No client write policy |
+| Bucket      | Public | Limit               | Read                                                            | Write                  |
+| ----------- | ------ | ------------------- | --------------------------------------------------------------- | ---------------------- |
+| `avatars`   | Yes    | 2 MB, JPEG/PNG/WebP | Any signed-in user                                              | Owner prefix `{uid}/`  |
+| `documents` | No     | 10 MB, PDF/JPEG/PNG | Owner, primary/co-guide, project lead, office/chair/super-admin | Owner prefix           |
+| `receipts`  | No     | 10 MB, PDF/JPEG/PNG | Owner, office/chair/super-admin                                 | Owner prefix           |
+| `records`   | No     | 10 MB, PDF          | Owner, office/chair/super-admin                                 | No client write policy |
 
 Paths are keyed by the owner's uid. A signed URL is short-lived: 60 seconds for leave/claim
 receipts, 300–900 seconds for progress/committee files. `avatars` is the only public bucket.
@@ -180,13 +192,18 @@ receipts, 300–900 seconds for progress/committee files. `avatars` is the only 
 ### 7.2 Exports
 
 - `/api/export/leave` and `/api/export/claims` require `super_admin`, `chair` or `office`; they
-  produce SpreadsheetML `.xls` over a quarter or custom range.
+  produce SpreadsheetML `.xls` over a quarter or custom range, with a 5,000-row and 366-day cap and
+  a validated range.
 - `/api/export/onboarding` requires office/chair/super-admin, an active session, AAL2 for a
-  privileged actor, and exports **every application field**, including personal email, phone,
-  emergency contact, date of birth, blood group, residence and SSH public key. Treat the file as
-  sensitive PII; it is generated on demand and not stored by the portal.
+  privileged actor (including a seat-only office holder), and exports **every application field**,
+  including personal email, phone, emergency contact, date of birth, blood group, residence and SSH
+  public key. Treat the file as sensitive PII; it is generated on demand and not stored by the
+  portal.
 - `/admin/users/export` is a CSV of the account list visible to the caller (`canReadRoles` for
-  chair/super-admin).
+  chair/super-admin). CSV cells that begin with `=`, `+`, `-` or `@` are prefixed so a spreadsheet
+  cannot evaluate a member's name as a formula; SpreadsheetML exports are not affected.
+- A successful export writes an audit row with the row count, so the operator can see how many
+  records left the system.
 - Claims and leave record PDFs are generated per request; the `records` bucket has no client write
   path.
 
@@ -230,8 +247,16 @@ uploaded files. Backups and integrity checks are host operations described in
   nonce CSP described in `docs/SECURITY.md`.
 - **No antivirus scanning.** MIME/type and size checks only.
 - **No one-click unsubscribe or tokenised preference link.** The footer links to an authenticated
-  settings page.
-- **To/CC/BCC is not applied**; see §6.
+  settings page and no `List-Unsubscribe` header is set.
+- **CC and role-addressed `To` are not applied.** Bulk privacy is real (Bcc above five recipients),
+  but `recipientPlanFor` has no runtime caller, so decision mail has no guide/office CC line.
+- **The outbox ledger is not org-scoped.** `email_outbox` has no `org_id`; its select policy has no
+  org predicate and office/chair can read the stored body.
+- **No delivery feedback loop.** A permanent synchronous provider failure suppresses the address;
+  there is no delivered/opened/complained webhook and no backoff beyond five attempts.
+- **Break-glass is RPC-only.** The audited, time-bounded grant exists; no console screen requests or
+  shows it, so a platform super-admin must call the function directly.
+- **The mail probe fails open on an empty allowlist** and its throttle is per process.
 - **No audit export** and no audit viewer for office beyond its own actor rows.
 - **Inbound email is a probe**, not a ledger. There is no reply-to-decision pipeline.
 - **No data-erasure/retention console.**

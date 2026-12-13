@@ -362,6 +362,8 @@ export type LeaveBalanceRow = {
 
 export type LeaveRequestRow = {
   id: string
+  /** Tenant boundary added by 0045; every policy compares it to the active org. */
+  org_id: string | null
   ref: string | null
   applicant_id: string
   leave_type: string
@@ -1289,6 +1291,8 @@ export type OnboardingStatus =
 
 export type OnboardingApplicationRow = {
   id: string
+  /** Tenant boundary added by 0045; the office console filters on it. */
+  org_id: string | null
   ref: string | null
   status: OnboardingStatus
   full_name: string
@@ -2438,6 +2442,11 @@ export type Database = {
         Args: { p_member: string }
         Returns: string | null
       }
+      /** 0054: audited, time-bounded break-glass for the platform role. */
+      request_platform_break_glass: {
+        Args: { p_reason: string; p_minutes?: number }
+        Returns: string
+      }
       report_cycle_open: {
         Args: { p_scholar: string }
         Returns: boolean
@@ -2461,6 +2470,17 @@ export type Database = {
       transfer_chair: {
         Args: { p_target: string; p_reason: string; p_org?: string | null }
         Returns: undefined
+      }
+      /** 0054: moves one office/chair seat and its legacy global marker. */
+      transfer_org_seat: {
+        Args: {
+          p_org: string
+          p_role: OrgSeatRole
+          p_holder: string
+          p_effective_on?: string
+          p_reason?: string | null
+        }
+        Returns: string
       }
       verify_approval_chain: {
         Args: { p_request: string }

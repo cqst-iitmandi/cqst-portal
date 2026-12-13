@@ -43,5 +43,6 @@ export {
   hasRequiredAal,
   hasStrictAal2,
   isAuthorityDenial,
+  requiresMfa,
   RLS_DENIED,
 } from '@/lib/authority'

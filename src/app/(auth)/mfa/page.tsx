@@ -45,7 +45,7 @@ export default async function MfaPage({
       <p className="mt-2 text-[13px] leading-relaxed text-ink-500">
         {session.mfaEnrolled
           ? 'Enter the 6-digit code from your authenticator app to continue.'
-          : 'Two-factor authentication is required for your role. Scan the QR code to register your authenticator app.'}
+          : 'Two-factor authentication is required for your role or org seat. Scan the QR code to register your authenticator app.'}
       </p>
 
       <div className="text-left">

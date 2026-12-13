@@ -82,13 +82,25 @@ export const SETTINGS_COPY = {
 
   securityTitle: 'Account & security',
   email: 'Email',
-  role: 'Role',
+  role: 'Portal role',
+  org: 'Organisation',
+  orgNone: 'No organisation',
+  seat: 'Office & chair seats',
+  seatHint:
+    'A live seat carries authority in that organisation, whether or not the portal role grants it.',
+  seatOffice: 'Office',
+  seatChair: 'Chair',
+  seatHeld: 'Held',
+  seatNotHeld: 'Not held',
   password: 'Password',
   passwordHint: 'Sent as a single-use recovery link to your address.',
   changePassword: 'Change password',
   mfa: 'Two-factor authentication',
   mfaOn: 'Enrolled',
   mfaOff: 'Not enrolled',
+  mfaRequired: 'Required',
+  mfaRequiredHint:
+    'Required for staff, and for anyone holding an office or chair seat. Set up an authenticator to continue.',
   mfaLink: 'Manage two-factor',
 
   notificationsTitle: 'Notifications',

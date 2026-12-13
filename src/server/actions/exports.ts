@@ -187,10 +187,9 @@ export async function buildLeaveExport(
       'id, applicant_id, leave_type, starts_on, ends_on, total_days, status, submitted_at, decided_at',
       { count: 'exact' },
     )
-    // 0045 added `org_id` after these curated row types were written, so the
-    // typed `.eq()` cannot name it yet. The predicate is the tenant boundary
-    // and must exist; `filter` takes the column as a string.
-    .filter('org_id', 'eq', scope.orgId)
+    // `leave_requests.org_id` (0045) is the tenant boundary and is part of the
+    // curated row type, so the predicate stays typed.
+    .eq('org_id', scope.orgId)
     .lte('starts_on', range.to)
     .gte('ends_on', range.from)
     .order('starts_on', { ascending: true })
@@ -372,9 +371,9 @@ export async function buildClaimsExport(
       'id, ref, claimant_id, kind, scheme, title, incurred_on, total_amount, status, route, submitted_at, decided_at',
       { count: 'exact' },
     )
-    // Same escape hatch as the leave register: `claims.org_id` is a 0045 column
-    // the curated row type does not carry yet.
-    .filter('org_id', 'eq', scope.orgId)
+    // Same tenant predicate as the leave register; `claims.org_id` (0045) is in
+    // the curated row type, so this stays a typed `.eq()`.
+    .eq('org_id', scope.orgId)
     .gte('incurred_on', range.from)
     .lte('incurred_on', range.to)
     .order('incurred_on', { ascending: true })

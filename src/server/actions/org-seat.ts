@@ -2,12 +2,10 @@
 
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { createClient } from '@/lib/supabase/server'
 import { AAL2_DENIAL, canManageOrg, hasStrictAal2 } from '@/server/auth/authority'
 import { getSession } from '@/server/auth/session'
-import type { Database } from '@/types/database'
 
 /**
  * Seat transfers for the CQST office/chair panel.
@@ -35,29 +33,6 @@ const transferSchema = z.object({
 })
 
 export type OrgSeatResult = { ok: true; id: string } | { ok: false; message: string }
-
-/**
- * `transfer_org_seat` is applied in the database but has not reached the
- * generated `Database` type yet (the same pattern as
- * `server/queries/onboarding.ts`). The local extension keeps the call typed
- * instead of casting the result to `any`.
- */
-type SeatDatabase = Omit<Database, 'public'> & {
-  public: Omit<Database['public'], 'Functions'> & {
-    Functions: Database['public']['Functions'] & {
-      transfer_org_seat: {
-        Args: {
-          p_org: string
-          p_role: 'office' | 'chair'
-          p_holder: string
-          p_effective_on: string
-          p_reason: string
-        }
-        Returns: string
-      }
-    }
-  }
-}
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10)
@@ -126,8 +101,7 @@ export async function transferOrgSeatAction(input: unknown): Promise<OrgSeatResu
       return { ok: false, message: error.message || 'The chair seat could not be transferred.' }
     }
   } else {
-    const seatClient = supabase as unknown as SupabaseClient<SeatDatabase>
-    const { data, error } = await seatClient.rpc('transfer_org_seat', {
+    const { data, error } = await supabase.rpc('transfer_org_seat', {
       p_org: orgId,
       p_role: 'office',
       p_holder: parsed.data.holderId,

@@ -20,21 +20,21 @@ no Dean/above academic approval in this domain.
 
 ## 2. Roles and who can do what
 
-| Capability | super_admin | chair | prof | office | research scholars | btech/msc/intern |
-|---|:--:|:--:|:--:|:--:|:--:|:--:|
-| Create an MTP or internship assignment | Yes | Yes | No | Yes | No | No |
-| Extend or end an assignment | Yes | Yes | No | Yes | No | No |
-| See the assignment that grants access | Yes | Yes | As guide | Yes | Own | Own |
-| Supervise an MTP/intern | Yes | Yes | If named guide/supervisor | Sees the org | No | No |
-| Create a project | Yes | Yes | Yes (self as PI) | Yes, with a PI | No | No |
-| Nominate a project member | Yes | Yes | Own project (final) | `pending` only | No | No |
-| Approve/end project membership | Yes | Yes | Own project | No | No | No |
-| Create a group/project task | Yes | Yes | Yes | Yes | Self only | Self only |
-| Submit a progress report | No (not a scholar) | No | No | No | Yes, in a live window | No |
-| Decide a progress report | Yes | Yes | If guide for that scholar | Yes | No | No |
-| Form/manage a committee | Yes | Yes | If guide for that scholar | Yes | No | No |
-| Add/remove committee members | Yes | Yes | If guide | Yes | No | No |
-| Read a committee review link | Anyone with the token | | | | | |
+| Capability                             |      super_admin      | chair |           prof            |     office     |   research scholars   | btech/msc/intern |
+| -------------------------------------- | :-------------------: | :---: | :-----------------------: | :------------: | :-------------------: | :--------------: |
+| Create an MTP or internship assignment |          Yes          |  Yes  |            No             |      Yes       |          No           |        No        |
+| Extend or end an assignment            |          Yes          |  Yes  |            No             |      Yes       |          No           |        No        |
+| See the assignment that grants access  |          Yes          |  Yes  |         As guide          |      Yes       |          Own          |       Own        |
+| Supervise an MTP/intern                |          Yes          |  Yes  | If named guide/supervisor |  Sees the org  |          No           |        No        |
+| Create a project                       |          Yes          |  Yes  |     Yes (self as PI)      | Yes, with a PI |          No           |        No        |
+| Nominate a project member              |          Yes          |  Yes  |    Own project (final)    | `pending` only |          No           |        No        |
+| Approve/end project membership         |          Yes          |  Yes  |        Own project        |       No       |          No           |        No        |
+| Create a group/project task            |          Yes          |  Yes  |            Yes            |      Yes       |       Self only       |    Self only     |
+| Submit a progress report               |  No (not a scholar)   |  No   |            No             |       No       | Yes, in a live window |        No        |
+| Decide a progress report               |          Yes          |  Yes  | If guide for that scholar |      Yes       |          No           |        No        |
+| Form/manage a committee                |          Yes          |  Yes  | If guide for that scholar |      Yes       |          No           |        No        |
+| Add/remove committee members           |          Yes          |  Yes  |         If guide          |      Yes       |          No           |        No        |
+| Read a committee review link           | Anyone with the token |       |                           |                |                       |                  |
 
 The access boundary is exact: `btech`, `msc` and `intern` are the only role keys whose portal
 access depends on an assignment. Every other key — including `mtech`, `mtech_coursework`,
@@ -47,13 +47,13 @@ access depends on an assignment. Every other key — including `mtech`, `mtech_c
 `app.has_active_student_access(user)` (`0049`) is mirrored by `resolveStudentAccess()` in
 `src/lib/access.ts`:
 
-| Role | Access requires |
-|---|---|
-| `btech`, `msc` | A live `mtp_students` row **or** a live `internships` row, `status = active`, `starts_on ≤ today`, and `ends_on` null or `≥ today`. |
-| `intern` | A live `internships` row under the same date rule. |
-| Any other role | True. |
-| No role at all | Left to the profile-status gate, so a newly created account awaiting its first grant is not locked out. |
-| Course role but every grant expired | False. |
+| Role                                | Access requires                                                                                                                     |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `btech`, `msc`                      | A live `mtp_students` row **or** a live `internships` row, `status = active`, `starts_on ≤ today`, and `ends_on` null or `≥ today`. |
+| `intern`                            | A live `internships` row under the same date rule.                                                                                  |
+| Any other role                      | True.                                                                                                                               |
+| No role at all                      | Left to the profile-status gate, so a newly created account awaiting its first grant is not locked out.                             |
+| Course role but every grant expired | False.                                                                                                                              |
 
 `app.can_access_portal()` and `app.is_member()` both include the boundary, so RLS narrows reads
 (profile, leave, claims, bookings, announcements, memberships, audit) and writes (bookings,
@@ -65,16 +65,20 @@ has an end date (`internships_external_has_end`); an internal internship may be 
 
 ### 3.2 Creating an assignment
 
-The office does this in two steps, deliberately:
+The office does this in two steps for a course student, or one step for an external intern:
 
-1. **Create the account** under Administration → New account with `btech`, `msc` or `intern`.
-   Accounts are invitation-only and receive a recovery link, not a password (see
-   [onboarding-and-accounts.md](./onboarding-and-accounts.md)).
-2. **Record the assignment** under Administration → Student access. The public `/join` form does
-   **not** offer these roles.
+1. **Create or find the account.** For `btech`/`msc`, create the account under Administration →
+   New account, then record the assignment. For an **external intern** with no IIT address, the
+   Student access form itself creates the identity: name, email, home institution and dates are
+   required, and the action creates the auth user, profile and `intern` grant in one flow. That is
+   the only path that creates an identity from a non-institute address. The public `/join` form
+   does **not** offer these roles.
+2. **Record the assignment** under Administration → Student access (the internal case also needs an
+   existing live CQST student account with a supervisor).
 
 `createMtpAssignment` (`src/server/actions/student-access.ts`):
 
+- staff authority is the office/chair **seat** (or legacy role) in the resolved org, at AAL2;
 - student must be an active profile; a super-admin cannot be given an MTP;
 - guide must be an active profile with a live `prof` or `chair` role;
 - one live MTP per student per term; dates must be ordered;
@@ -86,7 +90,8 @@ The office does this in two steps, deliberately:
 `createInternship`:
 
 - external: grants the `intern` role with an expiry at the day after `ends_on`, membership type
-  `intern`;
+  `intern`; when no profile exists, creates the account as described above (and rolls it back if
+  the assignment fails);
 - internal: requires a live CQST student role (`btech`, `msc`, `mtech`, `mtech_coursework`, `phd`,
   `iphd` or `joint_phd`), does not grant `intern`, membership type `scholar`;
 - supervisor must be an active professor;
@@ -143,11 +148,9 @@ The office does this in two steps, deliberately:
 ### 3.7 Committees
 
 - `createCommitteeAction` creates a `dc` or `apc` committee for an active scholar. The kind is
-  inferred from the scholar's live roles by `kindForScholarRoles`:
-  - `phd`, `iphd`, `joint_phd` → **APC**;
-  - `mtech` → **DC**;
-  - everything else → no committee.
-  A centre actor (office/chair/super-admin) may override the inferred kind; a guide may not.
+  inferred from the scholar's live roles by `kindForScholarRoles`: `phd`/`iphd`/`joint_phd` → DC
+  (the doctoral body), `mtech`/`mtech_coursework` → APC, everything else → no committee. A centre
+  actor (office/chair) may override the kind; a guide may not.
 - Members are internal (`user_id`) or external (`external_name`, `external_email`, affiliation,
   title). An external member never gets an account. Each member gets a 24-byte (48-hex)
   `access_token` valid 180 days.
@@ -160,11 +163,8 @@ The office does this in two steps, deliberately:
   exposes no email, roll number, other member identity, leave or financial data. An expired token
   or closed committee is a 404.
 
-**Known inconsistency:** the SQL `app.review_kind_for()` in `0046` maps `mtech`, `mtech_coursework`,
-`msc` and `btech` to the **APC** review window and every other scholar to **DC**, which is the
-opposite of the UI mapping above for PhD and M.Tech. A committee can therefore be created as APC
-for a PhD while `app.report_cycle_open()` checks the DC cycle. Treat this as a defect to resolve
-before relying on report windows; do not silently “fix” it in documentation.
+`0055` rewrote `app.review_kind_for()` to the same DC/APC mapping, and
+`tests/unit/review-kind.test.ts` pins both sides.
 
 ### 3.8 Progress reports
 
@@ -190,19 +190,19 @@ submitted ──guide/office decision──> approved  (committee emailed)
 
 ## 4. UI routes and server actions
 
-| Route | Purpose | Actions / reads |
-|---|---|---|
-| `/assignment` | Student's own live/upcoming/past assignment | `getMyAssignments` (`src/server/queries/student-access.ts`) |
-| `/supervision` | Guide's read-only assignment list | `getSupervisedAssignments`, `hasSupervisedAssignments` |
-| `/admin/students` | Office MTP/intern counter | `createMtpAssignment`, `createInternship`, `extendAssignment`, `endAssignment` (`student-access.ts`) |
-| `/projects`, `/projects/new`, `/projects/[code]` | Project list, creation, roster | `createProject`, `addProjectMember`, `approveProjectMember`, `endProjectMember` (`projects.ts`) |
-| `/tasks` | Kanban task board | `createWorkspaceTaskAction`, `updateWorkspaceTaskAction` (`tasks.ts`) |
-| `/admin/committees`, `/admin/committees/[scholarId]` | Committee list and member management | `createCommitteeAction`, `addCommitteeMemberAction`, `removeCommitteeMemberAction`, `rotateCommitteeTokenAction`, `closeCommitteeAction`, `assignTaGuideAction` (`committees.ts`) |
-| `/committee/[token]` | Public external review page | token reads + signed report URLs |
-| `/progress` | Scholar submission and guide/office decision | `submitProgressReportAction`, `decideProgressReportAction`, `setReviewCycleAction`, `freezeReviewCycleAction`, `setReportFreezeAction` (`progress.ts`) |
-| `/admin/groups`, `/admin/groups/[id]` | Research groups, guide requests | `groups.ts` |
-| `/admin/advisees` | Guide assignment | `assignAdvisor` (`accounts.ts`) |
-| `/calendar` | Task/report-cycle deadlines appear here | `src/server/queries/calendar.ts` |
+| Route                                                | Purpose                                      | Actions / reads                                                                                                                                                                   |
+| ---------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/assignment`                                        | Student's own live/upcoming/past assignment  | `getMyAssignments` (`src/server/queries/student-access.ts`)                                                                                                                       |
+| `/supervision`                                       | Guide's read-only assignment list            | `getSupervisedAssignments`, `hasSupervisedAssignments`                                                                                                                            |
+| `/admin/students`                                    | Office MTP/intern counter                    | `createMtpAssignment`, `createInternship`, `extendAssignment`, `endAssignment` (`student-access.ts`)                                                                              |
+| `/projects`, `/projects/new`, `/projects/[code]`     | Project list, creation, roster               | `createProject`, `addProjectMember`, `approveProjectMember`, `endProjectMember` (`projects.ts`)                                                                                   |
+| `/tasks`                                             | Kanban task board                            | `createWorkspaceTaskAction`, `updateWorkspaceTaskAction` (`tasks.ts`)                                                                                                             |
+| `/admin/committees`, `/admin/committees/[scholarId]` | Committee list and member management         | `createCommitteeAction`, `addCommitteeMemberAction`, `removeCommitteeMemberAction`, `rotateCommitteeTokenAction`, `closeCommitteeAction`, `assignTaGuideAction` (`committees.ts`) |
+| `/committee/[token]`                                 | Public external review page                  | token reads + signed report URLs                                                                                                                                                  |
+| `/progress`                                          | Scholar submission and guide/office decision | `submitProgressReportAction`, `decideProgressReportAction`, `setReviewCycleAction`, `freezeReviewCycleAction`, `setReportFreezeAction` (`progress.ts`)                            |
+| `/admin/groups`, `/admin/groups/[id]`                | Research groups, guide requests              | `groups.ts`                                                                                                                                                                       |
+| `/admin/advisees`                                    | Guide assignment                             | `assignAdvisor` (`accounts.ts`)                                                                                                                                                   |
+| `/calendar`                                          | Task/report-cycle deadlines appear here      | `src/server/queries/calendar.ts`                                                                                                                                                  |
 
 `setReportFreezeAction` (`progress.ts`) is a server action with **no current UI**; the Operations
 screen manages review cycles and leave/claim freezes, not a separate reports freeze. It is kept
@@ -210,19 +210,19 @@ for a future control and for server-side use.
 
 ## 5. Data tables and RLS helpers
 
-| Object | Role |
-|---|---|
-| `mtp_students` | Student, guide, project, term, title, inclusive start/end, status; unique live row per (student, term). |
-| `internships` | Person, `external`/`internal`, supervisor, project, title, start/end, status, stipend, notes; unique live row per person; external requires an end. |
-| `org_memberships` | Dated membership; its `effective_to` closes org access as well. |
-| `user_roles` | Course role grant; `intern` carries an expiry, `btech`/`msc` do not. |
-| `projects`, `project_members` | Project, PI, member role (`pi`/`co_pi`/`member`), status, joined/left. |
-| `prof_groups`, `advisor_assignments`, `ta_guide_history` | Group, primary/co-guide history, TA-guide history. |
-| `workspace_tasks` | Task, category, priority, status, assignee, group/project, due, submission. |
-| `scholar_committees`, `scholar_committee_members` | Committee kind/status, internal/external member, token and expiry. |
-| `scholar_progress_reports` | Scholar, period, summary, file, status, guide, note, approval. |
-| `review_cycles` | DC/APC report window with `frozen_at`. |
-| `audit_log` | Assignment, committee, progress and TA-guide actions. |
+| Object                                                   | Role                                                                                                                                                |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mtp_students`                                           | Student, guide, project, term, title, inclusive start/end, status; unique live row per (student, term).                                             |
+| `internships`                                            | Person, `external`/`internal`, supervisor, project, title, start/end, status, stipend, notes; unique live row per person; external requires an end. |
+| `org_memberships`                                        | Dated membership; its `effective_to` closes org access as well.                                                                                     |
+| `user_roles`                                             | Course role grant; `intern` carries an expiry, `btech`/`msc` do not.                                                                                |
+| `projects`, `project_members`                            | Project, PI, member role (`pi`/`co_pi`/`member`), status, joined/left.                                                                              |
+| `prof_groups`, `advisor_assignments`, `ta_guide_history` | Group, primary/co-guide history, TA-guide history.                                                                                                  |
+| `workspace_tasks`                                        | Task, category, priority, status, assignee, group/project, due, submission.                                                                         |
+| `scholar_committees`, `scholar_committee_members`        | Committee kind/status, internal/external member, token and expiry.                                                                                  |
+| `scholar_progress_reports`                               | Scholar, period, summary, file, status, guide, note, approval.                                                                                      |
+| `review_cycles`                                          | DC/APC report window with `frozen_at`.                                                                                                              |
+| `audit_log`                                              | Assignment, committee, progress and TA-guide actions.                                                                                               |
 
 RLS helpers and policies:
 
@@ -241,46 +241,46 @@ RLS helpers and policies:
 
 ## 6. Notifications and emails
 
-| Event | Template | Recipient |
-|---|---|---|
-| MTP/internship created, extended or ended | **No mail is sent by `student-access.ts`** | — |
-| Progress report submitted | `progress.submit` | Current primary guide |
-| Progress report decided | `progress.decision` | Scholar; on approval, active committee members with live tokens |
-| Committee invitation | `committee.invite` | Internal or external member, with the token link |
-| TA guide assigned | `ta.guide.assign.scholar` / `ta.guide.assign.guide` | Scholar and professor |
-| Task assigned | `task` policy (digest/in-app) | Assignee/group/project, creator excluded |
+| Event                                     | Template                                            | Recipient                                                       |
+| ----------------------------------------- | --------------------------------------------------- | --------------------------------------------------------------- |
+| MTP/internship created, extended or ended | **No mail is sent by `student-access.ts`**          | —                                                               |
+| Progress report submitted                 | `progress.submit`                                   | Current primary guide                                           |
+| Progress report decided                   | `progress.decision`                                 | Scholar; on approval, active committee members with live tokens |
+| Committee invitation                      | `committee.invite`                                  | Internal or external member, with the token link                |
+| TA guide assigned                         | `ta.guide.assign.scholar` / `ta.guide.assign.guide` | Scholar and professor                                           |
+| Task assigned                             | `task` policy (digest/in-app)                       | Assignee/group/project, creator excluded                        |
 
 The student-access actions themselves produce no email or in-app notice; the office is expected to
 tell the student. This is a real gap rather than an omission in this document. Committee and
-progress mail carry a reference or link and no sensitive personal data. See
-[notifications-and-email.md](./notifications-and-email.md) for the channel/cap rules and
-the current To/CC/BCC limitation.
+progress mail carry a reference or link and no sensitive personal data; a send above five
+recipients is BCC-only. See [notifications-and-email.md](./notifications-and-email.md) for the
+channel/cap rules and the remaining CC limitation.
 
 ## 7. Errors, freeze/window rules and edge cases
 
-| Situation | Behaviour |
-|---|---|
-| No active account for the student email | Refused: create the account first under New account. |
-| Guide/supervisor is not an active professor | Refused. |
-| Student already has a live MTP in that term | Refused; extend or end it first. |
-| Student already has a live internship | Refused; extend or end it first. |
-| External internship without an end date | Refused by the table constraint. |
-| Internal internship without a live CQST student role | Refused; choose External. |
-| Super-admin as student/intern | Refused. |
-| End date before start | Refused. |
-| Extend a closed assignment | Refused. |
-| End an already closed assignment | Refused. |
-| Student has no live assignment | Shell redirect to `/access-ended`; every app route redirects there. |
-| Access ends today | Still live today (`ends_on` inclusive); the next day it ends. |
-| Open-ended internal internship | Live until the office sets an end; the self-view says access is not date-bounded. |
-| Progress report outside the cycle | Refused with the DC/APC window message. |
-| Progress report frozen | Refused; office must reopen. |
-| Guide absent / no primary guide | Report can be submitted without a guide; the message says the office will route it. |
-| Committee token expired / committee closed | Public page 404; rotate or reopen. |
-| External member duplicated | Refused (“already on this committee”). |
-| External and internal fields mixed | Refused (“either a directory member or an external reviewer”). |
-| Committee kind mismatch | See §3.7: the UI inference and SQL review kind can disagree. |
-| Task assigned to another person by a scholar | Refused. |
+| Situation                                            | Behaviour                                                                                  |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| No active account for the student email              | Refused: create the account first under New account.                                       |
+| Guide/supervisor is not an active professor          | Refused.                                                                                   |
+| Student already has a live MTP in that term          | Refused; extend or end it first.                                                           |
+| Student already has a live internship                | Refused; extend or end it first.                                                           |
+| External internship without an end date              | Refused by the table constraint.                                                           |
+| Internal internship without a live CQST student role | Refused; choose External.                                                                  |
+| Super-admin as student/intern                        | Refused.                                                                                   |
+| End date before start                                | Refused.                                                                                   |
+| Extend a closed assignment                           | Refused.                                                                                   |
+| End an already closed assignment                     | Refused.                                                                                   |
+| Student has no live assignment                       | Shell redirect to `/access-ended`; every app route redirects there.                        |
+| Access ends today                                    | Still live today (`ends_on` inclusive); the next day it ends.                              |
+| Open-ended internal internship                       | Live until the office sets an end; the self-view says access is not date-bounded.          |
+| Progress report outside the cycle                    | Refused with the DC/APC window message.                                                    |
+| Progress report frozen                               | Refused; office must reopen.                                                               |
+| Guide absent / no primary guide                      | Report can be submitted without a guide; the message says the office will route it.        |
+| Committee token expired / committee closed           | Public page 404; rotate or reopen.                                                         |
+| External member duplicated                           | Refused (“already on this committee”).                                                     |
+| External and internal fields mixed                   | Refused (“either a directory member or an external reviewer”).                             |
+| Committee kind mismatch                              | Resolved: `kindForScholarRoles` and `app.review_kind_for` (0055) share the DC/APC mapping. |
+| Task assigned to another person by a scholar         | Refused.                                                                                   |
 
 There is no access freeze beyond the assignment dates. `review_cycles.frozen_at` is the report
 window's freeze; the office clears it through the Operations screen or `setReportFreezeAction`.
@@ -288,8 +288,8 @@ window's freeze; the office clears it through the Operations screen or `setRepor
 ## 8. Known limitations and out of scope
 
 - **No assignment email.** Creating/extending/ending an MTP or internship sends no notification.
-- **Two-step account + assignment.** The Student access page cannot create the account; the office
-  must use New account first.
+- **Course-student accounts are still two-step.** Only an external intern can be created from the
+  Student access screen; a `btech`/`msc` identity must exist under New account first.
 - **No bulk assignment import UI.** `scripts/bulk-create-students.mjs` is a scholar roster import,
   not an MTP/intern bulk loader.
 - **No stipend payment, invoice or disbursement.** `stipend_amount` is recorded for information.
@@ -301,10 +301,8 @@ window's freeze; the office clears it through the Operations screen or `setRepor
   ignores it because of the expiry, but it is still visible in the account screen.
 - **No committee replacement workflow.** A unique `(scholar_id, kind)` committee exists; changing
   its kind means closing/creating through the office, not editing.
-- **No separate reports-freeze control in the UI.** `setReportFreezeAction` exists but is not
-  wired to the Operations screen; only the DC/APC review cycle and its `frozen_at` are exposed.
-- **The DC/APC mapping is inconsistent** between `src/components/committees/format.ts` and
-  `app.review_kind_for()`; this is a defect, not a documented rule.
+- **`setReportFreezeAction` has no UI.** The Operations screen exposes leave freezes, claim cycles
+  and review cycles; a separate reports-freeze action exists only as a server action.
 - **No guided project-member bulk add.** Members are added one at a time.
 - **No project budget, expenditure or utilisation tracking.**
 - **No task dependencies, recurring tasks or attachments.**
@@ -319,14 +317,16 @@ window's freeze; the office clears it through the Operations screen or `setRepor
    the next navigation must land on `/access-ended`, and the account must still exist on
    `/admin/users`.
 2. **Inclusive last day.** With `ends_on = today`, access must still work today; with `ends_on =
-   yesterday`, it must not.
+yesterday`, it must not.
 3. **Guide must be a professor.** Attempt to create an MTP with a guide who is a scholar or a
    blocked professor; both must be refused.
 4. **One live MTP.** Create a second active MTP for the same student and term; refused with the
    “already has an active MTP” message. End the first and confirm a corrected row can be created.
 5. **External vs internal internship.** Create an external internship with no end date; refused.
-   Create an internal internship for a `btech` student with a live MTP; allowed and no `intern`
-   role is granted. Create an external one; the `intern` role must carry an expiry at the next day.
+   Create an external internship for a new non-IIT address with a name and institution; the account
+   and assignment must be created in one action. Create an internal internship for a `btech` student
+   with a live MTP; allowed and no `intern` role is granted. An external role must carry an expiry
+   at the next day.
 6. **End an assignment.** End an external internship as cancelled. The row reads Cancelled, the
    membership end is today, the intern role expires immediately, and the account still signs in to
    `/access-ended` rather than a generic denial.
@@ -342,7 +342,7 @@ window's freeze; the office clears it through the Operations screen or `setRepor
 10. **Tasks.** As a scholar create a task assigned to another person; refused. As a professor
     create a group task; members see it and the assignee gets the in-app/digest notice. Move it
     `todo → in_progress → review → done` and confirm the calendar drops done tasks.
-11. **Committee.** Create an APC for a PhD and a DC for an M.Tech (per the UI mapping). Add one
+11. **Committee.** Create a DC for a PhD and an APC for an M.Tech (per the shared mapping). Add one
     internal and one external member; both must receive an invite. Remove one and rotate the other
     token: the old link must 404 and the new one must show only approved reports.
 12. **Progress report.** With an open cycle, submit a report with a PDF. The guide gets the mail.

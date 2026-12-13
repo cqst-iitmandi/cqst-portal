@@ -1,3 +1,5 @@
+import { isPrivileged } from '@/lib/rbac'
+
 /**
  * Org operational authority, for the action layer.
  *
@@ -74,6 +76,41 @@ export function hasChairAuthority(facts: SeatRoleFacts): boolean {
 }
 
 // ── MFA / assurance level ───────────────────────────────────────────────────
+
+/** The facts that decide whether a session must complete AAL2. */
+export interface MfaRequirementFacts {
+  roles: readonly string[]
+  /**
+   * A live office/chair seat in any org the caller belongs to, or the legacy
+   * bridge. A seat is operational authority in Postgres (`can_manage_org`), so
+   * it carries the same MFA obligation the global role always did.
+   */
+  hasOrgSeat: boolean
+  /** The caller already registered an authenticator; keep them required. */
+  mfaEnrolled: boolean
+  /**
+   * The `policy.mfa_required` platform switch. Omitted means "on": an unreadable
+   * flag must not silently lower the bar (`getSession` passes the resolved
+   * value).
+   */
+  policyEnabled?: boolean
+}
+
+/**
+ * Whether this session must be AAL2. One rule, used by `getSession()` so the
+ * page guard, the action gates and the UI all read the same answer.
+ *
+ * Seat-only staff are the reason this is not `isPrivileged(roles)` alone: a
+ * future office/chair who holds the seat without the legacy global role would
+ * otherwise keep a password-only session while being able to move authority
+ * (audit 01 H3). An enrolled person stays required even if the policy flag is
+ * switched off, so an existing authenticator is never quietly bypassed.
+ */
+export function requiresMfa(facts: MfaRequirementFacts): boolean {
+  if (facts.mfaEnrolled) return true
+  if (facts.policyEnabled === false) return false
+  return isPrivileged(facts.roles) || facts.hasOrgSeat
+}
 
 /** The assurance-level facts the gate needs; `SessionUser` satisfies this. */
 export interface AalFacts {

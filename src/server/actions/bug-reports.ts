@@ -18,6 +18,7 @@ import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
 import { brandedEmail } from '@/server/email/brand'
 import { queueAndSendEmail } from '@/server/email/queue'
+import { bugReportRecipients } from '@/server/email/recipients'
 import type { EmailAddress } from '@/server/email/types'
 
 /**
@@ -32,7 +33,6 @@ import type { EmailAddress } from '@/server/email/types'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const STAFF = ['office', 'chair', 'super_admin'] as const
-const RECIPIENT_CAP = 10
 
 export type CreateBugReportResult =
   | { ok: true; id: string; ref: string | null }
@@ -79,57 +79,6 @@ const reopenBugReportSchema = z.object({
 
 function fieldMessage(error: z.ZodError): string {
   return error.issues[0]?.message ?? 'Check the form and try again.'
-}
-
-/**
- * Live office recipients, deduplicated by email and capped.
- *
- * `user_roles` is not readable by the office role itself, so this needs the
- * service client; it only ever reads the ids of people who already hold the
- * role and are active today.
- */
-async function officeRecipients(): Promise<EmailAddress[]> {
-  const admin = createAdminClient()
-  const now = Date.now()
-
-  const { data: roleRows } = await admin
-    .from('user_roles')
-    .select('user_id, expires_at')
-    .eq('role_key', 'office')
-
-  const ids = [
-    ...new Set(
-      (roleRows ?? [])
-        .filter((row) => {
-          if (row.expires_at === null) return true
-          const expires = Date.parse(row.expires_at)
-          return Number.isFinite(expires) && expires > now
-        })
-        .map((row) => row.user_id),
-    ),
-  ]
-
-  if (ids.length === 0) return []
-
-  const { data: profiles } = await admin
-    .from('profiles')
-    .select('id, email, full_name')
-    .in('id', ids)
-    .eq('status', 'active')
-    .order('full_name')
-
-  const seen = new Set<string>()
-  const recipients: EmailAddress[] = []
-
-  for (const profile of profiles ?? []) {
-    const key = profile.email.trim().toLowerCase()
-    if (key.length === 0 || seen.has(key)) continue
-    seen.add(key)
-    recipients.push({ email: profile.email, name: profile.full_name })
-    if (recipients.length >= RECIPIENT_CAP) break
-  }
-
-  return recipients
 }
 
 /** Best-effort notification: the ledger row is what matters. */
@@ -249,7 +198,7 @@ export async function createBugReportAction(input: unknown): Promise<CreateBugRe
   )
 
   try {
-    const recipients = await officeRecipients()
+    const recipients = await bugReportRecipients()
     await notify({
       to: recipients,
       subject: `[${ref}] New ${data.severity} ${data.category} report: ${data.title}`,

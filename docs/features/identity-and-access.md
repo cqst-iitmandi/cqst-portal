@@ -16,17 +16,17 @@ public onboarding flow after office approval (see
 
 ## 2. Roles and who can do what
 
-| Capability | super_admin | chair | prof | office | scholars / project staff | btech / msc / intern |
-|---|:--:|:--:|:--:|:--:|:--:|:--:|
-| Sign in, edit own profile, read directory | Yes | Yes | Yes | Yes | Yes | Yes, while assigned |
-| MFA required at AAL2 | Always | Always | Always | Always | Only if enrolled | Only if enrolled |
-| Create an account | Any role below 100; a second super_admin with explicit confirmation | Roles below chair (prof, resources_manager, office, scholars, project_staff) | No | Roles below office (scholars, project_staff) | No | No |
-| Reset another person's password / resend welcome | Yes | Yes | No | Yes, below super_admin | No | No |
-| Hold / block / reactivate | Anyone | Non-admin accounts only; hold/release only | No | Anyone below super_admin | No | No |
-| Grant or revoke a role | Any role except `chair` (transfer-only) | Roles in the chair-grantable list below chair, non-admin targets | No | No | No | No |
-| Transfer the chair role | Yes | No | No | Yes (in its org) | No | No |
-| Transfer the office seat | Yes | Yes (in its org) | No | Yes (in its org) | No | No |
-| Read audit rows | All | CQST scope | Own actions | Own actions | No | No |
+| Capability                                       |                             super_admin                             |                                    chair                                     |    prof     |                    office                    | scholars / project staff | btech / msc / intern |
+| ------------------------------------------------ | :-----------------------------------------------------------------: | :--------------------------------------------------------------------------: | :---------: | :------------------------------------------: | :----------------------: | :------------------: |
+| Sign in, edit own profile, read directory        |                                 Yes                                 |                                     Yes                                      |     Yes     |                     Yes                      |           Yes            | Yes, while assigned  |
+| MFA required at AAL2                             |                               Always                                |                                    Always                                    |   Always    |                    Always                    |     Only if enrolled     |   Only if enrolled   |
+| Create an account                                | Any role below 100; a second super_admin with explicit confirmation | Roles below chair (prof, resources_manager, office, scholars, project_staff) |     No      | Roles below office (scholars, project_staff) |            No            |          No          |
+| Reset another person's password / resend welcome |                                 Yes                                 |                                     Yes                                      |     No      |            Yes, below super_admin            |            No            |          No          |
+| Hold / block / reactivate                        |                               Anyone                                |                  Non-admin accounts only; hold/release only                  |     No      |           Anyone below super_admin           |            No            |          No          |
+| Grant or revoke a role                           |               Any role except `chair` (transfer-only)               |       Roles in the chair-grantable list below chair, non-admin targets       |     No      |                      No                      |            No            |          No          |
+| Transfer the chair role                          |                                 Yes                                 |                                      No                                      |     No      |               Yes (in its org)               |            No            |          No          |
+| Transfer the office seat                         |                                 Yes                                 |                               Yes (in its org)                               |     No      |               Yes (in its org)               |            No            |          No          |
+| Read audit rows                                  |                                 All                                 |                                  CQST scope                                  | Own actions |                 Own actions                  |            No            |          No          |
 
 Rank is enforced twice: `src/components/admin/permissions.ts` decides what the screen offers, and
 `app.can_grant_role()`, `guard_last_super_admin`, `guard_one_live_chair` and the profile triggers
@@ -92,14 +92,16 @@ call `src/server/actions/accounts.ts` and `src/server/actions/admin.ts`:
 
 - **Create** (`createAccount`): domain allowlist, role below the actor's rank, auth user, profile,
   role grant, audit row, then a welcome recovery link. A super-admin creating another super-admin
-  must tick an explicit confirmation.
+  must tick an explicit confirmation. Office/chair authority is the live seat; a transferred-out
+  holder keeps the legacy role row for the audit trail but cannot act.
 - **Status** (`setAccountStatus`): `active` / `on_hold` / `blocked`, a mandatory reason for
   anything other than activation, an audit row, and a **global sign-out** when blocking.
 - **Grant / revoke** (`grantRole`, `revokeRole`): chairs grant only the chair-grantable set to
   non-admin targets; super-admin grants any role except `chair`; nobody grants themselves.
 - **Transfer chair** (`transferChair`): one atomic RPC (`transfer_chair`) ends the old tenure,
   installs the new Chair, enforces professor-ness and the one-live-chair rule, audits it, and
-  globally signs out the affected sessions.
+  globally signs out the affected sessions. `transferOrgSeatAction` moves the office/chair seat in
+  an org (0054); the legacy global marker follows the seat.
 - **Assign advisor** (`assignAdvisor`): ends the current primary `advisor_assignments` row and
   inserts a new accepted one, so exactly one primary guide is live.
 
@@ -108,9 +110,10 @@ call `src/server/actions/accounts.ts` and `src/server/actions/admin.ts`:
 - `/profile` edits full name, display name, department and role title. The database trigger
   `guard_profile_columns` prevents a person from changing their own status or org/role-shaped
   columns.
-- `/settings` holds password change, MFA state/link, **Sign out everywhere**, the per-category
-  notification channel matrix and the older digest preferences. See
-  [notifications-and-email.md](./notifications-and-email.md) §2 and §4.
+- `/settings` holds password change, MFA state/link, **Sign out everywhere** (which also deletes
+  this account's browser push endpoints) and the per-category notification channel matrix
+  (in-app / push / email / digest). There is one preference table, `notification_preferences`; the
+  older digest card is gone. See [notifications-and-email.md](./notifications-and-email.md) §3–4.
 - `/directory` reads the `directory` view, not `profiles`: name, display name, role title,
   department, email and avatar only; it excludes phone, roll number and status
   (`0049_student_access.sql`). Search strips PostgREST metacharacters before building the filter.
@@ -121,35 +124,35 @@ call `src/server/actions/accounts.ts` and `src/server/actions/admin.ts`:
 
 ## 4. UI routes and server actions
 
-| Route / component | Server action or read |
-|---|---|
-| `/login` — `src/app/(auth)/login/page.tsx` | `signInAction` (`src/server/actions/auth.ts`) |
-| `/forgot-password` | `requestPasswordResetAction` (`auth.ts`) |
-| `/reset-password` | `updatePasswordAction` (`auth.ts`) |
-| `/mfa` — `src/app/(auth)/mfa/page.tsx` | Supabase Auth TOTP client calls in `src/components/auth/mfa-form.tsx` |
-| `/access-ended` | read-only; `src/app/(auth)/access-ended/page.tsx` |
-| `/profile` | `readOwnProfile`, `updateOwnProfile`, `signOutEverywhereAction` (`src/server/actions/profile.ts`) |
-| `/settings` | `readNotificationPreferences` / `updateNotificationPreferences` (`src/server/actions/notifications.ts`), digest versions (`profile.ts`), `updatePasswordAction` |
-| `/directory` | direct `directory` view read in `src/app/(app)/directory/page.tsx` |
+| Route / component                                       | Server action or read                                                                                                                                                       |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/login` — `src/app/(auth)/login/page.tsx`              | `signInAction` (`src/server/actions/auth.ts`)                                                                                                                               |
+| `/forgot-password`                                      | `requestPasswordResetAction` (`auth.ts`)                                                                                                                                    |
+| `/reset-password`                                       | `updatePasswordAction` (`auth.ts`)                                                                                                                                          |
+| `/mfa` — `src/app/(auth)/mfa/page.tsx`                  | Supabase Auth TOTP client calls in `src/components/auth/mfa-form.tsx`                                                                                                       |
+| `/access-ended`                                         | read-only; `src/app/(auth)/access-ended/page.tsx`                                                                                                                           |
+| `/profile`                                              | `readOwnProfile`, `updateOwnProfile`, `signOutEverywhereAction` (`src/server/actions/profile.ts`)                                                                           |
+| `/settings`                                             | `readNotificationPreferences` / `updateNotificationPreferences` (`src/server/actions/notifications.ts`), `updatePasswordAction`, `signOutEverywhereAction` (`profile.ts`)   |
+| `/directory`                                            | direct `directory` view read in `src/app/(app)/directory/page.tsx`                                                                                                          |
 | `/admin/users`, `/admin/users/new`, `/admin/users/[id]` | `createAccount`, `resetAccountPassword`, `resendWelcomeEmail`, `assignAdvisor` (`accounts.ts`); `setAccountStatus`, `grantRole`, `revokeRole`, `transferChair` (`admin.ts`) |
-| `/admin/advisees` | `assignAdvisor` (`accounts.ts`) and group guide actions (`src/server/actions/groups.ts`) |
-| shell org switcher | `setActiveOrgAction` (`src/server/actions/org.ts`) |
-| `/api/export/users` | account export route (`src/app/(app)/admin/users/export/route.ts`) |
+| `/admin/advisees`                                       | `assignAdvisor` (`accounts.ts`) and group guide actions (`src/server/actions/groups.ts`)                                                                                    |
+| shell org switcher                                      | `setActiveOrgAction` (`src/server/actions/org.ts`)                                                                                                                          |
+| `/api/export/users`                                     | account export route (`src/app/(app)/admin/users/export/route.ts`)                                                                                                          |
 
 ## 5. Data tables and RLS helpers
 
-| Table / view | Purpose |
-|---|---|
-| `auth.users` | GoTrue identity; profile is keyed to it and cascades on delete. |
-| `profiles` | Name, email, role title, department, status, encrypted phone/address, home org, consent. |
-| `user_roles` | Role grant with optional expiry, grantor and timestamp; one row per (user, role). |
-| `roles` | Role key → label/rank reference table. |
-| `org_units`, `org_memberships`, `org_role_seats` | Organisation, dated membership, office/chair seat tenure. |
-| `advisor_assignments` | Primary/co-guide relationship with effective dates and `accepted` status. |
-| `directory` view | Safe columns for every active member, org-scoped. |
-| `audit_log` | Append-only, hash-chained record of account and role actions. |
-| `feature_flags` | `policy.mfa_required`, onboarding and module flags. |
-| `auth_events` | Authentication event ledger (read by operations/security, not by a user screen). |
+| Table / view                                     | Purpose                                                                                  |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `auth.users`                                     | GoTrue identity; profile is keyed to it and cascades on delete.                          |
+| `profiles`                                       | Name, email, role title, department, status, encrypted phone/address, home org, consent. |
+| `user_roles`                                     | Role grant with optional expiry, grantor and timestamp; one row per (user, role).        |
+| `roles`                                          | Role key → label/rank reference table.                                                   |
+| `org_units`, `org_memberships`, `org_role_seats` | Organisation, dated membership, office/chair seat tenure.                                |
+| `advisor_assignments`                            | Primary/co-guide relationship with effective dates and `accepted` status.                |
+| `directory` view                                 | Safe columns for every active member, org-scoped.                                        |
+| `audit_log`                                      | Append-only, hash-chained record of account and role actions.                            |
+| `feature_flags`                                  | `policy.mfa_required`, onboarding and module flags.                                      |
+| `auth_events`                                    | Authentication event ledger (read by operations/security, not by a user screen).         |
 
 RLS helpers involved (`supabase/migrations/0002_rls.sql`, `0015`, `0043`, `0045`, `0049`, `0050`,
 `0052`):
@@ -169,32 +172,37 @@ RLS helpers involved (`supabase/migrations/0002_rls.sql`, `0015`, `0043`, `0045`
   hours and daily caps; never copied into the notification centre (`queue.ts` skips
   `account.otp`/`account.recovery`).
 - **Account created:** the account action sends a single-use recovery link; no password is sent.
-- **Security events:** role/seat changes and block actions can emit `security.role-change` and
-  `security.seat-change` through `sendSecurityAlert`/policy entries. The DB functions
-  `notification_for_role_change` and `notification_for_seat_change` exist in `0048`.
+- **Security events:** a role/seat change enqueues the `security-alert` template from the SQL
+  trigger, which maps to the exempt `security.alert` class (it does not consume the person's daily
+  routine allowance); `sendSecurityAlert` gives every call a fresh event instance so two alerts are
+  two messages. The DB functions `notification_for_role_change` and `notification_for_seat_change`
+  exist in `0048`.
+- **Push sign-out:** `signOutAction` deletes the person's `push_subscriptions` rows before ending
+  the session, so a shared lab machine does not keep receiving the previous account's decisions.
 - **Audit:** account creation, status change, grant, revoke and chair transfer each attempt an
   `audit_log` row. A failed audit write is reported to the actor or logged, never silently
   swallowed.
 
 CC/BCC policy for this domain is in [notifications-and-email.md](./notifications-and-email.md)
-§6. Recovery mail is addressed to the account holder only.
+§6. Recovery mail is addressed to the account holder only; a bulk security or account notice is
+BCC-only.
 
 ## 7. Errors, freeze/window rules and edge cases
 
-| Situation | Behaviour |
-|---|---|
-| Unknown email or wrong password | Same neutral message; no account disclosure. |
-| No profile row | Signed out, “account is not fully set up. Contact the CQST office.” |
-| `on_hold` | Sign-in allowed, banner shown, all writes denied by `is_member()`. |
-| `blocked` / `suspended` | Sign-in refused; existing session globally signed out on the next request. |
-| Last active super-admin targeted | Status/role change refused by the action and the DB guard. |
-| Chair role | Never granted directly; only `transfer_chair`/`transfer_org_seat`. One live holder per org. |
-| Self action | No self status change, self role grant or self chair transfer. |
-| AAL1 session | Redirect to `/mfa` for pages; `403` for API/server actions. |
-| Email domain outside allowlist | `createAccount` refuses. Default allowlist is `iitmandi.ac.in` and `students.iitmandi.ac.in`. |
-| Course student with no live assignment | Redirect to `/access-ended`, not a generic denial. |
-| Password under 12 characters | Refused in the client schema and in `updatePasswordAction`. |
-| Invite/recovery mail fails | The account still exists; the office can resend a link. |
+| Situation                              | Behaviour                                                                                     |
+| -------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Unknown email or wrong password        | Same neutral message; no account disclosure.                                                  |
+| No profile row                         | Signed out, “account is not fully set up. Contact the CQST office.”                           |
+| `on_hold`                              | Sign-in allowed, banner shown, all writes denied by `is_member()`.                            |
+| `blocked` / `suspended`                | Sign-in refused; existing session globally signed out on the next request.                    |
+| Last active super-admin targeted       | Status/role change refused by the action and the DB guard.                                    |
+| Chair role                             | Never granted directly; only `transfer_chair`/`transfer_org_seat`. One live holder per org.   |
+| Self action                            | No self status change, self role grant or self chair transfer.                                |
+| AAL1 session                           | Redirect to `/mfa` for pages; `403` for API/server actions.                                   |
+| Email domain outside allowlist         | `createAccount` refuses. Default allowlist is `iitmandi.ac.in` and `students.iitmandi.ac.in`. |
+| Course student with no live assignment | Redirect to `/access-ended`, not a generic denial.                                            |
+| Password under 12 characters           | Refused in the client schema and in `updatePasswordAction`.                                   |
+| Invite/recovery mail fails             | The account still exists; the office can resend a link.                                       |
 
 This domain has no freeze window. Account status is the equivalent control, and it is audited with
 a mandatory reason for hold/block.
@@ -207,8 +215,12 @@ a mandatory reason for hold/block.
   administrative action outside the current screens.
 - **No self-registration.** `/join` is an application form, not signup; public GoTrue signup is
   disabled.
-- **No external-domain exception.** `createAccount` allows only `ALLOWED_EMAIL_DOMAINS`; the older
-  `docs/ROLES.md` mention of a super-admin “external” flag is not implemented in code.
+- **No external-domain exception on the account form.** `createAccount` allows only
+  `ALLOWED_EMAIL_DOMAINS`; the one external-address path is the Student access external-intern
+  flow, which creates an `intern` identity plus its dated assignment.
+- **Break-glass has no UI.** A super-admin reads org records only through the audited,
+  time-bounded `request_platform_break_glass(reason, minutes)` RPC (0054); there is no screen or
+  approval step for it.
 - **No UI for `suspended` or `alumni`.** The states are enforced if present, but the admin screen
   offers only active/on-hold/blocked.
 - **No account deletion / data erasure screen.** The service-role auth delete is used only to roll

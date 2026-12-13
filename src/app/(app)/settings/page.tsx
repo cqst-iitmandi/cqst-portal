@@ -85,6 +85,32 @@ export default async function SettingsPage() {
               <span className="text-[13px] text-ink">{session.roleLabel}</span>
             </SettingRow>
 
+            <SettingRow label={SETTINGS_COPY.org}>
+              <span className="text-[13px] text-ink">
+                {session.orgName ?? SETTINGS_COPY.orgNone}
+              </span>
+            </SettingRow>
+
+            {session.orgs.length > 0 ? (
+              // The seat is the authority, not the portal role (audit 01 H2).
+              // Showing both stops a transferred-out holder from reading their
+              // lingering `office` role as if it still carried the seat.
+              <SettingRow label={SETTINGS_COPY.seat} hint={SETTINGS_COPY.seatHint}>
+                <span className="inline-flex flex-wrap items-center justify-end gap-2">
+                  <StatusStamp variant={session.isOrgOffice ? 'approved' : 'neutral'}>
+                    {`${SETTINGS_COPY.seatOffice} · ${
+                      session.isOrgOffice ? SETTINGS_COPY.seatHeld : SETTINGS_COPY.seatNotHeld
+                    }`}
+                  </StatusStamp>
+                  <StatusStamp variant={session.isOrgChair ? 'approved' : 'neutral'}>
+                    {`${SETTINGS_COPY.seatChair} · ${
+                      session.isOrgChair ? SETTINGS_COPY.seatHeld : SETTINGS_COPY.seatNotHeld
+                    }`}
+                  </StatusStamp>
+                </span>
+              </SettingRow>
+            ) : null}
+
             <SettingRow label={SETTINGS_COPY.password} hint={SETTINGS_COPY.passwordHint}>
               <div className="flex flex-col items-start gap-2">
                 <ChangePasswordForm />
@@ -97,10 +123,25 @@ export default async function SettingsPage() {
               </div>
             </SettingRow>
 
-            <SettingRow label={SETTINGS_COPY.mfa}>
+            <SettingRow
+              label={SETTINGS_COPY.mfa}
+              hint={session.mfaRequired ? SETTINGS_COPY.mfaRequiredHint : undefined}
+            >
               <span className="inline-flex flex-wrap items-center gap-2">
-                <StatusStamp variant={session.mfaEnrolled ? 'approved' : 'neutral'}>
-                  {session.mfaEnrolled ? SETTINGS_COPY.mfaOn : SETTINGS_COPY.mfaOff}
+                <StatusStamp
+                  variant={
+                    session.mfaEnrolled
+                      ? 'approved'
+                      : session.mfaRequired
+                        ? 'pending'
+                        : 'neutral'
+                  }
+                >
+                  {session.mfaEnrolled
+                    ? SETTINGS_COPY.mfaOn
+                    : session.mfaRequired
+                      ? SETTINGS_COPY.mfaRequired
+                      : SETTINGS_COPY.mfaOff}
                 </StatusStamp>
                 <Link
                   href="/mfa"

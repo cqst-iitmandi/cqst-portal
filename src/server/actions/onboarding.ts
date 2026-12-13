@@ -26,6 +26,7 @@ import {
 import { createAdminClient } from '@/lib/supabase/server'
 import { brandedEmail } from '@/server/email/brand'
 import { queueAndSendEmail } from '@/server/email/queue'
+import { officeRecipients } from '@/server/email/recipients'
 import { clientAddress, enforceRateLimit } from '@/server/security/rate-limit'
 import {
   ABANDONED_RELEASE_NOTE,
@@ -70,7 +71,6 @@ const OTP_TTL_MS = 15 * 60 * 1000
 const OTP_RESEND_PROXY_MS = 14 * 60 * 1000
 /** A six-digit code is only as strong as the attempt budget behind it. */
 const MAX_OTP_ATTEMPTS = MAX_ONBOARDING_OTP_ATTEMPTS
-const MAX_OFFICE_RECIPIENTS = 10
 
 const MIME_EXTENSION: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -558,56 +558,6 @@ async function intakeRefuses(step: PublicIntakeStep): Promise<boolean> {
 type AdminClient = ReturnType<typeof createAdminClient>
 
 /**
- * Active office staff, resolved from the database rather than a mailbox
- * constant. A hard-coded address can silently bounce, which loses the only
- * notification that an application is waiting.
- *
- * Grants are filtered here (not in SQL) because the `office` role is small and
- * this keeps the query readable; the cap stops a mis-granted role from turning
- * one submission into a mail-bomb.
- */
-async function officeRecipients(
-  admin: AdminClient,
-): Promise<{ email: string; name?: string }[]> {
-  const { data: grants } = await admin
-    .from('user_roles')
-    .select('user_id, expires_at')
-    .eq('role_key', 'office')
-
-  const now = Date.now()
-  const userIds = [
-    ...new Set(
-      (grants ?? [])
-        .filter(
-          (grant) => grant.expires_at === null || Date.parse(grant.expires_at) > now,
-        )
-        .map((grant) => grant.user_id),
-    ),
-  ]
-
-  if (userIds.length === 0) return []
-
-  const { data: profiles } = await admin
-    .from('profiles')
-    .select('id, email, full_name')
-    .in('id', userIds)
-    .eq('status', 'active')
-
-  const seen = new Set<string>()
-  const recipients: { email: string; name?: string }[] = []
-
-  for (const profile of profiles ?? []) {
-    const email = profile.email?.trim().toLowerCase()
-    if (!email || seen.has(email)) continue
-    seen.add(email)
-    recipients.push(profile.full_name ? { email, name: profile.full_name } : { email })
-    if (recipients.length >= MAX_OFFICE_RECIPIENTS) break
-  }
-
-  return recipients
-}
-
-/**
  * A guide, co-guide or TA guide must be a live **professor** account. The
  * responsibility chair account (`chaircqst@`) is deliberately chair-only and
  * cannot guide; the same person's personal `prof` account is used instead.
@@ -860,7 +810,7 @@ async function sendOfficeNotification(args: {
     },
   )
 
-  const recipients = await officeRecipients(createAdminClient()).catch(() => [])
+  const recipients = await officeRecipients().catch(() => [])
   if (recipients.length === 0) {
     console.warn(
       '[onboarding] no active office recipients; skipping office notification',

@@ -225,6 +225,6 @@ Leave policy and forms follow IIT Mandi Academics Section Notification `IITMandi
 - The portal is served at `http://172.18.72.31:3000` on the IIT Mandi network.
 - Accounts are invitation-only; public sign-up is disabled in GoTrue.
 - Invitations are limited to `iitmandi.ac.in` and `students.iitmandi.ac.in`.
-- GoTrue has TOTP enabled. Mandatory AAL2 is enforced at `/mfa`, middleware, page guards, and privileged server actions for **super_admin**, **chair**, and **prof** (and any account with an enrolled TOTP factor).
+- GoTrue has TOTP enabled. Mandatory AAL2 is enforced at `/mfa`, middleware, page guards, and privileged server actions for **super_admin**, **chair**, and **prof** (and any account with an enrolled TOTP factor). A live office/chair **seat** is required to step up as well, whatever the portal role, because the seat — not the role — is the authority.
 - The first account, `cqst.internal@gmail.com`, is the super administrator and should have
   its password rotated at first sign-in.
