@@ -172,28 +172,40 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
     const onMfaPath = pathname === '/mfa' || pathname.startsWith('/mfa/')
 
     if (!onMfaPath) {
-      const [{ data: roleRows }, aalResult, { data: mfaFlag }] = await Promise.all([
-        supabase.from('user_roles').select('role_key, expires_at').eq('user_id', userId),
-        supabase.auth.mfa.getAuthenticatorAssuranceLevel().catch(() => ({
-          data: null,
-          error: null,
-        })),
-        supabase
-          .from('feature_flags')
-          .select('enabled')
-          .eq('key', 'policy.mfa_required')
-          .maybeSingle(),
-      ])
+      const [{ data: roleRows }, { data: seatRows }, aalResult, { data: mfaFlag }] =
+        await Promise.all([
+          supabase.from('user_roles').select('role_key, expires_at').eq('user_id', userId),
+          supabase
+            .from('org_role_seats')
+            .select('starts_on, ends_on')
+            .eq('holder_id', userId),
+          supabase.auth.mfa.getAuthenticatorAssuranceLevel().catch(() => ({
+            data: null,
+            error: null,
+          })),
+          supabase
+            .from('feature_flags')
+            .select('enabled')
+            .eq('key', 'policy.mfa_required')
+            .maybeSingle(),
+        ])
 
       const roles: RoleKey[] = (roleRows ?? [])
         .filter((row) => row.expires_at === null || Date.parse(row.expires_at) > Date.now())
         .map((row) => row.role_key)
         .filter(isRoleKey)
 
+      const today = new Date().toISOString().slice(0, 10)
+      const hasOrgSeat = (seatRows ?? []).some(
+        (seat) =>
+          seat.starts_on <= today &&
+          (seat.ends_on === null || seat.ends_on > today),
+      )
+
       const aalData = aalResult.data
       const enrolled = aalData?.nextLevel === 'aal2'
       const flagEnabled = mfaFlag ? Boolean(mfaFlag.enabled) : true
-      const required = enrolled || (flagEnabled && isPrivileged(roles))
+      const required = enrolled || (flagEnabled && (isPrivileged(roles) || hasOrgSeat))
 
       if (required && aalData?.currentLevel !== 'aal2') {
         if (pathname.startsWith('/api/')) {
