@@ -4,6 +4,7 @@ import { istDateKey } from '@/components/calendar/format'
 import {
   academicToItem,
   claimCycleToItem,
+  eventDraftToItem,
   eventToItem,
   isAcademicItemVisibleTo,
   meetingToItem,
@@ -115,8 +116,7 @@ describe('row to item mapping', () => {
     expect(mapped.detail).toBe('Workshop · LT-1')
   })
 
-  it('keeps a meeting’s room as its detail line', () => {
-    const mapped = meetingToItem(
+  it('keeps a meeting’s room as its detail line', () => {    const mapped = meetingToItem(
       {
         id: 'm1',
         title: 'Group review',
@@ -224,5 +224,33 @@ describe('row to item mapping', () => {
 
     expect(mapped.source).toBe('office')
     expect(mapped.href).toBe('/claims')
+  })
+})
+
+describe('event drafts', () => {
+  const row = {
+    id: 'e2',
+    slug: 'draft-talk',
+    title: 'Unconfirmed talk',
+    kind: 'talk',
+    starts_at: ist('2026-12-19', '11:00'),
+    ends_at: ist('2026-12-19', '12:00'),
+    all_day: false,
+    location: 'A14',
+  }
+
+  it('gives a draft its own source, a Draft tag and private visibility', () => {
+    const mapped = eventDraftToItem(row)
+    expect(mapped.source).toBe('event-draft')
+    expect(mapped.private).toBe(true)
+    expect(mapped.detail).toBe('Draft · Talk · A14')
+    expect(mapped.href).toBe('/calendar/draft-talk')
+  })
+
+  it('leaves a published event centre-wide', () => {
+    const mapped = eventToItem(row)
+    expect(mapped.source).toBe('event')
+    expect(mapped.private).toBe(false)
+    expect(mapped.detail).not.toContain('Draft')
   })
 })

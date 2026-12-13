@@ -17,6 +17,7 @@ import {
   loadScholarProgress,
 } from '@/components/progress/data'
 import { ProgressSubmitForm } from '@/components/progress/submit-form'
+import { ProgressResubmitForm } from '@/components/progress/resubmit-form'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp } from '@/components/ui/stamp'
@@ -176,9 +177,19 @@ export default async function ProgressPage({
                         report.periodEnd,
                         report.periodLabel,
                       )}
-                      {report.approvedAt
-                        ? ` · approved ${report.approvedAt.slice(0, 10)}`
+                      {report.attempt > 1
+                        ? ` · ${progressCopy.attempt} ${report.attempt}`
                         : null}
+                      {report.decidedByName
+                        ? ` · ${progressCopy.decidedBy} ${report.decidedByName}`
+                        : null}
+                      {report.decidedAt
+                        ? ` · ${report.decidedAt.slice(0, 10)}`
+                        : report.approvedAt
+                          ? ` · approved ${report.approvedAt.slice(0, 10)}`
+                          : report.returnedAt
+                            ? ` · returned ${report.returnedAt.slice(0, 10)}`
+                            : null}
                     </p>
                   </div>
                   <StatusStamp variant={progressStatusStamp(report.status)}>
@@ -213,6 +224,19 @@ export default async function ProgressPage({
                     <p className="mt-1 text-[12px] leading-relaxed whitespace-pre-line text-ink-600">
                       {report.guideNote}
                     </p>
+                  </div>
+                ) : null}
+
+                {canSubmitHere && report.status === 'returned' ? (
+                  <div className="space-y-2">
+                    <p className="text-[11px] leading-relaxed text-ink-400">
+                      {progressCopy.returnedHint}
+                    </p>
+                    <ProgressResubmitForm
+                      reportId={report.id}
+                      summary={report.summary}
+                      periodLabel={report.periodLabel}
+                    />
                   </div>
                 ) : null}
 

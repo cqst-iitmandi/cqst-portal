@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 
+import { istStamp, parseIstLocalInput } from '@/lib/datetime'
 import { hasAnyRole, isRoleKey } from '@/lib/rbac'
 import { createClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
@@ -40,8 +41,11 @@ const createResourceSchema = z.object({
 const requestResourceSchema = z.object({
   resourceId: z.string().regex(UUID),
   purpose: z.string().trim().min(5).max(1000),
-  startsAt: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Invalid start time.'),
-  endsAt: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Invalid end time.'),
+  // `datetime-local` values are the centre's wall clock; parse them as IST.
+  startsAt: z
+    .string()
+    .refine((v) => parseIstLocalInput(v) !== null, 'Invalid start time.'),
+  endsAt: z.string().refine((v) => parseIstLocalInput(v) !== null, 'Invalid end time.'),
 })
 
 const decideResourceSchema = z.object({
@@ -58,7 +62,10 @@ export async function createResourceAction(
     return { ok: false, message: 'Active session required.' }
   }
   if (!hasAnyRole(session.roles, RESOURCE_MANAGERS)) {
-    return { ok: false, message: 'Only a Resources Manager, Chair, or Super Admin can create resources.' }
+    return {
+      ok: false,
+      message: 'Only a Resources Manager, Chair, or Super Admin can create resources.',
+    }
   }
 
   const parsed = createResourceSchema.safeParse(input)
@@ -109,7 +116,12 @@ export async function requestResourceAction(
     return { ok: false, message: parsed.error.issues[0]?.message ?? 'Invalid request.' }
   }
 
-  if (Date.parse(parsed.data.endsAt) <= Date.parse(parsed.data.startsAt)) {
+  const startsIso = parseIstLocalInput(parsed.data.startsAt)
+  const endsIso = parseIstLocalInput(parsed.data.endsAt)
+  if (!startsIso || !endsIso) {
+    return { ok: false, message: 'Enter a valid start and end time.' }
+  }
+  if (Date.parse(endsIso) <= Date.parse(startsIso)) {
     return { ok: false, message: 'End time must be after start time.' }
   }
 
@@ -132,8 +144,8 @@ export async function requestResourceAction(
       resource_id: resource.id,
       requester_id: session.id,
       purpose: parsed.data.purpose,
-      starts_at: new Date(parsed.data.startsAt).toISOString(),
-      ends_at: new Date(parsed.data.endsAt).toISOString(),
+      starts_at: startsIso,
+      ends_at: endsIso,
       status,
     })
     .select('id')
@@ -143,7 +155,7 @@ export async function requestResourceAction(
     return { ok: false, message: error?.message ?? 'Could not submit resource request.' }
   }
 
-  const window = `${parsed.data.startsAt.slice(0, 10)} to ${parsed.data.endsAt.slice(0, 10)}`
+  const window = `${istStamp(startsIso)} to ${istStamp(endsIso)} IST`
 
   try {
     const requester = await profileRecipient(session.id)
@@ -209,7 +221,10 @@ export async function decideResourceRequestAction(
 
   const isManager = hasAnyRole(session.roles, RESOURCE_MANAGERS)
   if (!isManager && parsed.data.status !== 'cancelled') {
-    return { ok: false, message: 'Only a Resources Manager can approve or reject requests.' }
+    return {
+      ok: false,
+      message: 'Only a Resources Manager can approve or reject requests.',
+    }
   }
 
   const supabase = await createClient()
@@ -262,7 +277,7 @@ export async function decideResourceRequestAction(
     try {
       const requester = await profileRecipient(request.requester_id)
       const reference = resource?.code ?? null
-      const window = `${request.starts_at.slice(0, 10)} to ${request.ends_at.slice(0, 10)}`
+      const window = `${istStamp(request.starts_at)} to ${istStamp(request.ends_at)} IST`
       await sendPortalEmail({
         to: requester ? [{ email: requester.email, name: requester.name }] : [],
         subject: reference

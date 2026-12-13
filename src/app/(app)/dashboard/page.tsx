@@ -1,6 +1,12 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { ArrowRight, CalendarDays, ClipboardCheck, DoorOpen, FileText } from 'lucide-react'
+import {
+  ArrowRight,
+  CalendarDays,
+  ClipboardCheck,
+  DoorOpen,
+  FileText,
+} from 'lucide-react'
 
 import { buttonVariants } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -11,6 +17,7 @@ import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
 import { EventRow } from '@/components/dashboard/event-row'
 import { KpiTile } from '@/components/dashboard/kpi-tile'
 import { PushOptIn } from '@/components/pwa/push-opt-in'
+import { istDayMonth, istDayShort, istHour, istLongDate, istTime } from '@/lib/datetime'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
 
@@ -41,25 +48,19 @@ const STATUS_LABEL: Record<string, string> = {
   cancelled: 'Cancelled',
 }
 
-function greeting() {
-  const hour = new Date().getHours()
+function greeting(now: Date = new Date()) {
+  const hour = istHour(now)
   if (hour < 12) return 'Good morning'
   if (hour < 17) return 'Good afternoon'
   return 'Good evening'
 }
 
 function day(iso: string) {
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime())
-    ? iso
-    : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+  return istDayShort(iso)
 }
 
 function time(iso: string) {
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime())
-    ? ''
-    : d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+  return istTime(iso)
 }
 
 function currentAcademicYearKey(now: Date = new Date()): string {
@@ -68,8 +69,12 @@ function currentAcademicYearKey(now: Date = new Date()): string {
     year: 'numeric',
     month: 'numeric',
   }).formatToParts(now)
-  const year = Number(parts.find((part) => part.type === 'year')?.value ?? now.getUTCFullYear())
-  const month = Number(parts.find((part) => part.type === 'month')?.value ?? now.getUTCMonth() + 1)
+  const year = Number(
+    parts.find((part) => part.type === 'year')?.value ?? now.getUTCFullYear(),
+  )
+  const month = Number(
+    parts.find((part) => part.type === 'month')?.value ?? now.getUTCMonth() + 1,
+  )
   const startYear = month >= 8 ? year : year - 1
   const endShort = String((startYear + 1) % 100).padStart(2, '0')
   return `${startYear}-${endShort}`
@@ -91,7 +96,9 @@ export default async function DashboardPage({
     await Promise.all([
       supabase
         .from('leave_balances')
-        .select('entitled_days, used_days, pending_days, carry_forward_days, academic_year')
+        .select(
+          'entitled_days, used_days, pending_days, carry_forward_days, academic_year',
+        )
         .eq('user_id', session.id)
         .eq('academic_year', currentAy)
         .maybeSingle(),
@@ -103,7 +110,9 @@ export default async function DashboardPage({
         .limit(5),
       supabase
         .from('leave_requests')
-        .select('id, ref, leave_type, starts_on, ends_on, total_days, status, applicant_id')
+        .select(
+          'id, ref, leave_type, starts_on, ends_on, total_days, status, applicant_id',
+        )
         .in('status', ['advisor_review', 'chair_review'])
         .order('submitted_at', { ascending: true })
         .limit(5),
@@ -164,21 +173,14 @@ export default async function DashboardPage({
           role="alert"
           className="border-l-2 border-warning bg-warning-soft/50 px-4 py-3 text-[12px] leading-relaxed text-warning"
         >
-          Your role does not have access to that page. If you believe this is a
-          mistake, contact the CQST office.
+          Your role does not have access to that page. If you believe this is a mistake,
+          contact the CQST office.
         </div>
       ) : null}
 
       <header className="flex flex-col gap-5 border-b border-line pb-7 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="text-stamp text-gold-700">
-            {new Date().toLocaleDateString('en-GB', {
-              weekday: 'long',
-              day: 'numeric',
-              month: 'long',
-              year: 'numeric',
-            })}
-          </p>
+          <p className="text-stamp text-gold-700">{istLongDate()}</p>
           <h1 className="mt-3 font-display text-3xl leading-tight text-ink sm:text-[34px]">
             {greeting()}, {session.fullName.split(' ')[0]}.
           </h1>
@@ -281,12 +283,15 @@ export default async function DashboardPage({
                     className="hairline flex flex-wrap items-center justify-between gap-3 rounded-sm bg-surface p-4"
                   >
                     <div className="min-w-0">
-                      <p className="font-mono text-[10px] text-ink-400">{row.ref ?? row.id.slice(0, 8)}</p>
+                      <p className="font-mono text-[10px] text-ink-400">
+                        {row.ref ?? row.id.slice(0, 8)}
+                      </p>
                       <p className="mt-1 text-[13px] font-medium text-ink">
                         {names.get(row.applicant_id) ?? 'Applicant'} · {row.leave_type}
                       </p>
                       <p className="tnum mt-0.5 text-[12px] text-ink-500">
-                        {day(row.starts_on)} – {day(row.ends_on)} · {Number(row.total_days)} d
+                        {day(row.starts_on)} – {day(row.ends_on)} ·{' '}
+                        {Number(row.total_days)} d
                       </p>
                     </div>
                     <StatusStamp variant={STAMP[row.status] ?? 'pending'}>
@@ -308,7 +313,10 @@ export default async function DashboardPage({
                   title="No requests yet"
                   description="Your leave requests will appear here."
                   action={
-                    <Link href="/leave/new" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+                    <Link
+                      href="/leave/new"
+                      className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                    >
                       New request
                     </Link>
                   }
@@ -347,17 +355,20 @@ export default async function DashboardPage({
                   No published events yet.
                 </p>
               ) : (
-                events.map((event) => (
-                  <EventRow
-                    key={event.id}
-                    day={day(event.starts_at).split(' ')[0] ?? ''}
-                    month={day(event.starts_at).split(' ')[1] ?? ''}
-                    title={event.title}
-                    kind={event.kind}
-                    time={time(event.starts_at)}
-                    venue={event.location ?? 'CQST'}
-                  />
-                ))
+                events.map((event) => {
+                  const parts = istDayMonth(event.starts_at)
+                  return (
+                    <EventRow
+                      key={event.id}
+                      day={parts.day}
+                      month={parts.month}
+                      title={event.title}
+                      kind={event.kind}
+                      time={time(event.starts_at)}
+                      venue={event.location ?? 'CQST'}
+                    />
+                  )
+                })
               )}
             </CardContent>
           </Card>

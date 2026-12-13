@@ -41,7 +41,6 @@ export interface AccessActor {
 }
 
 const EVERYONE: readonly RoleKey[] = [
-  'super_admin',
   'chair',
   'prof',
   'resources_manager',
@@ -58,8 +57,16 @@ const EVERYONE: readonly RoleKey[] = [
   'intern',
 ]
 
+/**
+ * Routes the platform administrator may open without an org relationship.
+ * The platform role is deliberately absent from the academic queues: it is not
+ * a data superuser (REQUIREMENTS §1) and reads org records only through the
+ * audited break-glass path (0054).
+ */
+const PORTAL: readonly RoleKey[] = [...EVERYONE, 'super_admin']
+
 const STAFF: readonly RoleKey[] = ['super_admin', 'chair', 'office']
-const ACADEMIC_STAFF: readonly RoleKey[] = ['super_admin', 'chair', 'prof', 'office']
+const ACADEMIC_STAFF: readonly RoleKey[] = ['chair', 'prof', 'office']
 
 export const ROUTE_ACCESS: readonly RouteRule[] = [
   // Leave: anyone may view their own record. Scholars and project staff raise
@@ -68,11 +75,11 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
   { prefix: '/leave', roles: EVERYONE },
 
   // Approvals: only people who can decide something.
-  { prefix: '/approvals', roles: ['prof', 'chair', 'office', 'super_admin'] },
+  { prefix: '/approvals', roles: ['prof', 'chair', 'office'] },
 
-  // Bills: scholars, project staff and faculty submit their own; office and
-  // super_admin may open /claims/new solely for proxy entry (`canRaiseFor`).
-  { prefix: '/claims/new', roles: ['phd', 'iphd', 'joint_phd', 'mtech', 'mtech_coursework', 'postdoc', 'project_staff', 'prof', 'office', 'super_admin'] },
+  // Bills: scholars, project staff and faculty submit their own; office may
+  // open /claims/new solely for proxy entry (`canRaiseFor`).
+  { prefix: '/claims/new', roles: ['phd', 'iphd', 'joint_phd', 'mtech', 'mtech_coursework', 'postdoc', 'project_staff', 'prof', 'office'] },
   { prefix: '/claims', roles: EVERYONE },
 
   // Meetings: staff call them; everyone sees the ones they are invited to.
@@ -83,24 +90,25 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
   { prefix: '/bookings/new', roles: EVERYONE },
   { prefix: '/bookings', roles: EVERYONE },
 
-  // Announcements: staff publish; everyone reads.
+  // Announcements: staff publish; everyone reads. The platform console
+  // publishes changelogs through its own action, not this composer.
   { prefix: '/announcements/new', roles: ACADEMIC_STAFF },
-  { prefix: '/announcements', roles: EVERYONE },
+  { prefix: '/announcements', roles: PORTAL },
 
   { prefix: '/calendar/new', roles: ACADEMIC_STAFF },
   { prefix: '/calendar', roles: EVERYONE },
-  { prefix: '/directory', roles: EVERYONE },
+  { prefix: '/directory', roles: PORTAL },
   { prefix: '/guide', roles: EVERYONE },
-  { prefix: '/settings', roles: EVERYONE },
-  { prefix: '/mfa', roles: EVERYONE },
-  { prefix: '/dashboard', roles: EVERYONE },
-  { prefix: '/profile', roles: EVERYONE },
+  { prefix: '/settings', roles: PORTAL },
+  { prefix: '/mfa', roles: PORTAL },
+  { prefix: '/dashboard', roles: PORTAL },
+  { prefix: '/profile', roles: PORTAL },
   { prefix: '/progress', roles: EVERYONE },
 
   // Project & group administration.
   { prefix: '/projects', roles: ACADEMIC_STAFF },
   { prefix: '/admin/groups', roles: ACADEMIC_STAFF },
-  { prefix: '/admin/committees', roles: ['super_admin', 'chair', 'office', 'prof'] },
+  { prefix: '/admin/committees', roles: ['chair', 'office', 'prof'] },
 
   // Tickets, resources, computation jobs, tasks & chat.
   { prefix: '/tickets', roles: EVERYONE },
@@ -147,7 +155,24 @@ export function canAccessPath(
   const rule = routeRuleFor(path)
   if (!rule) return true
 
-  if (roles.some((role) => rule.roles.includes(role))) return true
+  // Seat wins. Once the caller supplies the resolved seat flags, a global
+  // `office`/`chair` that no longer holds the live seat must not keep an
+  // authority route: the transferred-out holder's role row survives for the
+  // audit trail. A universal ("every signed-in member") rule still admits them
+  // as a member, so losing the seat does not lock them out of their own record.
+  const seatResolved =
+    typeof actor.isOrgOffice === 'boolean' || typeof actor.isOrgChair === 'boolean'
+  const universal = rule.roles.length >= EVERYONE.length
+  const effectiveRoles =
+    seatResolved && !universal
+      ? [
+          ...roles.filter((role) => role !== 'office' && role !== 'chair'),
+          ...(actor.isOrgOffice ? (['office'] as const) : []),
+          ...(actor.isOrgChair ? (['chair'] as const) : []),
+        ]
+      : roles
+
+  if (effectiveRoles.some((role) => rule.roles.includes(role))) return true
 
   // A live seat grants what its legacy global role granted on this route, and
   // only that. The route table, not the seat flag, decides whether a chair may

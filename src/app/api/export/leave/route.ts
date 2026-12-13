@@ -1,12 +1,19 @@
 import { z } from 'zod'
 
-import { hasAnyRole } from '@/lib/rbac'
-import { getSession } from '@/server/auth/session'
 import {
   buildLeaveExport,
   type LeaveExportResult,
   type LeaveExportRow,
 } from '@/server/actions/exports'
+import { exportErrorResponse, exportMetaHeaders } from '@/server/reports/export-guard'
+import {
+  currentQuarter,
+  ExportError,
+  exportTotalLabel,
+  quarterRange,
+  validateExportRange,
+  type ExportRange,
+} from '@/server/reports/export-safety'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -18,17 +25,25 @@ export const dynamic = 'force-dynamic'
  * it is a well-documented XML format that Excel, LibreOffice and Numbers open
  * natively, and it needs no dependency outside what the project already ships.
  *
- * Access is the same as `/admin`: office, chair and super admin only. The role
- * check happens here, before the service-role query inside `buildLeaveExport`.
+ * Authentication, AAL2, the seat check, the org scope and the range rules live
+ * inside `buildLeaveExport`: this module is only the transport. The builder is
+ * a `'use server'` function, so validating here alone would leave the action id
+ * open to a direct POST.
  */
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/
-
 const paramsSchema = z.object({
-  quarter: z.string().regex(/^[1-4]$/, 'Quarter must be 1–4.').optional(),
-  year: z.string().regex(/^\d{4}$/, 'Year must be four digits.').optional(),
+  quarter: z
+    .string()
+    .regex(/^[1-4]$/, 'Quarter must be 1–4.')
+    .optional(),
+  year: z
+    .string()
+    .regex(/^\d{4}$/, 'Year must be four digits.')
+    .optional(),
   from: z.string().optional(),
   to: z.string().optional(),
+  /** Org code or id; only needed by a platform admin naming a tenant. */
+  org: z.string().trim().max(64).optional(),
 })
 
 const COLUMNS = [
@@ -45,12 +60,6 @@ const COLUMNS = [
   { header: 'Submitted', width: 125 },
   { header: 'Decided', width: 125 },
 ] as const
-
-function isIsoDate(value: string): boolean {
-  if (!DATE.test(value)) return false
-  const date = new Date(`${value}T00:00:00Z`)
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
-}
 
 function escapeXml(value: string): string {
   return value
@@ -91,16 +100,10 @@ function rowCells(row: LeaveExportRow): string {
   ].join('')
 }
 
-function workbookXml(args: {
-  rows: readonly LeaveExportRow[]
-  totalDays: number
-  from: string
-  to: string
-}): string {
+function workbookXml(args: LeaveExportResult): string {
   const headerRow = COLUMNS.map((column) => textCell(column.header)).join('')
-  const totalLabel = `Total (${args.rows.length} record${args.rows.length === 1 ? '' : 's'})`
   const totalRow = [
-    textCell(totalLabel),
+    textCell(exportTotalLabel(args.meta)),
     ...Array.from({ length: 7 }, emptyCell),
     numberCell(args.totalDays),
     ...Array.from({ length: 3 }, emptyCell),
@@ -116,8 +119,8 @@ function workbookXml(args: {
   xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
   xmlns:html="http://www.w3.org/TR/REC-html40">
   <DocumentProperties xmlns="urn:schemas-microsoft-com:office:office">
-    <Title>CQST Leave Register ${escapeXml(args.from)} to ${escapeXml(args.to)}</Title>
-    <Author>CQST Portal, IIT Mandi</Author>
+    <Title>${escapeXml(`${args.meta.orgCode} Leave Register ${args.from} to ${args.to}`)}</Title>
+    <Author>${escapeXml(`${args.meta.orgCode} Portal, IIT Mandi`)}</Author>
     <Created>${new Date().toISOString()}</Created>
   </DocumentProperties>
   <ExcelWorkbook xmlns="urn:schemas-microsoft-com:office:excel">
@@ -177,52 +180,37 @@ function workbookXml(args: {
 </Workbook>`
 }
 
-function currentQuarter(): { quarter: number; year: number } {
-  const now = new Date()
-  return {
-    quarter: Math.floor(now.getUTCMonth() / 3) + 1,
-    year: now.getUTCFullYear(),
-  }
-}
+function requestedRange(params: z.infer<typeof paramsSchema>): {
+  range: ExportRange
+  fileLabel: string
+} {
+  const explicit = params.from !== undefined || params.to !== undefined
 
-function quarterRange(quarter: number, year: number): { from: string; to: string } {
-  const start = new Date(Date.UTC(year, (quarter - 1) * 3, 1))
-  const end = new Date(Date.UTC(year, quarter * 3, 0))
-  return {
-    from: start.toISOString().slice(0, 10),
-    to: end.toISOString().slice(0, 10),
+  if (explicit) {
+    if (!params.from || !params.to) {
+      throw new ExportError(
+        'Provide both `from` and `to` dates, or use quarter and year.',
+        400,
+      )
+    }
+    const range = validateExportRange(params.from, params.to)
+    return { range, fileLabel: `${range.from}-to-${range.to}` }
   }
+
+  const fallback = currentQuarter()
+  const quarter = params.quarter ? Number(params.quarter) : fallback.quarter
+  const year = params.year ? Number(params.year) : fallback.year
+  return { range: quarterRange(quarter, year), fileLabel: `Q${quarter}-${year}` }
 }
 
 export async function GET(request: Request): Promise<Response> {
-  const session = await getSession()
-
-  if (!session) {
-    return new Response('Sign in to export the leave register.', { status: 401 })
-  }
-
-  if (session.status === 'blocked' || session.status === 'suspended') {
-    return new Response('This account cannot export records.', { status: 403 })
-  }
-
-  if (session.mfaRequired && session.aal !== 'aal2') {
-    return new Response('Complete two-factor authentication before exporting.', {
-      status: 403,
-    })
-  }
-
-  if (!hasAnyRole(session.roles, ['super_admin', 'chair', 'office'])) {
-    return new Response('Only the office, chair or a super admin may export leave records.', {
-      status: 403,
-    })
-  }
-
   const url = new URL(request.url)
   const parsed = paramsSchema.safeParse({
     quarter: url.searchParams.get('quarter') ?? undefined,
     year: url.searchParams.get('year') ?? undefined,
     from: url.searchParams.get('from') ?? undefined,
     to: url.searchParams.get('to') ?? undefined,
+    org: url.searchParams.get('org') ?? undefined,
   })
 
   if (!parsed.success) {
@@ -231,57 +219,32 @@ export async function GET(request: Request): Promise<Response> {
     })
   }
 
-  let from: string
-  let to: string
+  let range: ExportRange
   let fileLabel: string
-
-  const hasExplicitRange =
-    parsed.data.from !== undefined || parsed.data.to !== undefined
-
-  if (hasExplicitRange) {
-    if (!parsed.data.from || !parsed.data.to) {
-      return new Response('Provide both `from` and `to` dates, or use quarter and year.', {
-        status: 400,
-      })
-    }
-    if (!isIsoDate(parsed.data.from) || !isIsoDate(parsed.data.to)) {
-      return new Response('Dates must be valid ISO YYYY-MM-DD values.', { status: 400 })
-    }
-    if (parsed.data.from > parsed.data.to) {
-      return new Response('`from` must be on or before `to`.', { status: 400 })
-    }
-
-    from = parsed.data.from
-    to = parsed.data.to
-    fileLabel = `${from}-to-${to}`
-  } else {
-    const fallback = currentQuarter()
-    const quarter = parsed.data.quarter ? Number(parsed.data.quarter) : fallback.quarter
-    const year = parsed.data.year ? Number(parsed.data.year) : fallback.year
-    const range = quarterRange(quarter, year)
-
-    from = range.from
-    to = range.to
-    fileLabel = `Q${quarter}-${year}`
+  try {
+    const resolved = requestedRange(parsed.data)
+    range = resolved.range
+    fileLabel = resolved.fileLabel
+  } catch (error) {
+    return exportErrorResponse(error, 'Invalid export range.')
   }
 
   let exportData: LeaveExportResult
   try {
-    exportData = await buildLeaveExport({ from, to })
+    exportData = await buildLeaveExport({ ...range, org: parsed.data.org })
   } catch (error) {
-    console.error('leave export failed', error)
-    return new Response('The export could not be built.', { status: 500 })
+    return exportErrorResponse(error, 'The leave register could not be built.')
   }
 
-  const xml = workbookXml(exportData)
-
-  return new Response(xml, {
+  return new Response(workbookXml(exportData), {
     status: 200,
     headers: {
       'content-type': 'application/vnd.ms-excel; charset=utf-8',
       'content-disposition': `attachment; filename="cqst-leave-${fileLabel}.xls"`,
-      'cache-control': 'no-store, max-age=0',
+      'cache-control': 'private, no-store',
       'x-content-type-options': 'nosniff',
+      'x-robots-tag': 'noindex, nofollow',
+      ...exportMetaHeaders(exportData.meta),
     },
   })
 }

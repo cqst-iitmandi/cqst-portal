@@ -30,9 +30,12 @@ describe('route access', () => {
     expect(canAccessPath(['chair'], '/approvals')).toBe(true)
   })
 
-  it('keeps super_admin out of /leave/new while allowing /approvals', () => {
+  it('keeps super_admin out of /leave/new and the academic queue', () => {
     expect(canAccessPath(['super_admin'], '/leave/new')).toBe(false)
-    expect(canAccessPath(['super_admin'], '/approvals')).toBe(true)
+    expect(canAccessPath(['super_admin'], '/approvals')).toBe(false)
+    // The platform role keeps the portal surfaces it needs, not org records.
+    expect(canAccessPath(['super_admin'], '/dashboard')).toBe(true)
+    expect(canAccessPath(['super_admin'], '/admin/platform')).toBe(true)
   })
 
   it('lets a professor raise their own leave, routed to the office and chair', () => {
@@ -57,10 +60,10 @@ describe('route access', () => {
     expect(canAccessPath(['project_staff'], '/admin')).toBe(false)
   })
 
-  it('allows proxy entry on /claims/new for office and super_admin while barring self-claims', () => {
+  it('allows proxy entry on /claims/new for office while barring self-claims and the platform role', () => {
     expect(canAccessPath(['office'], '/claims')).toBe(true)
     expect(canAccessPath(['office'], '/claims/new')).toBe(true)
-    expect(canAccessPath(['super_admin'], '/claims/new')).toBe(true)
+    expect(canAccessPath(['super_admin'], '/claims/new')).toBe(false)
     expect(canAccessPath(['chair'], '/claims/new')).toBe(false)
     expect(canAccessPath(['phd'], '/claims/new')).toBe(true)
     expect(canAccessPath(['mtech'], '/claims/new')).toBe(true)
@@ -68,7 +71,7 @@ describe('route access', () => {
     expect(canAccessPath(['prof'], '/claims/new')).toBe(true)
   })
 
-  it('allows every signed-in role to access /mfa, /settings, and /guide', () => {
+  it('allows every signed-in role to access /mfa and /settings', () => {
     for (const role of [
       'super_admin',
       'chair',
@@ -80,17 +83,24 @@ describe('route access', () => {
     ] as const) {
       expect(canAccessPath([role], '/mfa')).toBe(true)
       expect(canAccessPath([role], '/settings')).toBe(true)
-      expect(canAccessPath([role], '/guide')).toBe(true)
     }
+    // The guide surfaces are academic: the platform role has no relationship.
+    expect(canAccessPath(['prof'], '/guide')).toBe(true)
+    expect(canAccessPath(['super_admin'], '/guide')).toBe(false)
   })
 
-  it('restricts /meetings/new, /announcements/new, /calendar/new, and /projects to academic/admin staff', () => {
-    for (const staff of ['super_admin', 'chair', 'prof', 'office'] as const) {
+  it('restricts /meetings/new, /announcements/new, /calendar/new, and /projects to academic staff', () => {
+    for (const staff of ['chair', 'prof', 'office'] as const) {
       expect(canAccessPath([staff], '/meetings/new')).toBe(true)
       expect(canAccessPath([staff], '/announcements/new')).toBe(true)
       expect(canAccessPath([staff], '/calendar/new')).toBe(true)
       expect(canAccessPath([staff], '/projects')).toBe(true)
     }
+
+    // The platform super_admin does not inherit academic surfaces.
+    expect(canAccessPath(['super_admin'], '/meetings/new')).toBe(false)
+    expect(canAccessPath(['super_admin'], '/announcements/new')).toBe(false)
+    expect(canAccessPath(['super_admin'], '/projects')).toBe(false)
 
     for (const scholar of ['phd', 'mtech', 'project_staff'] as const) {
       expect(canAccessPath([scholar], '/meetings/new')).toBe(false)
@@ -177,6 +187,16 @@ describe('org seat route access', () => {
     expect(canAccessPath([], '/admin', { isOrgOffice: false, isOrgChair: false })).toBe(
       false,
     )
+  })
+
+  it('denies a transferred-out holder whose global role survived the transfer', () => {
+    // The seat moved; `user_roles.office` stays for the audit trail. The session
+    // resolves `isOrgOffice: false`, which must beat the stale role key.
+    const staleOffice = { isOrgOffice: false, isOrgChair: false } as const
+    for (const path of ['/admin', '/admin/users/new', '/approvals'] as const) {
+      expect(canAccessPath(['office'], path, staleOffice), path).toBe(false)
+    }
+    expect(canAccessPath(['office'], '/leave', staleOffice)).toBe(true) // own record only
   })
 })
 

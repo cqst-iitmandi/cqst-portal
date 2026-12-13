@@ -1,12 +1,12 @@
 import QRCode from 'qrcode'
 
-import { claimPeople } from '@/components/claims/data'
+import { claimPeople, listClaimApprovals } from '@/components/claims/data'
 import { day } from '@/components/claims/format'
 import { env } from '@/lib/env'
 import { getActiveOrg } from '@/lib/org'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
-import { buildClaimRecordDocument } from '@/server/reports/claim'
+import { buildClaimRecordDocument, claimApprovalRole } from '@/server/reports/claim'
 import { renderReportPdf } from '@/server/reports/pdf'
 
 export const runtime = 'nodejs'
@@ -30,7 +30,7 @@ export async function GET(
   const { data: claim } = await supabase
     .from('claims')
     .select(
-      'id, ref, kind, scheme, title, purpose, incurred_on, total_amount, status, submitted_at, decided_at, decided_by, decision_note, claimant_id, raised_by',
+      'id, ref, kind, scheme, title, purpose, incurred_on, total_amount, status, submitted_at, decided_at, decided_by, decision_note, claimant_id, raised_by, route, attempt',
     )
     .eq('id', id)
     .maybeSingle()
@@ -41,7 +41,7 @@ export async function GET(
 
   const org = await getActiveOrg()
 
-  const [{ data: items }, people] = await Promise.all([
+  const [{ data: items }, people, approvals] = await Promise.all([
     supabase
       .from('claim_items')
       .select('description, category, amount')
@@ -53,11 +53,17 @@ export async function GET(
         (p): p is string => typeof p === 'string',
       ),
     ),
+    listClaimApprovals(supabase, claim.id),
   ])
 
   const claimant = people.get(claim.claimant_id)
-  const decider = claim.decided_by ? people.get(claim.decided_by) : null
   const raiser = claim.raised_by ? people.get(claim.raised_by) : null
+
+  // The guide's name is evidence, not a guess: it comes from the guide stage's
+  // recorded approval. A claim that no guide has recommended prints a dash.
+  const guideApproval = approvals.find(
+    (approval) => claimApprovalRole(claim.route, approval.stage) === 'guide',
+  )
 
   const verifyUrl = `${env.appUrl}/claims/${claim.id}`
   const qrPng = await QRCode.toBuffer(verifyUrl, {
@@ -80,18 +86,29 @@ export async function GET(
       submittedAt: claim.submitted_at ? day(claim.submitted_at) : '—',
       totalAmount: Number(claim.total_amount),
       decidedAt: claim.decided_at ? day(claim.decided_at) : null,
-      decidedBy: decider?.fullName ?? null,
+      decidedBy: claim.decided_by ? (people.get(claim.decided_by)?.fullName ?? null) : null,
       decisionNote: claim.decision_note,
     },
     claimant: {
       name: claimant?.fullName ?? 'Member',
       programme: claimant?.roleTitle ?? null,
+      advisorName: guideApproval?.approverName ?? null,
     },
     items: (items ?? []).map((item) => ({
       description: item.description,
       category: item.category,
       amount: Number(item.amount),
     })),
+    approvals: approvals.map((approval) => ({
+      stage: approval.stage,
+      role: claimApprovalRole(claim.route, approval.stage),
+      decision: approval.decision,
+      actorName: approval.approverName,
+      actorTitle: approval.approverTitle,
+      decidedAt: day(approval.decidedAt),
+      comments: approval.comments,
+    })),
+    attempt: claim.attempt,
     verifyUrl,
     orgCode: org?.code ?? null,
     orgName: org?.name ?? null,

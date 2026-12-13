@@ -27,7 +27,7 @@ import { insertNotifications } from './recipient-policy'
 export const CHANGELOG_KIND = 'changelog'
 
 const PAGE = 1000
-const CHUNK = 500
+const CHUNK = 100
 
 export interface ChangelogNotificationInput {
   announcementId: string

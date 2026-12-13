@@ -41,7 +41,10 @@ const MAX_PDF_BYTES = 10 * 1024 * 1024
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 
 const REPORT_WINDOW_CLOSED_MESSAGE =
-  'The DC/APC report window is closed or frozen for this scholar. The CQST office must reopen it before a report can be submitted or decided.'
+  'The DC/APC report window is closed for this scholar. A new report can be submitted once the CQST office opens the window.'
+
+const REPORT_FROZEN_MESSAGE =
+  'Progress reports are frozen for this scholar. The CQST office must clear the freeze before a report can be submitted, corrected or decided.'
 
 /**
  * The scholar's DC/APC cycle, read from Postgres (0046). An unapplied helper
@@ -56,6 +59,22 @@ async function reportWindowOpen(
     p_scholar: scholarId,
   })
   return error ? true : data !== false
+}
+
+/**
+ * A freeze stops every write. The yearly DC/APC window only stops a *new*
+ * submission: a report already filed must still be decided after the cycle
+ * closes (0055, audit H3). This asks the freeze question alone.
+ */
+async function reportFrozen(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  scholarId: string,
+): Promise<boolean> {
+  const { data, error } = await supabase.rpc('is_frozen', {
+    p_module: 'reports',
+    p_user: scholarId,
+  })
+  return error ? false : data === true
 }
 
 function todayISO(): string {
@@ -394,14 +413,14 @@ export async function decideProgressReportAction(
   const supabase = await createClient()
   const { data: report } = await supabase
     .from('scholar_progress_reports')
-    .select('id, scholar_id, period_label, status, guide_id')
+    .select('id, scholar_id, period_label, status, guide_id, attempt')
     .eq('id', parsed.data.reportId)
     .maybeSingle()
 
   if (!report) return { ok: false, message: 'That report is not available to you.' }
 
-  if (!(await reportWindowOpen(supabase, report.scholar_id))) {
-    return { ok: false, message: REPORT_WINDOW_CLOSED_MESSAGE }
+  if (await reportFrozen(supabase, report.scholar_id)) {
+    return { ok: false, message: REPORT_FROZEN_MESSAGE }
   }
 
   const actorIsGuide = await isAdvisorOf(session.id, report.scholar_id)
@@ -421,29 +440,58 @@ export async function decideProgressReportAction(
 
   const note = parsed.data.note.length > 0 ? parsed.data.note : null
   const approved = parsed.data.decision === 'approved'
+  const decidedAt = new Date().toISOString()
+
+  // The trail row is the evidence; the report update follows it, and a failed
+  // update removes its own row (mirrors `decideClaim`).
+  const { data: trail, error: trailError } = await supabase
+    .from('progress_report_decisions')
+    .insert({
+      report_id: report.id,
+      actor_id: session.id,
+      decision: parsed.data.decision,
+      note,
+      attempt: report.attempt ?? 1,
+      decided_at: decidedAt,
+    })
+    .select('id')
+    .single()
+
+  if (trailError || !trail) {
+    return {
+      ok: false,
+      message: databaseMessage(trailError, 'The decision could not be recorded.'),
+    }
+  }
 
   const { data: updated, error } = await supabase
     .from('scholar_progress_reports')
     .update({
       status: parsed.data.decision,
-      guide_id: actorIsGuide ? session.id : (report.guide_id ?? null),
+      // The assigned guide stays on the report; the actor is recorded
+      // separately, so an office decision no longer inherits the guide's name.
+      decided_by: session.id,
+      decided_at: decidedAt,
+      returned_at: approved ? null : decidedAt,
       guide_note: note,
-      approved_at: approved ? new Date().toISOString() : null,
+      approved_at: approved ? decidedAt : null,
     })
     .eq('id', report.id)
     .eq('status', 'submitted')
     .select('id')
 
-  if (error) {
-    return {
-      ok: false,
-      message: databaseMessage(error, 'The decision could not be saved.'),
+  if (error || !updated || updated.length === 0) {
+    try {
+      const admin = createAdminClient()
+      await admin.from('progress_report_decisions').delete().eq('id', trail.id)
+    } catch {
+      // The report did not move; the message below is still accurate.
     }
-  }
-  if (!updated || updated.length === 0) {
     return {
       ok: false,
-      message: 'That report changed while you were looking. Refresh and try again.',
+      message: error
+        ? databaseMessage(error, 'The decision could not be saved.')
+        : 'That report changed while you were looking. Refresh and try again.',
     }
   }
 
@@ -472,6 +520,197 @@ export async function decideProgressReportAction(
     message: approved
       ? 'Report approved. The committee has been emailed the review link.'
       : 'Report returned to the scholar with your note.',
+  }
+}
+
+// ── Correct and resubmit ────────────────────────────────────────────────────
+
+const resubmitSchema = z.object({
+  reportId: z.uuid('Choose a valid report.'),
+  summary: z
+    .string()
+    .trim()
+    .min(10, 'Write at least a sentence of progress.')
+    .max(20_000),
+})
+
+/**
+ * The scholar's half of the return loop (0055, audit H4).
+ *
+ * A returned report used to be terminal: only the guide/office could update the
+ * row, and there was no second submit. The scholar may now correct the summary
+ * and replace the PDF, which puts the report back to `submitted` as a new
+ * attempt. The assigned guide is left untouched and is told it is waiting.
+ */
+export async function resubmitProgressReportAction(
+  formData: FormData,
+): Promise<ProgressActionResult> {
+  const session = await getSession()
+  if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only an active account can resubmit a report.' }
+  }
+  if (!hasAnyRole(session.roles, PROGRESS_SCHOLAR_ROLES)) {
+    return { ok: false, message: 'Only the scholar resubmits their report.' }
+  }
+
+  const parsed = resubmitSchema.safeParse({
+    reportId: formData.get('reportId'),
+    summary: formData.get('summary'),
+  })
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the form.' }
+  }
+
+  const document = formData.get('document')
+  const file = document instanceof File && document.size > 0 ? document : null
+  if (file && file.size > MAX_PDF_BYTES) {
+    return { ok: false, message: 'The PDF must be 10 MB or smaller.' }
+  }
+
+  let buffer: Buffer | null = null
+  if (file) {
+    buffer = Buffer.from(await file.arrayBuffer())
+    if (!isPdf(buffer)) {
+      return { ok: false, message: 'The attachment must be a PDF.' }
+    }
+  }
+
+  const supabase = await createClient()
+  const { data: report } = await supabase
+    .from('scholar_progress_reports')
+    .select('id, scholar_id, status, attempt, file_path, period_label')
+    .eq('id', parsed.data.reportId)
+    .maybeSingle()
+
+  if (!report || report.scholar_id !== session.id) {
+    return { ok: false, message: 'That report could not be found.' }
+  }
+  if (report.status !== 'returned') {
+    return { ok: false, message: 'Only a returned report can be corrected and resubmitted.' }
+  }
+  if (await reportFrozen(supabase, session.id)) {
+    return { ok: false, message: REPORT_FROZEN_MESSAGE }
+  }
+
+  const admin = createAdminClient()
+  let storagePath: string | null = null
+
+  if (buffer) {
+    storagePath = `progress/${session.id}/${randomUUID()}.pdf`
+    const { error: uploadError } = await admin.storage
+      .from('documents')
+      .upload(storagePath, buffer, { contentType: 'application/pdf', upsert: false })
+
+    if (uploadError) {
+      return { ok: false, message: 'The PDF could not be uploaded. Try again.' }
+    }
+  }
+
+  const now = new Date().toISOString()
+  const nextAttempt = (report.attempt ?? 1) + 1
+
+  const { data: updated, error } = await supabase
+    .from('scholar_progress_reports')
+    .update({
+      summary: parsed.data.summary,
+      status: 'submitted',
+      attempt: nextAttempt,
+      resubmitted_at: now,
+      returned_at: null,
+      decided_by: null,
+      decided_at: null,
+      approved_at: null,
+      ...(storagePath ? { file_path: storagePath } : {}),
+    })
+    .eq('id', report.id)
+    .eq('scholar_id', session.id)
+    .eq('status', 'returned')
+    .eq('attempt', report.attempt ?? 1)
+    .select('id')
+
+  if (error || !updated || updated.length === 0) {
+    if (storagePath) {
+      await admin.storage.from('documents').remove([storagePath])
+    }
+    return {
+      ok: false,
+      message: 'The report changed while resubmitting. Reload and try again.',
+    }
+  }
+
+  if (storagePath && report.file_path && report.file_path !== storagePath) {
+    try {
+      await admin.storage.from('documents').remove([report.file_path])
+    } catch {
+      // An orphan object is harmless; the report no longer references it.
+    }
+  }
+
+  await writeAudit(session, 'progress.resubmit', report.id, {
+    status: report.status,
+    attempt: String(report.attempt ?? 1),
+  }, {
+    status: 'submitted',
+    attempt: String(nextAttempt),
+  })
+
+  const guide = await currentGuide(session.id)
+  if (guide) {
+    const link = `${env.appUrl.replace(/\/+$/, '')}/progress?scholar=${session.id}`
+    const text = [
+      `Dear ${guide.full_name},`,
+      '',
+      `${session.fullName} corrected and resubmitted the progress report for ${report.period_label} (attempt ${nextAttempt}).`,
+      '',
+      'Open the report in the portal to approve it or return it with a note.',
+      link,
+      '',
+      'CQST, IIT Mandi',
+    ].join('\n')
+
+    const html = brandedEmail(
+      `<p>Dear ${escapeHtml(guide.full_name)},</p>
+<p><strong>${escapeHtml(session.fullName)}</strong> corrected and resubmitted the progress report for <strong>${escapeHtml(report.period_label)}</strong> (attempt ${nextAttempt}).</p>
+<p>Open the report in the portal to approve it or return it with a note.</p>`,
+      {
+        eyebrow: 'Progress report resubmitted',
+        action: { label: 'Open progress reports', url: link },
+      },
+    )
+
+    try {
+      const { data: guideProfile } = await admin
+        .from('profiles')
+        .select('email')
+        .eq('id', guide.id)
+        .maybeSingle()
+
+      if (guideProfile?.email) {
+        await queueAndSendEmail({
+          to: [{ email: guideProfile.email, name: guide.full_name }],
+          subject: `CQST — corrected progress report from ${session.fullName}`,
+          text,
+          html,
+          template: 'progress.submit',
+          entityType: 'progress_report',
+          entityId: report.id,
+        })
+      }
+    } catch (error_) {
+      console.error('progress resubmission email failed:', error_)
+    }
+  }
+
+  revalidatePath('/progress')
+  revalidatePath('/admin/committees')
+
+  return {
+    ok: true,
+    message: guide
+      ? `Report resubmitted to ${guide.full_name}.`
+      : 'Report resubmitted. No academic guide is recorded yet, so the office will route it.',
+    id: report.id,
   }
 }
 

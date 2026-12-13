@@ -67,6 +67,21 @@ export function eventToItem(row: CalendarEventRow): CalendarItem {
   }
 }
 
+/**
+ * A draft event is only ever shown to the person who wrote it, and it must not
+ * look like a live entry: different source, dashed block and a "Draft" tag.
+ */
+export function eventDraftToItem(row: CalendarEventRow): CalendarItem {
+  const item = eventToItem(row)
+
+  return {
+    ...item,
+    source: 'event-draft',
+    detail: ['Draft', eventKindLabel(row.kind), row.location].filter(Boolean).join(' · '),
+    private: true,
+  }
+}
+
 export function meetingToItem(
   row: CalendarMeetingRow,
   roomName: string | null,

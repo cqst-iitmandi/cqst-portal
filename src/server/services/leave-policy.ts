@@ -58,7 +58,7 @@ const SCHOLAR_ROLES: readonly RoleKey[] = [
   'postdoc',
   'project_staff',
 ]
-const STAFF_FACULTY_ROLES: readonly RoleKey[] = ['prof', 'office']
+const STAFF_FACULTY_ROLES: readonly RoleKey[] = ['prof', 'office', 'chair']
 
 /**
  * Types offered on new requests. Mirrors `leave_types` in `0015` and
@@ -324,7 +324,7 @@ export type ApprovalStage = (typeof APPROVAL_STAGES)[number]
 
 export interface ChainStage {
   stage: ApprovalStage
-  role: 'advisor' | 'office' | 'chair'
+  role: 'advisor' | 'office' | 'chair' | 'project'
   label: string
 }
 
@@ -1028,6 +1028,13 @@ export const leaveRequestSchema = z
     destination: z.string().trim().max(200).optional(),
     contactDuringLeave: z.string().trim().max(200).optional(),
     taDutyHeld: z.boolean().default(false),
+    taSupervisorId: z
+      .string()
+      .regex(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+        'Choose the TA supervisor from the directory.',
+      )
+      .optional(),
     taSupervisorName: z.string().trim().max(160).optional(),
     taArrangement: z.string().trim().max(500).optional(),
     apcDcNote: z.string().trim().max(500).optional(),
@@ -1035,7 +1042,7 @@ export const leaveRequestSchema = z
     fitnessCertificateSubmitted: z.boolean().default(false),
     emergencyException: z.boolean().default(false),
     emergencyReason: z.string().trim().max(500).optional(),
-    priorSanctionAcknowledged: z.boolean().default(true),
+    priorSanctionAcknowledged: z.boolean().default(false),
   })
   .strict()
   .superRefine((data, ctx) => {

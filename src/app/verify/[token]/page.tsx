@@ -42,6 +42,7 @@ interface ApprovalChainRow {
   decided_at: string
   signature_hash: string
   prev_chain_hash: string | null
+  request_digest: string | null
 }
 
 /**
@@ -112,12 +113,14 @@ function recomputeApprovalChain(
       row.comments ?? '',
       formatUtcMicroseconds(row.decided_at),
     ]
-    if (prev !== null) {
-      parts.push(prev)
-    }
 
-    const expected = sha256Hex(parts.join('|'))
-    if (expected !== row.signature_hash) {
+    // v2 (0058) signs the decided content digest; v1 is accepted so historical
+    // rows written before the digest existed still verify.
+    const trailing = prev !== null ? [prev] : []
+    const expectedV2 = sha256Hex([...parts, row.request_digest ?? '', ...trailing].join('|'))
+    const expectedV1 = sha256Hex([...parts, ...trailing].join('|'))
+
+    if (expectedV2 !== row.signature_hash && expectedV1 !== row.signature_hash) {
       return {
         seal: 'MISMATCH',
         headHash: rows.at(-1)?.signature_hash ?? null,
@@ -191,7 +194,7 @@ export default async function PublicVerifyLeavePage({
     admin
       .from('leave_approvals')
       .select(
-        'id, request_id, stage, attempt, approver_id, decision, comments, decided_at, signature_hash, prev_chain_hash',
+        'id, request_id, stage, attempt, approver_id, decision, comments, decided_at, signature_hash, prev_chain_hash, request_digest',
       )
       .eq('request_id', record.id)
       .order('seq', { ascending: true })

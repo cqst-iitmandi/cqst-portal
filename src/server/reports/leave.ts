@@ -28,10 +28,17 @@ export interface LeaveReportApplicant {
   programme?: string | null
   department?: string | null
   advisorName?: string | null
+  projectLeadName?: string | null
   fundingSource?: string | null
   joinedOn?: string | null
   email?: string | null
 }
+
+/** The person the printed form describes; drives the field and signature blocks. */
+export type LeaveApplicantKind = 'scholar' | 'project_staff' | 'faculty' | 'office' | 'chair'
+
+/** The decided chain: single-stage PI, office -> chair, or guide -> chair. */
+export type LeaveChainKind = 'project_lead' | 'faculty' | 'guide_chair'
 
 export interface LeaveReportApproval {
   stage: number
@@ -73,10 +80,14 @@ export interface LeaveReportRecord {
   emergencyException: boolean
   emergencyReason: string | null
   priorSanctionAcknowledged: boolean
+  /** Weekend/holiday days the office exempted from quota. */
+  exemptDays?: number
   submittedAt: string
   decidedAt: string | null
   sanctioningAuthority: string
   countsAgainstQuota: boolean
+  /** Request-level content seal written at submission (0058). */
+  integrityHash?: string | null
 }
 
 export interface LeaveProxyNote {
@@ -104,6 +115,17 @@ export interface LeaveRecordInput {
   chainHead?: string | null
   chainValid?: boolean | null
   proxy?: LeaveProxyNote | null
+  /** Who the form is for; defaults to a scholar. */
+  applicantKind?: LeaveApplicantKind
+  /** The chain that was decided; defaults from `applicantKind`. */
+  chainKind?: LeaveChainKind
+  /** Recorded TA supervisor/incharge concurrence, when one exists. */
+  taConcurrence?: {
+    personName: string
+    decision: string
+    recordedAt: string
+    comments?: string | null
+  } | null
 }
 
 const DASH = '—'
@@ -142,6 +164,11 @@ export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocumen
   const org = orgBranding(input.orgCode)
   const orgName = input.orgName?.trim() || orgDisplayName(org.code)
   const deanSanctioned = input.sanctioningAuthorityKind === 'dean_academics'
+  const applicantKind: LeaveApplicantKind = input.applicantKind ?? 'scholar'
+  const chainKind: LeaveChainKind =
+    input.chainKind ?? (applicantKind === 'project_staff' ? 'project_lead' : 'guide_chair')
+  const singleStage = chainKind === 'project_lead'
+  const isChairApplicant = applicantKind === 'chair'
 
   const currentAttempt = approvals.filter(
     (approval) => approval.stage > 0 && approval.stage <= 2,
@@ -149,16 +176,32 @@ export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocumen
   const stageOne = currentAttempt.find((approval) => approval.stage === 1) ?? null
   const stageTwo = currentAttempt.find((approval) => approval.stage === 2) ?? null
 
+  const applicantLabel = applicantKind === 'scholar' ? 'Name of student' : 'Name of applicant'
+
   const applicantFields: ReportField[] = [
-    { label: 'Name of student', value: applicant.name },
+    { label: applicantLabel, value: applicant.name },
     { label: 'Roll number', value: value(applicant.rollNumber) },
-    { label: 'Programme', value: value(applicant.programme) },
+    { label: 'Programme / designation', value: value(applicant.programme) },
     { label: 'School / Department', value: value(applicant.department) },
-    { label: 'Thesis advisor (guide)', value: value(applicant.advisorName) },
+  ]
+
+  if (chainKind === 'project_lead') {
+    applicantFields.push({
+      label: 'Project PI (final authority)',
+      value: value(applicant.projectLeadName ?? stageOne?.approverName),
+    })
+  } else if (chainKind === 'guide_chair') {
+    applicantFields.push({
+      label: 'Thesis advisor (guide)',
+      value: value(applicant.advisorName),
+    })
+  }
+
+  applicantFields.push(
     { label: 'Funding source', value: value(applicant.fundingSource) },
     { label: 'Date of joining', value: value(applicant.joinedOn) },
     { label: 'Institute email', value: value(applicant.email) },
-  ]
+  )
 
   const leaveFields: ReportField[] = [
     { label: 'Leave applied for', value: record.leaveType },
@@ -167,7 +210,10 @@ export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocumen
     { label: 'To', value: record.endsOn },
     { label: 'Total days', value: pluralDays(record.totalDays) },
     { label: 'Half-day marks', value: halfDayMarks(record) },
-    { label: 'Sanctioning authority', value: record.sanctioningAuthority },
+    {
+      label: 'Sanctioning authority',
+      value: singleStage ? 'Project PI — final decision' : record.sanctioningAuthority,
+    },
     {
       label: 'Quota',
       value: record.countsAgainstQuota
@@ -175,6 +221,13 @@ export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocumen
         : 'Separate pool — does not deduct from Personal Leave',
     },
   ]
+
+  if ((record.exemptDays ?? 0) > 0) {
+    leaveFields.push({
+      label: 'Weekend / holiday exemption',
+      value: `${record.exemptDays} day(s) excluded from the chargeable total by the office`,
+    })
+  }
 
   const contactFields: ReportField[] = [
     {
@@ -201,6 +254,9 @@ export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocumen
   ])
 
   const signatureHash = stageTwo?.signatureHash ?? stageOne?.signatureHash ?? null
+  const chairEndorsed =
+    stageTwo !== null && ['approved', 'active', 'completed'].includes(record.status)
+
   const chairSignature = stageTwo
     ? {
         name: stageTwo.approverName,
@@ -209,32 +265,78 @@ export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocumen
       }
     : {
         name: 'Pending sanction',
-        detail: `Chairperson, ${org.shortName}`,
+        detail: singleStage
+          ? 'No chair stage on this route'
+          : `Chairperson, ${org.shortName}`,
       }
+
+  const stageOneSignature: ReportSignature = singleStage
+    ? {
+        title: 'Project PI — final decision',
+        name: stageOne?.approverName ?? applicant.projectLeadName ?? 'Pending',
+        detail: stageOne
+          ? `${stageOne.decision.toUpperCase()} · ${stageOne.decidedAt}`
+          : 'Signature & date',
+        ...(stageOne?.signatureHash
+          ? { signature: stageOne.signatureHash.slice(0, 12) }
+          : {}),
+      }
+    : chainKind === 'faculty'
+      ? {
+          title: 'Office verification',
+          name: stageOne?.approverName ?? `${org.shortName} Office`,
+          detail: stageOne
+            ? `${stageOne.decision.toUpperCase()} · ${stageOne.decidedAt}`
+            : 'Signature & date',
+          ...(stageOne?.signatureHash
+            ? { signature: stageOne.signatureHash.slice(0, 12) }
+            : {}),
+        }
+      : {
+          title: 'Thesis Advisor',
+          name: stageOne?.approverName ?? applicant.advisorName ?? 'Pending',
+          detail: stageOne
+            ? `${stageOne.decision.toUpperCase()} · ${stageOne.decidedAt}`
+            : 'Signature & date',
+          ...(stageOne?.signatureHash
+            ? { signature: stageOne.signatureHash.slice(0, 12) }
+            : {}),
+        }
 
   const signatures: ReportSignature[] = [
     {
-      title: 'Student / Applicant',
+      title: applicantKind === 'scholar' ? 'Student / Applicant' : 'Applicant',
       name: applicant.name,
       detail: `${value(applicant.rollNumber)} · ${value(applicant.programme)}`,
     },
-    {
-      title: 'Thesis Advisor',
-      name: stageOne?.approverName ?? applicant.advisorName ?? 'Pending',
-      detail: stageOne
-        ? `${stageOne.decision.toUpperCase()} · ${stageOne.decidedAt}`
-        : 'Signature & date',
-      ...(stageOne?.signatureHash
-        ? { signature: stageOne.signatureHash.slice(0, 12) }
-        : {}),
-    },
+    stageOneSignature,
+    ...(singleStage
+      ? []
+      : [
+          {
+            title: isChairApplicant
+              ? 'Institute sanction recorded (out of scope)'
+              : chairEndorsed
+                ? `Chairperson, ${org.shortName}`
+                : `Chairperson, ${org.shortName} (pending)`,
+            name: chairSignature.name,
+            detail: chairSignature.detail,
+            ...(chairSignature.signature
+              ? { signature: chairSignature.signature }
+              : {}),
+          } satisfies ReportSignature,
+        ]),
     {
       title: 'Teaching Assistant Supervisor',
       name: record.taDutyHeld
-        ? (record.taSupervisorName ?? 'Supervisor')
+        ? (input.taConcurrence?.personName ??
+          record.taSupervisorName ??
+          'Supervisor')
         : 'Not applicable',
       detail: record.taDutyHeld
-        ? (record.taArrangement ?? 'Concurrence recorded')
+        ? input.taConcurrence
+          ? `${input.taConcurrence.decision.toUpperCase()} · ${input.taConcurrence.recordedAt}`
+          : 'Concurrence pending — not a decision stage'
         : 'No TA duty held for this period',
     },
   ]
@@ -321,9 +423,16 @@ export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocumen
     },
   ]
 
+  const formTitle =
+    applicantKind === 'scholar'
+      ? 'Leave Form for M.S./Ph.D. Scholars'
+      : applicantKind === 'project_staff'
+        ? 'Leave Form for Project Staff'
+        : 'Leave Form for Faculty and Staff'
+
   return {
     reference: record.reference,
-    formTitle: 'Leave Form for M.S./Ph.D. Scholars',
+    formTitle,
     subtitle: `${orgName} — official leave application and decision record`,
     orgName,
     ordinance: 'Ordinance Ref. IITMandi/Acad/Notf./2022/4706-13',
@@ -336,8 +445,15 @@ export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocumen
       { label: 'Days', value: String(record.totalDays) },
       {
         label: 'Chain',
-        value: input.chainValid === false ? 'Mismatch' : 'Portal ledger',
+        value: singleStage
+          ? 'Project PI — final'
+          : isChairApplicant
+            ? 'Office → institute sanction (out of scope)'
+            : 'Guide/office → chair',
       },
+      ...(record.integrityHash
+        ? [{ label: 'Request seal', value: `seal:${record.integrityHash.slice(0, 12)}` }]
+        : []),
     ],
     sections,
     signatures,
@@ -357,24 +473,34 @@ export function buildLeaveRecordDocument(input: LeaveRecordInput): ReportDocumen
           name: `${org.shortName} Office`,
           detail: 'Signature & date',
         },
-        {
-          title: record.sanctioningAuthority.includes('Dean')
-            ? `Chairperson, ${org.shortName} (endorse & forward)`
-            : `Chairperson, ${org.shortName} (sanction)`,
-          name: chairSignature.name,
-          detail: chairSignature.detail,
-          ...(chairSignature.signature ? { signature: chairSignature.signature } : {}),
-        },
+        ...(singleStage
+          ? []
+          : [
+              {
+                title: isChairApplicant
+                  ? 'Institute sanction recorded (out of scope)'
+                  : record.sanctioningAuthority.includes('Dean')
+                    ? `Chairperson, ${org.shortName} (endorse & forward)`
+                    : `Chairperson, ${org.shortName} (sanction)`,
+                name: chairSignature.name,
+                detail: chairSignature.detail,
+                ...(chairSignature.signature
+                  ? { signature: chairSignature.signature }
+                  : {}),
+              } satisfies ReportSignature,
+            ]),
       ],
       note: record.taDutyHeld
-        ? 'TA duty concurrence is recorded separately and does not replace the advisor recommendation.'
+        ? 'TA duty concurrence is recorded separately and does not replace the guide/PI recommendation or the chair decision.'
         : undefined,
     },
-    ...(deanSanctioned
+    ...(deanSanctioned && chairEndorsed
       ? {
           externalSanction: {
             title: 'Dean (Academics)',
-            note: 'Chair endorsement recorded; institute sanction pending/attached. The platform records the chair\u2019s endorsement and does not model the external authority.',
+            note: isChairApplicant
+              ? 'The Chairperson\u2019s own leave is outside the chair\u2019s authority. The platform records the office verification and the institute sanction reference; the Dean (Academics) remains the external sanctioning authority.'
+              : 'Chair endorsement recorded; institute sanction pending/attached. The platform records the chair\u2019s endorsement and does not model the external authority.',
           },
         }
       : {}),

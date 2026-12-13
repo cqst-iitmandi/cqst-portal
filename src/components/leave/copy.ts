@@ -47,7 +47,7 @@ export const LEAVE_COPY = {
   proxyLabel: 'Raised on behalf',
   approvalsTitle: 'Approvals',
   approvalsIntro:
-    'Every request is recommended at the first stage and decided or forwarded by the Chairperson. Actions taken here are signed into the hash chain.',
+    'Each request shows the authority that actually decides it: a project PI closes in one stage, a guide or the office recommends and the Chairperson decides, and the Chairperson’s own leave is recorded as an out-of-scope institute sanction. Actions taken here are signed into the hash chain.',
   decideApprove: 'Approve',
   decideReturn: 'Return for correction',
   decideReject: 'Reject',
@@ -102,7 +102,11 @@ export function leaveTypeLabel(key: string): string {
 
 export function sanctioningAuthorityLabel(
   authority: SanctioningAuthority | string,
+  applicantIsChair = false,
 ): string {
+  if (applicantIsChair) {
+    return 'Dean (Academics) — out of scope; institute sanction recorded by the office'
+  }
   return authority === 'dean_academics'
     ? 'Dean (Academics) — endorsed & forwarded via Chairperson, CQST'
     : 'Chairperson, CQST'

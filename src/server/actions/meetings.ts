@@ -17,7 +17,13 @@ import type { BookingWindow } from '@/server/services/booking-policy'
 /**
  * Meetings: called by academic staff, answered by invitees.
  *
- * RLS already restricts `meetings_insert` to prof/chair/office/super_admin and
+ * The meeting, its optional hall hold and its invitee list are written by one
+ * security-definer function (`app.create_meeting`, 0059), so a crash can never
+ * leave a hold with no meeting. The hold follows the same authority as a
+ * booking: the office, chair and super admin hold the room directly, while a
+ * professor's hold is `requested` until the office confirms it.
+ *
+ * RLS still restricts `meetings_insert` to prof/chair/office/super_admin and
  * `meeting_invitees_respond` to the invitee's own row. The checks below repeat
  * that so a blocked action fails with a sentence instead of a silent zero-row
  * update.
@@ -70,6 +76,29 @@ function isHttpUrl(value: string): boolean {
     return url.protocol === 'http:' || url.protocol === 'https:'
   } catch {
     return false
+  }
+}
+
+interface CreateMeetingPayload {
+  id: string
+  ref: string | null
+  room_hold_status: 'requested' | 'confirmed' | null
+}
+
+/** Narrow the RPC's `jsonb` reply without trusting its shape. */
+function readMeetingPayload(value: unknown): CreateMeetingPayload | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const id = record['id']
+  if (typeof id !== 'string') return null
+
+  const ref = record['ref']
+  const hold = record['room_hold_status']
+  return {
+    id,
+    ref: typeof ref === 'string' ? ref : null,
+    room_hold_status:
+      hold === 'requested' || hold === 'confirmed' ? hold : null,
   }
 }
 
@@ -172,7 +201,6 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
     }
   }
 
-  let roomBookingId: string | null = null
   let roomName: string | null = null
 
   if (parsed.data.roomId) {
@@ -188,15 +216,18 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
 
     roomName = room.name
 
+    // The same conflict read the booking action uses, through the directory
+    // view, so a pre-flight answer and the insert error agree. The exclusion
+    // constraint still holds the final word.
     const horizonStart = new Date(start - EXISTING_WINDOW_MS).toISOString()
     const horizonEnd = new Date(end + EXISTING_WINDOW_MS).toISOString()
 
     const [{ data: bookings }, { data: blocks }] = await Promise.all([
       supabase
-        .from('hall_bookings')
+        .from('hall_booking_directory')
         .select('id, room_id, starts_at, ends_at, status, title, ref')
         .eq('room_id', room.id)
-        .in('status', ['requested', 'confirmed', 'completed'])
+        .in('status', ['requested', 'confirmed'])
         .lt('starts_at', horizonEnd)
         .gt('ends_at', horizonStart),
       supabase
@@ -239,137 +270,68 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
         message: `${verdict.message ?? 'That room is taken.'} Pick another time or hold the meeting online.`,
       }
     }
-
-    const decidedAt = new Date().toISOString()
-
-    // Every caller of a meeting is academic staff or the office, so the room
-    // hold follows the hall policy: staff bookings are confirmed on creation.
-    let { data: booking, error: bookingError } = await supabase
-      .from('hall_bookings')
-      .insert({
-        room_id: room.id,
-        requested_by: session.id,
-        title: parsed.data.title,
-        purpose: 'Meeting',
-        starts_at: new Date(start).toISOString(),
-        ends_at: new Date(end).toISOString(),
-        status: 'confirmed',
-        decided_by: session.id,
-        decided_at: decidedAt,
-      })
-      .select('id')
-      .single()
-
-    // Pre-migration fallback: if the insert policy still insists on
-    // `status = 'requested'`, keep the meeting bookable as a request.
-    if (bookingError?.code === '42501') {
-      const retry = await supabase
-        .from('hall_bookings')
-        .insert({
-          room_id: room.id,
-          requested_by: session.id,
-          title: parsed.data.title,
-          purpose: 'Meeting',
-          starts_at: new Date(start).toISOString(),
-          ends_at: new Date(end).toISOString(),
-          status: 'requested',
-        })
-        .select('id')
-        .single()
-      booking = retry.data
-      bookingError = retry.error
-    }
-
-    if (bookingError || !booking) {
-      if (bookingError?.code === '23P01') {
-        return {
-          ok: false,
-          message: 'That room was booked or blocked for the selected window. Pick another time.',
-        }
-      }
-      if (bookingError?.code === '42501') {
-        return {
-          ok: false,
-          message:
-            'The room could not be held for this meeting. Pick another time or hold it online.',
-        }
-      }
-      console.error('createMeeting room booking failed', bookingError?.message)
-      return { ok: false, message: 'The room booking for this meeting could not be saved.' }
-    }
-
-    roomBookingId = booking.id
   }
 
-  const { data: meeting, error } = await supabase
-    .from('meetings')
-    .insert({
-      title: parsed.data.title,
-      agenda: parsed.data.agenda ?? null,
-      room_id: parsed.data.roomId ?? null,
-      join_url: parsed.data.joinUrl ?? null,
-      starts_at: new Date(start).toISOString(),
-      ends_at: new Date(end).toISOString(),
-      status: 'scheduled',
-      called_by: session.id,
-      room_booking_id: roomBookingId,
-    })
-    .select('id, ref')
-    .single()
+  // One transaction: hold, meeting and invitees.
+  const { data, error } = await supabase.rpc('create_meeting', {
+    p_title: parsed.data.title,
+    p_agenda: parsed.data.agenda ?? null,
+    p_starts_at: new Date(start).toISOString(),
+    p_ends_at: new Date(end).toISOString(),
+    p_room_id: parsed.data.roomId ?? null,
+    p_join_url: parsed.data.joinUrl ?? null,
+    p_invitees: guestIds,
+  })
 
-  if (error || !meeting) {
-    if (roomBookingId) {
-      await supabase
-        .from('hall_bookings')
-        .update({ status: 'cancelled' })
-        .eq('id', roomBookingId)
+  if (error) {
+    if (error.code === '23P01') {
+      return {
+        ok: false,
+        message:
+          'That room was booked or blocked for the selected window. Pick another time.',
+      }
     }
-    if (error?.code === '42501') {
-      return { ok: false, message: 'You are not permitted to call a meeting.' }
+    if (error.code === '42501' || error.code === '28000') {
+      return {
+        ok: false,
+        message:
+          'The room could not be held for this meeting. Pick another time or hold it online.',
+      }
     }
-    console.error('createMeeting failed', error?.message)
+    if (error.code === '22023') {
+      return { ok: false, message: error.message }
+    }
+    console.error('createMeeting failed', error.message)
     return { ok: false, message: 'The meeting could not be saved. Try again.' }
   }
 
-  if (guestIds.length > 0) {
-    const { error: inviteError } = await supabase
-      .from('meeting_invitees')
-      .insert(guestIds.map((userId) => ({ meeting_id: meeting.id, user_id: userId })))
-
-    if (inviteError) {
-      // Do not leave a meeting with a half-written guest list. RLS has no delete
-      // policy on meetings, but the caller may cancel their own row.
-      console.error('createMeeting invitees failed', inviteError.message)
-      await supabase.from('meetings').update({ status: 'cancelled' }).eq('id', meeting.id)
-      if (roomBookingId) {
-        await supabase
-          .from('hall_bookings')
-          .update({ status: 'cancelled' })
-          .eq('id', roomBookingId)
-      }
-      return {
-        ok: false,
-        message: 'The invitees could not be saved. The meeting was withdrawn.',
-      }
-    }
+  const meeting = readMeetingPayload(data)
+  if (!meeting) {
+    console.error('createMeeting returned an unexpected payload')
+    return { ok: false, message: 'The meeting could not be saved. Try again.' }
   }
 
-  if (roomBookingId) revalidatePath('/bookings')
+  revalidatePath('/bookings')
   revalidatePath('/meetings')
   revalidatePath('/calendar')
 
-  // Invitees hear about the meeting once it and its guest list exist.
+  // Invitees hear about the meeting once it and its guest list exist. The room
+  // is only described as booked when the hold really is confirmed; otherwise
+  // the mail says the room is still a request, which is the truth for a
+  // professor's meeting.
   try {
     const invitees = await profileRecipients(guestIds)
     const caller = await profileRecipient(session.id)
-    const meetingRef = meeting.ref ?? null
     const when = new Date(start).toLocaleString('en-IN', {
       timeZone: 'Asia/Kolkata',
       dateStyle: 'medium',
       timeStyle: 'short',
     })
+    const holdConfirmed = meeting.room_hold_status === 'confirmed'
     const where = roomName
-      ? `Room: ${roomName}`
+      ? holdConfirmed
+        ? `Room: ${roomName} (held for this meeting)`
+        : `Room requested: ${roomName}. The office confirms the room separately.`
       : parsed.data.joinUrl
         ? 'The meeting is online; the join link is on the meeting page.'
         : null
@@ -379,11 +341,11 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
         email: recipient.email,
         name: recipient.name,
       })),
-      subject: meetingRef
-        ? `[CQST/${meetingRef}] Meeting invitation`
+      subject: meeting.ref
+        ? `[CQST/${meeting.ref}] Meeting invitation`
         : '[CQST] Meeting invitation',
       eyebrow: 'Meeting invitation',
-      reference: meetingRef,
+      reference: meeting.ref,
       paragraphs: [
         `${caller?.name ?? 'A CQST member'} called "${parsed.data.title}" for ${when} IST.`,
         ...(where ? [where] : []),
@@ -490,37 +452,33 @@ export async function cancelMeeting(id: string): Promise<ActionResult> {
     return { ok: false, message: 'Only a scheduled meeting can be cancelled.' }
   }
 
-  const { data, error } = await supabase
-    .from('meetings')
-    .update({ status: 'cancelled' })
-    .eq('id', id)
-    .eq('status', 'scheduled')
-    .select('id')
+  // The meeting and its hall hold are cancelled in one transaction, so the room
+  // is released reliably. If the hold cannot be released the whole call rolls
+  // back and the caller is told, rather than a cancelled meeting keeping the
+  // hall blocked for ever.
+  const { error } = await supabase.rpc('cancel_meeting', { p_meeting_id: id })
 
   if (error) {
+    if (error.code === 'P0002') {
+      return { ok: false, message: 'That meeting could not be found.' }
+    }
+    if (error.code === '42501') {
+      return { ok: false, message: 'You cannot cancel this meeting.' }
+    }
+    if (error.code === '22023') {
+      return { ok: false, message: 'Only a scheduled meeting can be cancelled.' }
+    }
     console.error('cancelMeeting failed', error.message)
-    return { ok: false, message: 'The meeting could not be cancelled. Try again.' }
-  }
-
-  if (!data || data.length === 0) {
-    return { ok: false, message: 'This meeting was already closed.' }
-  }
-
-  // The hall hold is a separate row. Leaving it confirmed blocks the room for
-  // ever, so cancel it in the same action.
-  if (meeting.room_booking_id) {
-    const { error: bookingError } = await supabase
-      .from('hall_bookings')
-      .update({ status: 'cancelled' })
-      .eq('id', meeting.room_booking_id)
-      .in('status', ['requested', 'confirmed'])
-    if (bookingError) {
-      console.error('cancelMeeting booking release failed', bookingError.message)
+    return {
+      ok: false,
+      message:
+        'The meeting and its room hold could not be cancelled together. Nothing was changed; try again.',
     }
   }
 
   revalidatePath('/meetings')
   revalidatePath(`/meetings/${id}`)
+  revalidatePath('/bookings')
   revalidatePath('/calendar')
 
   // Everyone on the guest list (and the caller, if someone else cancelled).

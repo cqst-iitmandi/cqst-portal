@@ -11,7 +11,7 @@ export const metadata: Metadata = { title: 'Book the hall' }
 
 const LOOKAHEAD_DAYS = 90
 const DAY_MS = 24 * 60 * 60 * 1000
-const AUTO_CONFIRM = ['prof', 'chair', 'office', 'super_admin'] as const
+const AUTO_CONFIRM = ['chair', 'office', 'super_admin'] as const
 
 function instantOrUndefined(value: string | undefined): string | undefined {
   if (!value) return undefined
@@ -42,7 +42,7 @@ export default async function NewBookingPage({
       supabase
         .from('hall_booking_directory')
         .select('id, room_id, starts_at, ends_at, status, title, ref')
-        .in('status', ['requested', 'confirmed', 'completed'])
+        .in('status', ['requested', 'confirmed'])
         .gte('ends_at', from)
         .lt('starts_at', to),
       supabase

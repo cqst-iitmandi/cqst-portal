@@ -8,6 +8,7 @@ import {
   NOTIFICATION_CATEGORIES,
   NOTIFICATION_URGENCIES,
   isChangelogEventKey,
+  isNotificationEventKey,
   nextDigestSlot,
   type CategoryPreference,
   type NotificationCategory,
@@ -52,6 +53,9 @@ const MAX_PAGE_SIZE = 100
 
 /** Policy §5: one event never fans out to more than 500 recipients. */
 const MAX_NOTIFICATION_RECIPIENTS = 500
+
+/** PostgREST `in.(...)` chunks, so a 500-id list stays under the URL limit. */
+const RECIPIENT_CHUNK = 100
 
 const FILTER_VALUES = ['all', 'unread', ...NOTIFICATION_CATEGORIES] as const
 const filterSchema = z.enum(FILTER_VALUES)
@@ -236,11 +240,38 @@ export async function updateNotificationPreferences(
     }
   })
 
-  const { error } = await supabase
-    .from('notification_preferences')
-    .upsert(rows, { onConflict: 'user_id,category' })
+  // A row means an **explicit** choice. Saving the form unchanged must not turn
+  // the documented default (notably `digest = true`) into consent for platform
+  // changelog mail, so a category left at every default is deleted instead of
+  // upserted. `hasPreference` in the policy engine then stays meaningful.
+  const explicit = rows.filter(
+    (row) =>
+      row.in_app !== DEFAULT_PREFERENCE.in_app ||
+      row.push !== DEFAULT_PREFERENCE.push ||
+      row.email !== DEFAULT_PREFERENCE.email ||
+      row.digest !== DEFAULT_PREFERENCE.digest,
+  )
+  const defaulted = rows
+    .filter((row) => !explicit.includes(row))
+    .map((row) => row.category)
 
-  if (error) return { ok: false, message: error.message }
+  if (defaulted.length > 0) {
+    const { error } = await supabase
+      .from('notification_preferences')
+      .delete()
+      .eq('user_id', session.id)
+      .in('category', defaulted)
+
+    if (error) return { ok: false, message: error.message }
+  }
+
+  if (explicit.length > 0) {
+    const { error } = await supabase
+      .from('notification_preferences')
+      .upsert(explicit, { onConflict: 'user_id,category' })
+
+    if (error) return { ok: false, message: error.message }
+  }
 
   revalidatePath('/settings')
   revalidatePath('/notifications')
@@ -340,6 +371,13 @@ export async function createNotificationsForRecipients(
     }
   }
 
+  if (!isNotificationEventKey(parsed.data.eventKey)) {
+    return {
+      ok: false,
+      message: 'That notification event is not one the portal recognises.',
+    }
+  }
+
   const recipients = [...new Set(parsed.data.recipients)]
   if (recipients.length > MAX_NOTIFICATION_RECIPIENTS) {
     return {
@@ -348,9 +386,52 @@ export async function createNotificationsForRecipients(
     }
   }
 
+  // Validate the caller-supplied list against real, active accounts before
+  // writing rows. A forged UUID, a cross-org id or a suspended account is
+  // rejected rather than silently stamped with the actor's org (audit 06 M12).
+  const admin = createAdminClient()
+  const orgByRecipient = new Map<string, string | null>()
+  const inactive = new Set<string>()
+
+  for (let index = 0; index < recipients.length; index += RECIPIENT_CHUNK) {
+    const batch = recipients.slice(index, index + RECIPIENT_CHUNK)
+    const { data, error } = await admin
+      .from('profiles')
+      .select('id, org_id, status')
+      .in('id', batch)
+
+    if (error) return { ok: false, message: error.message }
+
+    for (const profile of data ?? []) {
+      orgByRecipient.set(profile.id, profile.org_id)
+      if (profile.status !== 'active') inactive.add(profile.id)
+    }
+  }
+
+  const unknown = recipients.filter((id) => !orgByRecipient.has(id))
+  if (unknown.length > 0) {
+    return { ok: false, message: 'Some recipients are not portal accounts.' }
+  }
+
+  if (inactive.size > 0) {
+    return { ok: false, message: 'Only active accounts can receive a notification.' }
+  }
+
+  if (!session.isSuperAdmin) {
+    const foreign = recipients.filter(
+      (id) => orgByRecipient.get(id) !== session.orgId,
+    )
+    if (foreign.length > 0) {
+      return {
+        ok: false,
+        message: 'A notification cannot be sent to a member of another centre.',
+      }
+    }
+  }
+
   const rows = recipients.map((userId) => ({
     user_id: userId,
-    org_id: session.orgId,
+    org_id: orgByRecipient.get(userId) ?? session.orgId,
     event_key: parsed.data.eventKey,
     category: parsed.data.category,
     urgency: parsed.data.urgency,
@@ -361,14 +442,16 @@ export async function createNotificationsForRecipients(
     record_id: parsed.data.recordId ?? null,
   }))
 
-  const admin = createAdminClient()
+  let inserted = 0
   for (let index = 0; index < rows.length; index += MAX_NOTIFICATION_RECIPIENTS) {
     const chunk = rows.slice(index, index + MAX_NOTIFICATION_RECIPIENTS)
-    const { error } = await admin
+    const { data, error } = await admin
       .from('notifications')
       .upsert(chunk, { onConflict: 'user_id,event_key', ignoreDuplicates: true })
+      .select('id')
 
     if (error) return { ok: false, message: error.message }
+    inserted += data?.length ?? 0
   }
 
   // A changelog is in-app for everyone and email only for an explicit digest
@@ -387,5 +470,9 @@ export async function createNotificationsForRecipients(
   }
 
   revalidatePath('/notifications')
-  return { ok: true, inserted: rows.length, message: 'Notification sent.' }
+  return {
+    ok: true,
+    inserted,
+    message: inserted === rows.length ? 'Notification sent.' : 'Notification sent to new recipients only.',
+  }
 }

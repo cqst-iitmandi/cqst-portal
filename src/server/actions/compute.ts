@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 
+import { istStamp, parseIstLocalInput } from '@/lib/datetime'
 import { hasAnyRole } from '@/lib/rbac'
 import { createClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
@@ -20,9 +21,24 @@ const submitJobSchema = z.object({
   title: z.string().trim().min(3).max(200),
   commandSummary: z.string().trim().min(3).max(2000),
   resourceId: z.string().regex(UUID).optional(),
-  cpuCores: z.coerce.number().int().min(1).max(96, 'Max 96 CPU cores (75% fair-use cap on 128 threads).').default(8),
-  gpuCount: z.coerce.number().int().min(0).max(1, 'This workstation has 1 NVIDIA RTX A1000 (8 GB).').default(0),
-  memoryGb: z.coerce.number().int().min(1).max(22, 'Max 22 GB RAM (75% fair-use cap on 30 GiB).').default(8),
+  cpuCores: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(96, 'Max 96 CPU cores (75% fair-use cap on 128 threads).')
+    .default(8),
+  gpuCount: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(1, 'This workstation has 1 NVIDIA RTX A1000 (8 GB).')
+    .default(0),
+  memoryGb: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(22, 'Max 22 GB RAM (75% fair-use cap on 30 GiB).')
+    .default(8),
   estimatedHours: z.coerce.number().positive().max(720).default(2),
   priority: z.enum(['low', 'normal', 'high']).default('normal'),
 })
@@ -30,8 +46,16 @@ const submitJobSchema = z.object({
 const scheduleJobSchema = z.object({
   jobId: z.string().regex(UUID),
   status: z.enum(['queued', 'scheduled', 'running', 'completed', 'failed', 'cancelled']),
-  scheduledStart: z.string().optional(),
-  scheduledEnd: z.string().optional(),
+  // `datetime-local` values are the centre's wall clock; parse them as IST so a
+  // "09:00" schedule dispatches at 09:00 IST (audit 08 §4).
+  scheduledStart: z
+    .string()
+    .refine((v) => parseIstLocalInput(v) !== null, 'Invalid scheduled start.')
+    .optional(),
+  scheduledEnd: z
+    .string()
+    .refine((v) => parseIstLocalInput(v) !== null, 'Invalid scheduled end.')
+    .optional(),
   managerNote: z.string().trim().max(1000).optional(),
 })
 
@@ -45,7 +69,10 @@ export async function submitComputeJobAction(
 
   const parsed = submitJobSchema.safeParse(input)
   if (!parsed.success) {
-    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Invalid job parameters.' }
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? 'Invalid job parameters.',
+    }
   }
 
   const supabase = await createClient()
@@ -122,12 +149,19 @@ export async function updateComputeJobAction(
   if (!isManager && parsed.data.status !== 'cancelled') {
     return {
       ok: false,
-      message: 'Only a Resources Manager or Super Admin can schedule or update compute jobs.',
+      message:
+        'Only a Resources Manager or Super Admin can schedule or update compute jobs.',
     }
   }
 
   const supabase = await createClient()
   const nowIso = new Date().toISOString()
+  const scheduledStartIso = parsed.data.scheduledStart
+    ? parseIstLocalInput(parsed.data.scheduledStart)
+    : null
+  const scheduledEndIso = parsed.data.scheduledEnd
+    ? parseIstLocalInput(parsed.data.scheduledEnd)
+    : null
 
   const { data: job } = await supabase
     .from('compute_jobs')
@@ -144,12 +178,8 @@ export async function updateComputeJobAction(
     .from('compute_jobs')
     .update({
       status: parsed.data.status,
-      scheduled_start: parsed.data.scheduledStart
-        ? new Date(parsed.data.scheduledStart).toISOString()
-        : undefined,
-      scheduled_end: parsed.data.scheduledEnd
-        ? new Date(parsed.data.scheduledEnd).toISOString()
-        : undefined,
+      scheduled_start: scheduledStartIso ?? undefined,
+      scheduled_end: scheduledEndIso ?? undefined,
       assigned_manager: isManager ? session.id : undefined,
       manager_note: parsed.data.managerNote ?? undefined,
       started_at: parsed.data.status === 'running' ? nowIso : undefined,
@@ -173,8 +203,10 @@ export async function updateComputeJobAction(
       const submitter = await profileRecipient(job.submitted_by)
       const refLabel = job.ref ?? job.id.slice(0, 8).toUpperCase()
       const schedule =
-        parsed.data.scheduledStart || parsed.data.scheduledEnd
-          ? `Scheduled window: ${parsed.data.scheduledStart ?? 'as set'} to ${parsed.data.scheduledEnd ?? 'as set'} IST.`
+        scheduledStartIso || scheduledEndIso
+          ? `Scheduled window: ${
+              scheduledStartIso ? istStamp(scheduledStartIso) : 'as set'
+            } to ${scheduledEndIso ? istStamp(scheduledEndIso) : 'as set'} IST.`
           : null
 
       await sendPortalEmail({
@@ -185,7 +217,9 @@ export async function updateComputeJobAction(
         paragraphs: [
           `Your compute job "${job.title}" is now ${parsed.data.status}.`,
           ...(schedule ? [schedule] : []),
-          ...(parsed.data.managerNote ? [`Manager note: ${parsed.data.managerNote}`] : []),
+          ...(parsed.data.managerNote
+            ? [`Manager note: ${parsed.data.managerNote}`]
+            : []),
         ],
         action: { label: 'Open compute queue', path: '/compute' },
         template: 'compute-status',
@@ -204,9 +238,8 @@ export async function updateComputeJobAction(
       .eq('id', parsed.data.jobId)
       .maybeSingle()
     if (job) {
-      const { dispatchToPueue, runnerAccountForRoles } = await import(
-        '@/server/services/compute-runner'
-      )
+      const { dispatchToPueue, runnerAccountForRoles } =
+        await import('@/server/services/compute-runner')
 
       // The runner identity is derived from the submitter's live roles. The
       // stored column is not trusted: a submitter could otherwise edit it and
@@ -279,9 +312,8 @@ export async function cancelComputeJobAction(
   if (error) return { ok: false, message: error.message }
 
   if (job.ref) {
-    const { killPueueTask, runnerAccountForRoles } = await import(
-      '@/server/services/compute-runner'
-    )
+    const { killPueueTask, runnerAccountForRoles } =
+      await import('@/server/services/compute-runner')
     const { data: roles } = await supabase
       .from('user_roles')
       .select('role_key')
@@ -340,9 +372,8 @@ export async function readComputeJobLogAction(
     return { ok: false, message: 'You can only read the log of your own job.' }
   }
 
-  const { readPueueLog, runnerAccountForRoles } = await import(
-    '@/server/services/compute-runner'
-  )
+  const { readPueueLog, runnerAccountForRoles } =
+    await import('@/server/services/compute-runner')
   const { data: roles } = await supabase
     .from('user_roles')
     .select('role_key')

@@ -19,6 +19,14 @@ export interface AccountCapabilities {
 export interface AdminActorShape {
   id: string
   roles: readonly RoleKey[]
+  /**
+   * Live office seat in the actor's active org (or the legacy bridge). When
+   * present it is authoritative: a stale global `office` role with a live seat
+   * held by someone else answers false and must be denied.
+   */
+  isOrgOffice?: boolean
+  /** Live chair seat in the actor's active org (or the legacy bridge). */
+  isOrgChair?: boolean
 }
 
 export interface AdminTargetShape {

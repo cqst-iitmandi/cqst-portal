@@ -17,6 +17,12 @@ export default async function NewClaimPage() {
 
   const supabase = await createClient()
   let people: Array<{ id: string; full_name: string; email: string }> = []
+  let windowOpen = true
+
+  if (canSelfSubmit) {
+    const { data } = await supabase.rpc('claim_window_open', { p_user: session.id })
+    windowOpen = data !== false
+  }
 
   if (canRaiseFor && session.status === 'active') {
     const { data } = await supabase
@@ -58,11 +64,23 @@ export default async function NewClaimPage() {
           Your account is not active, so new claims cannot be submitted.
         </p>
       ) : (
-        <ClaimForm
-          canRaiseFor={canRaiseFor}
-          requireOnBehalfOf={requireOnBehalfOf}
-          people={people}
-        />
+        <>
+          {!windowOpen ? (
+            <p
+              role="note"
+              className="border-l-2 border-warning bg-warning-soft/50 px-4 py-3 text-[12px] leading-relaxed text-warning"
+            >
+              The yearly contingency window is closed. A bill can still be submitted;
+              a contingency claim waits for the CQST office to open the window.
+              Decisions on claims already submitted are not affected.
+            </p>
+          ) : null}
+          <ClaimForm
+            canRaiseFor={canRaiseFor}
+            requireOnBehalfOf={requireOnBehalfOf}
+            people={people}
+          />
+        </>
       )}
     </div>
   )

@@ -575,7 +575,10 @@ export async function updateNotificationPreferences(
  * is one line.
  */
 export async function signOutEverywhereAction(): Promise<void> {
-  await requirePageAccess('/settings')
+  const session = await requirePageAccess('/settings')
+  const { deletePushSubscriptionsForUser } = await import('@/server/push/send')
+  await deletePushSubscriptionsForUser(session.id)
+
   const supabase = await createClient()
   await supabase.auth.signOut({ scope: 'global' })
   redirect('/login')

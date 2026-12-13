@@ -18,6 +18,11 @@ export const CALENDAR_SOURCE_STYLES: Record<
     dot: 'bg-ink',
     rule: 'border-l-ink',
   },
+  'event-draft': {
+    block: 'border border-dashed border-ink-300 bg-surface text-ink-500 hover:border-ink-400',
+    dot: 'border border-dashed border-ink-400 bg-surface',
+    rule: 'border-l-ink-300',
+  },
   meeting: {
     block: 'border border-gold bg-gold-50 text-ink hover:border-gold-600',
     dot: 'border border-gold bg-gold',

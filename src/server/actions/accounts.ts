@@ -4,12 +4,14 @@ import { z } from 'zod'
 
 import { env, isEmailDomainAllowed } from '@/lib/env'
 import { escapeHtml } from '@/lib/escape-html'
+import { orgMemberTypeForRole } from '@/lib/onboarding'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
-import { isPrivileged, isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
+import { isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
 import { canCreateRole } from '@/components/admin/permissions'
 import { getEmailProvider } from '@/server/email'
 import { normalizeActionLink } from '@/server/email/action-link'
 import { portalAccessHtml, portalAccessText } from '@/server/email/access-hint'
+import { canManageOrg, hasRequiredAal } from '@/server/auth/authority'
 import { requirePageAccess } from '@/server/auth/guard'
 import type { SessionUser } from '@/server/auth/session'
 
@@ -22,21 +24,15 @@ import type { SessionUser } from '@/server/auth/session'
 
 export type ActionResult = { ok: true; message?: string } | { ok: false; message: string }
 
-const ADMIN_ROLES: RoleKey[] = ['super_admin', 'office', 'chair']
-
-type SessionWithMfa = SessionUser & {
-  aal?: 'aal1' | 'aal2' | null
-  mfaRequired?: boolean
-}
-
-async function hasRequiredAal(session: SessionWithMfa): Promise<boolean> {
-  if (session.mfaRequired !== undefined) {
-    return !(session.mfaRequired && session.aal !== 'aal2')
-  }
-  if (!isPrivileged(session.roles)) return true
-  const supabase = await createClient()
-  const { data } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
-  return data?.currentLevel === 'aal2'
+/** Roles that decide the account-creation ceiling for a seat-only actor. */
+function creationAuthorityRoles(session: SessionUser): RoleKey[] {
+  if (session.roles.includes('super_admin')) return session.roles
+  // A live seat carries its own rank even when the person's portal role is
+  // lower: a seat-only office may create scholar accounts, a seat-only chair
+  // may create professor and office accounts.
+  if (session.isOrgChair) return ['chair']
+  if (session.isOrgOffice) return ['office']
+  return session.roles
 }
 
 const createSchema = z.object({
@@ -55,11 +51,11 @@ export async function createAccount(input: unknown): Promise<ActionResult> {
     return { ok: false, message: 'Your account is not active.' }
   }
 
-  if (!session.roles.some((role) => ADMIN_ROLES.includes(role))) {
+  if (!canManageOrg(session)) {
     return { ok: false, message: 'You cannot create accounts.' }
   }
 
-  if (isPrivileged(session.roles) && !(await hasRequiredAal(session))) {
+  if (!hasRequiredAal(session)) {
     return {
       ok: false,
       message: 'Complete two-factor authentication (AAL2) before creating accounts.',
@@ -90,7 +86,7 @@ export async function createAccount(input: unknown): Promise<ActionResult> {
         message: 'Confirm that you intend to create another super administrator.',
       }
     }
-  } else if (!canCreateRole(session.roles, role)) {
+  } else if (!canCreateRole(creationAuthorityRoles(session), role)) {
     return {
       ok: false,
       message: 'Your role cannot create an account with that role. Accounts are created below your own rank.',
@@ -105,6 +101,30 @@ export async function createAccount(input: unknown): Promise<ActionResult> {
   }
 
   const admin = createAdminClient()
+
+  // The account belongs to the org whose console created it. A platform
+  // super_admin has no org of their own, so fall back to CQST (the only seeded
+  // org). `org_id` is written explicitly: with no `auth.uid()` the column
+  // default would resolve to CQST regardless of the caller.
+  //
+  // A second super_admin stays a platform account: no membership and a NULL
+  // home org, which is what `app.active_org_id()` needs to keep it outside the
+  // org plane (0045 §5).
+  const platformAccount = role === 'super_admin'
+  let orgId = session.orgId
+  if (!platformAccount && !orgId) {
+    const { data: cqst } = await admin
+      .from('org_units')
+      .select('id')
+      .eq('code', 'CQST')
+      .eq('active', true)
+      .maybeSingle()
+    orgId = cqst?.id ?? null
+  }
+
+  if (!platformAccount && !orgId) {
+    return { ok: false, message: 'No organisation is available for the new account.' }
+  }
 
   // No password is generated or transmitted. The person receives a single-use
   // recovery link and chooses their own password (PLAN §4.8.2).
@@ -123,6 +143,7 @@ export async function createAccount(input: unknown): Promise<ActionResult> {
   const { error: profileError } = await admin.from('profiles').upsert(
     {
       id: userId,
+      org_id: platformAccount ? null : orgId,
       email: parsed.data.email,
       full_name: parsed.data.fullName,
       department: parsed.data.department ?? null,
@@ -149,27 +170,49 @@ export async function createAccount(input: unknown): Promise<ActionResult> {
     return { ok: false, message: roleError.message }
   }
 
-  await admin
-    .from('audit_log')
-    .insert({
-      actor_id: session.id,
-      actor_role: session.primaryRole,
-      action: 'account.create',
-      entity_type: 'profile',
-      entity_id: userId,
-      before: null,
-      after: {
-        email: parsed.data.email,
-        full_name: parsed.data.fullName,
-        role_key: role,
-        department: parsed.data.department ?? null,
-      },
+  // `org_memberships` is the authority, not the profile home org. Without this
+  // row the person can read their org through the legacy fallback but can never
+  // hold a seat or appear in the office's member list. Fatal, like onboarding.
+  if (!platformAccount && orgId) {
+    const { error: membershipError } = await admin.from('org_memberships').insert({
+      org_id: orgId,
+      user_id: userId,
+      member_type: orgMemberTypeForRole(role),
+      is_primary: true,
+      status: 'active',
     })
-    .then(({ error: auditError }) => {
-      if (auditError) {
-        console.error('account.create audit write failed:', auditError.message)
+
+    if (membershipError) {
+      await admin.auth.admin.deleteUser(userId).catch(() => {})
+      return {
+        ok: false,
+        message:
+          'The account was not created: its organisation membership could not be recorded.',
       }
-    })
+    }
+  }
+
+  const { error: auditError } = await admin.from('audit_log').insert({
+    actor_id: session.id,
+    actor_role: session.primaryRole,
+    action: 'account.create',
+    entity_type: 'profile',
+    entity_id: userId,
+    before: null,
+    after: {
+      email: parsed.data.email,
+      full_name: parsed.data.fullName,
+      role_key: role,
+      department: parsed.data.department ?? null,
+      org_id: platformAccount ? null : orgId,
+    },
+    org_id: platformAccount ? null : orgId,
+  })
+
+  if (auditError) {
+    // The account exists and is usable; report the missing trace, do not hide it.
+    console.error('account.create audit write failed:', auditError.message)
+  }
 
   // The welcome mail carries a single-use link, never a credential.
   const welcome = await sendRecoveryEmail(userId, 'welcome')
@@ -233,11 +276,11 @@ export async function assignAdvisor(input: unknown): Promise<ActionResult> {
     return { ok: false, message: 'Your account is not active.' }
   }
 
-  if (!session.roles.some((role) => ADMIN_ROLES.includes(role))) {
+  if (!canManageOrg(session)) {
     return { ok: false, message: 'You cannot change advisor assignments.' }
   }
 
-  if (isPrivileged(session.roles) && !(await hasRequiredAal(session))) {
+  if (!hasRequiredAal(session)) {
     return {
       ok: false,
       message: 'Complete two-factor authentication (AAL2) before changing advisor assignments.',
@@ -364,11 +407,11 @@ async function loadAccountAdministrator(): Promise<AccountAdministrator> {
     return { ok: false, message: 'Your account is not active.' }
   }
 
-  if (!session.roles.some((role) => ADMIN_ROLES.includes(role))) {
+  if (!canManageOrg(session)) {
     return { ok: false, message: 'You cannot manage account credentials.' }
   }
 
-  if (isPrivileged(session.roles) && !(await hasRequiredAal(session))) {
+  if (!hasRequiredAal(session)) {
     return {
       ok: false,
       message: 'Complete two-factor authentication (AAL2) before managing account credentials.',

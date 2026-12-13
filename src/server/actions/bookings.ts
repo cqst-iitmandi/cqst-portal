@@ -3,9 +3,10 @@
 import { randomUUID } from 'node:crypto'
 
 import { revalidatePath } from 'next/cache'
+import { redirect } from 'next/navigation'
 import { z } from 'zod'
 
-import { bookingDay, bookingTimeRange } from '@/components/bookings/format'
+import { bookingDay, bookingTimeRange, isoFromLocalInput } from '@/components/bookings/format'
 import { HALL_UTC_OFFSET_MINUTES } from '@/components/bookings/policy'
 import { expandRecurrence } from '@/components/bookings/recurrence'
 import { escapeHtml } from '@/lib/escape-html'
@@ -16,10 +17,12 @@ import {
   bookingApproverRecipients,
   officeRecipients,
   profileRecipient,
+  profileRecipients,
   sendPortalEmail,
 } from '@/server/email/notify'
 import {
   checkBooking,
+  requesterCancelVerdict,
   type BookingWindow,
 } from '@/server/services/booking-policy'
 
@@ -176,7 +179,7 @@ export async function createBooking(formData: FormData): Promise<CreateBookingRe
       .from('hall_booking_directory')
       .select('id, room_id, starts_at, ends_at, status, title, ref')
       .eq('room_id', room.id)
-      .in('status', ['requested', 'confirmed', 'completed'])
+      .in('status', ['requested', 'confirmed'])
       .lt('starts_at', horizonEnd)
       .gt('ends_at', horizonStart),
     supabase
@@ -490,6 +493,13 @@ export async function decideBooking(
     .select('id')
 
   if (error) {
+    if (error.code === '23P01') {
+      return {
+        ok: false,
+        message:
+          'This hold is the room for a scheduled meeting, so it cannot be rejected. Cancel the meeting instead.',
+      }
+    }
     if (error.code === '42501') {
       return {
         ok: false,
@@ -568,27 +578,62 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
   }
 
   const staff = isStaff(session.roles)
-  if (!staff && booking.requested_by !== session.id) {
+  const isRequester = booking.requested_by === session.id
+  if (!staff && !isRequester) {
     return {
       ok: false,
       message: 'Only the person who requested this booking or the office can cancel it.',
     }
   }
+
+  const seriesId = booking.parent_booking_id ?? booking.id
+
+  // Cancelling one occurrence releases the whole series, matching the way a
+  // series is created and decided as a single intent. A hold that is the room
+  // for a live meeting cannot be dropped: the meeting would keep claiming a
+  // slot that has been resold. The database refuses this too (0059); checking
+  // here turns the refusal into a sentence with the meeting's name in it.
+  const { data: seriesRows } = await supabase
+    .from('hall_bookings')
+    .select('id')
+    .or(`id.eq.${seriesId},parent_booking_id.eq.${seriesId}`)
+
+  const seriesIds = (seriesRows ?? []).map((row) => row.id)
+
+  if (seriesIds.length > 0) {
+    const { data: linked } = await supabase
+      .from('meetings')
+      .select('id, title')
+      .in('room_booking_id', seriesIds)
+      .eq('status', 'scheduled')
+      .limit(1)
+
+    const meeting = linked?.[0]
+    if (meeting) {
+      return {
+        ok: false,
+        message: `This hold is the room for "${meeting.title}". Cancel that meeting instead — it releases the room.`,
+      }
+    }
+  }
+
   if (staff) {
     if (booking.status !== 'requested' && booking.status !== 'confirmed') {
       return { ok: false, message: 'Only a requested or confirmed booking can be cancelled.' }
     }
-  } else if (booking.status !== 'requested') {
-    return { ok: false, message: 'Only a pending request can be cancelled.' }
+  } else {
+    // A requester may withdraw a pending request at any time, and a confirmed
+    // booking until the lead time before it starts. Closer than that the office
+    // cancels, so the room is not released without anyone noticing.
+    const verdict = requesterCancelVerdict(
+      { status: booking.status, startsAt: booking.starts_at },
+      Date.now(),
+    )
+    if (!verdict.ok) return verdict
   }
 
-  const allowedStatuses: Array<'requested' | 'confirmed'> = staff
-    ? ['requested', 'confirmed']
-    : ['requested']
+  const allowedStatuses: Array<'requested' | 'confirmed'> = ['requested', 'confirmed']
 
-  // Cancelling one occurrence releases the whole series, matching the way a
-  // series is created and decided as a single intent.
-  const seriesId = booking.parent_booking_id ?? booking.id
   const { data, error } = await supabase
     .from('hall_bookings')
     .update({ status: 'cancelled' })
@@ -597,6 +642,19 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
     .select('id')
 
   if (error) {
+    if (error.code === '23P01') {
+      return {
+        ok: false,
+        message:
+          'This hold backs a scheduled meeting. Cancel the meeting instead; that releases the room in one step.',
+      }
+    }
+    if (error.code === '42501') {
+      return {
+        ok: false,
+        message: 'You are not permitted to cancel this booking.',
+      }
+    }
     console.error('cancelBooking failed', error.message)
     return { ok: false, message: 'The booking could not be cancelled. Try again.' }
   }
@@ -650,18 +708,26 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
     }
 
     // A cancellation can restore room for the slots on either side of the
-    // buffer. PLAN §4.4 asks for those bookers to hear about it.
+    // room's real turnaround buffer — not a guessed two hours. PLAN §4.4 asks
+    // for those bookers to hear about it.
+    const { data: room } = await supabase
+      .from('rooms')
+      .select('buffer_minutes')
+      .eq('id', booking.room_id)
+      .maybeSingle()
+
+    const bufferMinutes = room?.buffer_minutes ?? 15
     const bufferIso = (value: string, minutes: number) =>
       new Date(Date.parse(value) + minutes * 60_000).toISOString()
 
     const { data: adjacent } = await supabase
       .from('hall_booking_directory')
-      .select('id, requested_by, title, starts_at, ends_at')
+      .select('id, requested_by')
       .eq('room_id', booking.room_id)
       .neq('id', booking.id)
       .in('status', ['requested', 'confirmed'])
-      .lt('starts_at', bufferIso(booking.ends_at, 120))
-      .gt('ends_at', bufferIso(booking.starts_at, -120))
+      .lt('starts_at', bufferIso(booking.ends_at, bufferMinutes))
+      .gt('ends_at', bufferIso(booking.starts_at, -bufferMinutes))
 
     const adjacentIds = [
       ...new Set(
@@ -672,9 +738,7 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
     ]
 
     if (adjacentIds.length > 0) {
-      const people = (await Promise.all(adjacentIds.map((userId) => profileRecipient(userId)))).filter(
-        (person) => person !== null,
-      )
+      const people = await profileRecipients(adjacentIds)
       await sendPortalEmail({
         to: people.map((person) => ({ email: person.email, name: person.name })),
         subject: refLabel
@@ -840,4 +904,251 @@ export async function inviteOutsiderToBookingAction(
   revalidatePath('/bookings')
   revalidatePath(`/bookings/${booking.id}`)
   return { ok: true }
+}
+
+// =============================================================================
+//  ROOM ADMINISTRATION (office/chair)
+// =============================================================================
+// The policies for `rooms` and `room_blocks` existed but nothing wrote either
+// table, so the office could not add a room, change its turnaround buffer, take
+// one out of service, or block the hall for maintenance. These actions are the
+// missing half; the database still owns the overlap rules.
+
+/** Mirrors `rooms_write` / `room_blocks_write` (0059). */
+const ROOM_ADMIN_ROLES: readonly RoleKey[] = ['office', 'chair', 'super_admin']
+
+const roomSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(2, 'Give the room a name of at least 2 characters.')
+    .max(80, 'Keep the room name under 80 characters.'),
+  capacity: z.coerce.number().int().min(0, 'Capacity cannot be negative.').max(10_000),
+  bufferMinutes: z.coerce
+    .number()
+    .int()
+    .min(0, 'The turnaround cannot be negative.')
+    .max(240, 'Keep the turnaround under 4 hours.'),
+})
+
+function optionalInt(value: FormDataEntryValue | null): number | null {
+  const raw = String(value ?? '').trim()
+  if (raw.length === 0) return null
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) ? Math.trunc(parsed) : null
+}
+
+async function roomAdminSession() {
+  const session = await getSession()
+  if (!session || session.status !== 'active') return null
+  if (!hasAnyRole(session.roles, ROOM_ADMIN_ROLES)) return null
+  return session
+}
+
+function revalidateRooms(): void {
+  revalidatePath('/admin/rooms')
+  revalidatePath('/bookings')
+  revalidatePath('/bookings/new')
+  revalidatePath('/calendar')
+}
+
+export async function createRoomAction(formData: FormData): Promise<void> {
+  const session = await roomAdminSession()
+  if (!session) redirect('/admin/rooms?error=forbidden')
+
+  const parsed = roomSchema.safeParse({
+    name: String(formData.get('name') ?? ''),
+    capacity: optionalInt(formData.get('capacity')) ?? 0,
+    bufferMinutes: optionalInt(formData.get('bufferMinutes')) ?? 15,
+  })
+
+  if (!parsed.success) {
+    redirect(`/admin/rooms?error=invalid&detail=${encodeURIComponent(parsed.error.issues[0]?.message ?? 'Check the form.')}`)
+  }
+
+  const supabase = await createClient()
+  const { error } = await supabase.from('rooms').insert({
+    name: parsed.data.name,
+    capacity: parsed.data.capacity > 0 ? parsed.data.capacity : null,
+    buffer_minutes: parsed.data.bufferMinutes,
+    active: true,
+  })
+
+  if (error) {
+    if (error.code === '23505') redirect('/admin/rooms?error=duplicate')
+    if (error.code === '42501') redirect('/admin/rooms?error=forbidden')
+    console.error('createRoomAction failed', error.message)
+    redirect('/admin/rooms?error=failed')
+  }
+
+  revalidateRooms()
+  redirect('/admin/rooms?ok=room-created')
+}
+
+export async function updateRoomAction(formData: FormData): Promise<void> {
+  const session = await roomAdminSession()
+  if (!session) redirect('/admin/rooms?error=forbidden')
+
+  const id = String(formData.get('roomId') ?? '')
+  if (invalidId(id)) redirect('/admin/rooms?error=not-found')
+
+  const parsed = roomSchema.safeParse({
+    name: String(formData.get('name') ?? ''),
+    capacity: optionalInt(formData.get('capacity')) ?? 0,
+    bufferMinutes: optionalInt(formData.get('bufferMinutes')) ?? 15,
+  })
+
+  if (!parsed.success) {
+    redirect(`/admin/rooms?error=invalid&detail=${encodeURIComponent(parsed.error.issues[0]?.message ?? 'Check the form.')}`)
+  }
+
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from('rooms')
+    .update({
+      name: parsed.data.name,
+      capacity: parsed.data.capacity > 0 ? parsed.data.capacity : null,
+      buffer_minutes: parsed.data.bufferMinutes,
+      active: formData.get('active') !== null,
+    })
+    .eq('id', id)
+    .select('id')
+
+  if (error) {
+    if (error.code === '23505') redirect('/admin/rooms?error=duplicate')
+    if (error.code === '42501') redirect('/admin/rooms?error=forbidden')
+    console.error('updateRoomAction failed', error.message)
+    redirect('/admin/rooms?error=failed')
+  }
+
+  if (!data || data.length === 0) redirect('/admin/rooms?error=not-found')
+
+  revalidateRooms()
+  redirect('/admin/rooms?ok=room-updated')
+}
+
+export async function blockRoomAction(formData: FormData): Promise<void> {
+  const session = await roomAdminSession()
+  if (!session) redirect('/admin/rooms?error=forbidden')
+
+  const roomId = String(formData.get('roomId') ?? '')
+  const reason = String(formData.get('reason') ?? '').trim()
+  const startsAt = isoFromLocalInput(String(formData.get('startsAt') ?? '').trim())
+  const endsAt = isoFromLocalInput(String(formData.get('endsAt') ?? '').trim())
+
+  if (invalidId(roomId)) redirect('/admin/rooms?error=not-found')
+  if (reason.length < 3) redirect('/admin/rooms?error=invalid-reason')
+  if (!startsAt || !endsAt) redirect('/admin/rooms?error=invalid-window')
+  if (Date.parse(endsAt) <= Date.parse(startsAt)) {
+    redirect('/admin/rooms?error=invalid-window')
+  }
+  if (Date.parse(startsAt) < Date.now() - 5 * 60_000) {
+    redirect('/admin/rooms?error=past')
+  }
+
+  const supabase = await createClient()
+
+  const { data: room } = await supabase
+    .from('rooms')
+    .select('id, name, buffer_minutes, active')
+    .eq('id', roomId)
+    .maybeSingle()
+
+  if (!room) redirect('/admin/rooms?error=not-found')
+  if (!room.active) redirect('/admin/rooms?error=room-inactive')
+
+  // The same check the booking form runs, so a block that lands on a live
+  // booking is refused with a conflict sentence before the trigger does it.
+  const horizonStart = new Date(Date.parse(startsAt) - 3 * 60 * 60 * 1000).toISOString()
+  const horizonEnd = new Date(Date.parse(endsAt) + 3 * 60 * 60 * 1000).toISOString()
+
+  const [{ data: bookings }, { data: blocks }] = await Promise.all([
+    supabase
+      .from('hall_booking_directory')
+      .select('id, room_id, starts_at, ends_at, status, title')
+      .eq('room_id', roomId)
+      .in('status', ['requested', 'confirmed'])
+      .lt('starts_at', horizonEnd)
+      .gt('ends_at', horizonStart),
+    supabase
+      .from('room_blocks')
+      .select('id, room_id, starts_at, ends_at, reason')
+      .eq('room_id', roomId)
+      .lt('starts_at', horizonEnd)
+      .gt('ends_at', horizonStart),
+  ])
+
+  const existing: BookingWindow[] = [
+    ...(bookings ?? []).map((row) => ({
+      id: row.id,
+      roomId: row.room_id,
+      startsAt: row.starts_at,
+      endsAt: row.ends_at,
+      status: row.status,
+      purpose: row.title,
+    })),
+    ...(blocks ?? []).map((block) => ({
+      id: `block-${block.id}`,
+      roomId: block.room_id,
+      startsAt: block.starts_at,
+      endsAt: block.ends_at,
+      status: 'confirmed' as const,
+      purpose: `Room blocked — ${block.reason}`,
+    })),
+  ]
+
+  // The same overlap and buffer rules the booking form runs, but a maintenance
+  // block is not a booking: it may run outside 08:00–21:00 and across several
+  // days (a renovation, an institute event), so the office-hours check is off.
+  const verdict = checkBooking(
+    { roomId, startsAt, endsAt },
+    existing,
+    {
+      bufferMinutes: room.buffer_minutes,
+      enforceHours: false,
+      timeZoneOffsetMinutes: HALL_UTC_OFFSET_MINUTES,
+    },
+  )
+
+  if (!verdict.ok) {
+    redirect('/admin/rooms?error=overlap')
+  }
+
+  const { error } = await supabase.from('room_blocks').insert({
+    room_id: roomId,
+    starts_at: startsAt,
+    ends_at: endsAt,
+    reason,
+    created_by: session.id,
+  })
+
+  if (error) {
+    if (error.code === '23P01') redirect('/admin/rooms?error=overlap')
+    if (error.code === '42501') redirect('/admin/rooms?error=forbidden')
+    console.error('blockRoomAction failed', error.message)
+    redirect('/admin/rooms?error=failed')
+  }
+
+  revalidateRooms()
+  redirect('/admin/rooms?ok=block-created')
+}
+
+export async function deleteRoomBlockAction(formData: FormData): Promise<void> {
+  const session = await roomAdminSession()
+  if (!session) redirect('/admin/rooms?error=forbidden')
+
+  const id = String(formData.get('blockId') ?? '')
+  if (invalidId(id)) redirect('/admin/rooms?error=not-found')
+
+  const supabase = await createClient()
+  const { error } = await supabase.from('room_blocks').delete().eq('id', id)
+
+  if (error) {
+    if (error.code === '42501') redirect('/admin/rooms?error=forbidden')
+    console.error('deleteRoomBlockAction failed', error.message)
+    redirect('/admin/rooms?error=failed')
+  }
+
+  revalidateRooms()
+  redirect('/admin/rooms?ok=block-removed')
 }

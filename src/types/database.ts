@@ -389,6 +389,7 @@ export type LeaveRequestRow = {
   leaving_station: boolean
   ta_duty_held: boolean
   ta_supervisor_name: string | null
+  ta_supervisor_id: string | null
   ta_arrangement: string | null
   apc_dc_note: string | null
   medical_officer_verified: boolean
@@ -418,6 +419,7 @@ export type LeaveApprovalRow = {
   ua_hash: string | null
   signature_hash: string
   prev_chain_hash: string | null
+  request_digest: string | null
   superseded_by: string | null
   source: string
   seq: number
@@ -544,6 +546,21 @@ export type EmailTriageRow = {
 export type EmailSuppressionRow = {
   email: string
   reason: string
+  org_id: string | null
+  source: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type EmailEventRow = {
+  id: number
+  outbox_id: number | null
+  org_id: string | null
+  to_email: string
+  event: string
+  template: string | null
+  provider_id: string | null
+  detail: Json
   created_at: string
 }
 
@@ -576,6 +593,8 @@ export type EventRow = {
   description_md: string | null
   kind: string
   audience: string
+  /** Exact role a `role` audience was targeted at (0059). */
+  audience_role: string | null
   location: string | null
   join_url: string | null
   cover_path: string | null
@@ -955,6 +974,7 @@ export type ClaimStatus =
 
 export type ClaimRow = {
   id: string
+  org_id: string | null
   ref: string | null
   claimant_id: string
   raised_by: string
@@ -976,6 +996,8 @@ export type ClaimRow = {
   route: 'office' | 'guide' | 'guide_chair'
   returned_at: string | null
   resubmitted_at: string | null
+  /** Correction round: 1 on first submission, +1 on every resubmission (0055). */
+  attempt: number
   created_at: string
   updated_at: string
 }
@@ -1007,6 +1029,7 @@ export type ClaimApprovalRow = {
 /** `public.rooms` — bookable spaces. */
 export type RoomRow = {
   id: string
+  org_id: string | null
   name: string
   capacity: number | null
   buffer_minutes: number
@@ -1172,6 +1195,8 @@ export type MeetingMinutesRow = {
   approved_by: string | null
   approved_at: string | null
   approval_note: string | null
+  /** One row per session and version (0059). */
+  version: number
   created_at: string
   updated_at: string
 }
@@ -1390,8 +1415,26 @@ export type ScholarProgressReportRow = {
   /** `public.scholar_committees` that reviewed the report (0044). */
   committee_id: string | null
   review_outcome: ReviewOutcome | null
+  /** The member who last decided, not the assigned guide (0055). */
+  decided_by: string | null
+  decided_at: string | null
+  returned_at: string | null
+  resubmitted_at: string | null
+  /** Correction round: 1 on first submission, +1 on every resubmission (0055). */
+  attempt: number
   created_at: string
   updated_at: string
+}
+
+/** `public.progress_report_decisions` — append-only progress decision trail (0055). */
+export type ProgressReportDecisionRow = {
+  id: string
+  report_id: string
+  actor_id: string
+  decision: 'approved' | 'returned'
+  note: string | null
+  attempt: number
+  decided_at: string
 }
 
 export type TaGuideHistoryRow = {
@@ -1816,6 +1859,12 @@ export type Database = {
         Update: Partial<EmailOutboxRow>
         Relationships: []
       }
+      email_events: {
+        Row: EmailEventRow
+        Insert: InsertShape<EmailEventRow, 'to_email' | 'event'>
+        Update: Partial<EmailEventRow>
+        Relationships: []
+      }
       events: {
         Row: EventRow
         Insert: InsertShape<EventRow, 'slug' | 'title' | 'starts_at' | 'created_by'>
@@ -2160,6 +2209,15 @@ export type Database = {
         Update: Partial<ScholarProgressReportRow>
         Relationships: []
       }
+      progress_report_decisions: {
+        Row: ProgressReportDecisionRow
+        Insert: InsertShape<
+          ProgressReportDecisionRow,
+          'report_id' | 'actor_id' | 'decision'
+        >
+        Update: Partial<ProgressReportDecisionRow>
+        Relationships: []
+      }
       ta_guide_history: {
         Row: TaGuideHistoryRow
         Insert: InsertShape<TaGuideHistoryRow, 'scholar_id' | 'ta_guide_id'>
@@ -2250,6 +2308,22 @@ export type Database = {
         Args: { p_user?: string | null }
         Returns: boolean
       }
+      cancel_meeting: {
+        Args: { p_meeting_id: string }
+        Returns: Json
+      }
+      create_meeting: {
+        Args: {
+          p_title: string
+          p_agenda: string | null
+          p_starts_at: string
+          p_ends_at: string
+          p_room_id: string | null
+          p_join_url: string | null
+          p_invitees: string[]
+        }
+        Returns: Json
+      }
       consume_rate_limit: {
         Args: {
           p_bucket: string
@@ -2262,6 +2336,16 @@ export type Database = {
       dashboard_summary: {
         Args: { p_user?: string | null }
         Returns: Json
+      }
+      /** 0056: releases abandoned applications; returns the row count. */
+      expire_abandoned_onboarding: {
+        Args: { p_older_than?: string }
+        Returns: number
+      }
+      /** 0056: atomic failed-OTP counter; NULL when the code moved on. */
+      register_onboarding_otp_attempt: {
+        Args: { p_id: string; p_hash: string }
+        Returns: number | null
       }
       is_frozen: {
         Args: { p_module: string; p_user?: string | null }
@@ -2277,6 +2361,65 @@ export type Database = {
       }
       leave_authority_route: {
         Args: { p_user: string }
+        Returns: string
+      }
+      can_decide_leave: {
+        Args: { p_request: string; p_actor?: string | null }
+        Returns: boolean
+      }
+      leave_routes_for: {
+        Args: { p_users: string[] }
+        Returns: Json
+      }
+      submit_leave: {
+        Args: {
+          p_request: string
+          p_starts_on?: string | null
+          p_ends_on?: string | null
+          p_reason?: string | null
+        }
+        Returns: Json
+      }
+      decide_leave: {
+        Args: {
+          p_request: string
+          p_decision: string
+          p_comments?: string
+          p_source?: string
+          p_actor?: string | null
+          p_ip_hash?: string | null
+          p_ua_hash?: string | null
+          p_nonce?: string | null
+        }
+        Returns: Json
+      }
+      withdraw_leave: {
+        Args: { p_request: string; p_reason: string }
+        Returns: Json
+      }
+      apply_leave_exemption: {
+        Args: { p_request: string; p_exempt_days: number }
+        Returns: Json
+      }
+      record_leave_concurrence: {
+        Args: {
+          p_request: string
+          p_kind?: string
+          p_decision?: string
+          p_comments?: string
+        }
+        Returns: Json
+      }
+      leave_concurrences_for: {
+        Args: { p_request: string }
+        Returns: Json
+      }
+      assign_ta_incharge: {
+        Args: {
+          p_holder: string
+          p_starts_on?: string | null
+          p_notes?: string | null
+        }
         Returns: string
       }
       leave_balance_for: {

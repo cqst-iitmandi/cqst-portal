@@ -3,13 +3,9 @@ import Link from 'next/link'
 
 import { BrandHeader } from '@/components/layout/brand-header'
 import { JOIN_COPY } from '@/components/onboarding/copy'
-import {
-  OnboardingForm,
-  type OnboardingFacultyOption,
-  type OnboardingGroupOption,
-  type OnboardingProjectOption,
-} from '@/components/onboarding/onboarding-form'
+import { OnboardingForm } from '@/components/onboarding/onboarding-form'
 import { createAdminClient } from '@/lib/supabase/server'
+import { clientAddress, enforceRateLimit } from '@/server/security/rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -19,94 +15,38 @@ export const metadata: Metadata = {
     'Apply for a CQST portal account: faculty complete the form directly, everyone else needs a CQST guide.',
 }
 
-/** A null expiry is a permanent grant; anything in the past is no longer live. */
-function isLiveGrant(expiresAt: string | null): boolean {
-  if (expiresAt === null) return true
-  const ms = Date.parse(expiresAt)
-  return Number.isFinite(ms) && ms > Date.now()
-}
-
 /**
  * Public onboarding entry point.
  *
- * The feature flag is read with the service-role client because `feature_flags`
- * is not readable by anonymous visitors under RLS. A missing configuration
- * fails closed: an unconfigured clone shows the closed notice rather than an
- * empty form that cannot submit.
+ * This page is reachable without a session, so it must not serialise the
+ * faculty, group or project registers into the response (audit 08 §2). The only
+ * server read left here is the single-row onboarding flag; the guide pickers are
+ * fetched on demand from the rate-limited `/api/join/options` route, which sends
+ * an id and a display name and nothing else.
+ *
+ * The flag is read with the service-role client because `feature_flags` is not
+ * readable by anonymous visitors under RLS. A missing configuration fails
+ * closed: an unconfigured clone shows the closed notice rather than an empty
+ * form that cannot submit.
  */
 export default async function JoinPage() {
   let enabled = false
-  let faculty: OnboardingFacultyOption[] = []
-  let groups: OnboardingGroupOption[] = []
-  let projects: OnboardingProjectOption[] = []
 
   try {
-    const admin = createAdminClient()
+    // The page itself is a public, database-backed render; throttle it per
+    // client so repeated requests cannot turn into a free query loop.
+    const allowed = await enforceRateLimit('join-page', await clientAddress(), 60, 60)
 
-    const { data: flag } = await admin
-      .from('feature_flags')
-      .select('enabled')
-      .eq('key', 'onboarding.enabled')
-      .maybeSingle()
+    if (allowed) {
+      const admin = createAdminClient()
 
-    enabled = flag?.enabled === true
+      const { data: flag } = await admin
+        .from('feature_flags')
+        .select('enabled')
+        .eq('key', 'onboarding.enabled')
+        .maybeSingle()
 
-    if (enabled) {
-      const { data: grants } = await admin
-        .from('user_roles')
-        .select('user_id, expires_at')
-        .in('role_key', ['prof'])
-
-      const profIds = [
-        ...new Set(
-          (grants ?? [])
-            .filter((grant) => isLiveGrant(grant.expires_at))
-            .map((grant) => grant.user_id),
-        ),
-      ]
-
-      const [profileResult, groupResult, projectResult] = await Promise.all([
-        profIds.length > 0
-          ? admin
-              .from('profiles')
-              .select('id, full_name, group_id')
-              .in('id', profIds)
-              .eq('status', 'active')
-              .eq('affiliation', 'cqst')
-              .order('full_name')
-          : Promise.resolve({ data: [] as { id: string; full_name: string; group_id: string | null }[] }),
-        admin
-          .from('prof_groups')
-          .select('id, name, advisor_id')
-          .order('name'),
-        profIds.length > 0
-          ? admin
-              .from('projects')
-              .select('id, code, title, agency, pi_id')
-              .in('pi_id', profIds)
-              .order('code')
-          : Promise.resolve({ data: [] as { id: string; code: string; title: string; agency: string | null; pi_id: string | null }[] }),
-      ])
-
-      faculty = (profileResult.data ?? []).map((profile) => ({
-        id: profile.id,
-        fullName: profile.full_name,
-        groupId: profile.group_id,
-      }))
-
-      groups = (groupResult.data ?? []).map((group) => ({
-        id: group.id,
-        name: group.name,
-        advisorId: group.advisor_id,
-      }))
-
-      projects = (projectResult.data ?? []).map((project) => ({
-        id: project.id,
-        code: project.code,
-        title: project.title,
-        agency: project.agency,
-        piId: project.pi_id,
-      }))
+      enabled = flag?.enabled === true
     }
   } catch {
     enabled = false
@@ -140,7 +80,7 @@ export default async function JoinPage() {
 
           <div className="mt-10">
             {enabled ? (
-              <OnboardingForm faculty={faculty} groups={groups} projects={projects} />
+              <OnboardingForm />
             ) : (
               <div className="max-w-xl rounded-sm border border-line bg-surface p-6 sm:p-8">
                 <h2 className="font-display text-xl leading-snug text-ink">

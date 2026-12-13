@@ -7,7 +7,7 @@ export const BOOKING_COPY = {
   eyebrow: 'Common Hall · Seminar Room',
   title: 'Hall booking',
   description:
-    'A room × day view of the Common Hall and the Seminar Room. Staff book directly; scholars ask, and the office or their guide confirms.',
+    'A room × day view of the Common Hall and the Seminar Room. The office and the chair book directly; everyone else asks, and the office or their guide confirms.',
   bookAction: 'Book the hall',
   emptyTitle: 'No bookings on this day',
   emptyDescription:

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   checkBooking,
   DEFAULT_BUFFER_MINUTES,
+  requesterCancelVerdict,
   suggestAlternatives,
   type BookingWindow,
 } from '@/server/services/booking-policy'
@@ -42,7 +43,6 @@ describe('checkBooking', () => {
   it('accepts a free slot', () => {
     expect(check(11, 30, 12, 0).ok).toBe(true)
   })
-
   it('rejects a direct overlap', () => {
     const result = check(10, 30, 11, 30)
     expect(result.ok).toBe(false)
@@ -139,5 +139,38 @@ describe('suggestAlternatives', () => {
         existing,
       ),
     ).toEqual([])
+  })
+})
+
+
+describe('requesterCancelVerdict', () => {
+  const start = '2026-12-18T10:00:00.000Z'
+  const twoHoursBefore = Date.parse(start) - 2 * 60 * 60 * 1000
+
+  it('lets a requester withdraw a pending request at any time', () => {
+    expect(requesterCancelVerdict({ status: 'requested', startsAt: start }, twoHoursBefore)).toEqual({
+      ok: true,
+    })
+  })
+
+  it('lets a requester release a confirmed booking before the lead time', () => {
+    expect(
+      requesterCancelVerdict({ status: 'confirmed', startsAt: start }, twoHoursBefore - 60_000),
+    ).toEqual({ ok: true })
+  })
+
+  it('refuses a confirmed booking inside the lead time', () => {
+    const verdict = requesterCancelVerdict(
+      { status: 'confirmed', startsAt: start },
+      twoHoursBefore + 60_000,
+    )
+    expect(verdict.ok).toBe(false)
+    if (!verdict.ok) expect(verdict.message).toContain('up to 2 hours')
+  })
+
+  it('refuses a booking that is already closed', () => {
+    expect(
+      requesterCancelVerdict({ status: 'cancelled', startsAt: start }, twoHoursBefore).ok,
+    ).toBe(false)
   })
 })

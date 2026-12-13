@@ -32,6 +32,10 @@ export interface ProgressReportEntry {
   status: ProgressReportStatus
   guideNote: string | null
   approvedAt: string | null
+  decidedAt: string | null
+  decidedByName: string | null
+  returnedAt: string | null
+  attempt: number
   createdAt: string
   fileUrl: string | null
 }
@@ -174,7 +178,7 @@ export async function loadScholarProgress(
     supabase
       .from('scholar_progress_reports')
       .select(
-        'id, period_label, period_start, period_end, summary, status, guide_note, approved_at, created_at, file_path',
+        'id, period_label, period_start, period_end, summary, status, guide_note, approved_at, decided_by, decided_at, returned_at, attempt, created_at, file_path',
       )
       .eq('scholar_id', scholarId)
       .order('created_at', { ascending: false }),
@@ -192,6 +196,22 @@ export async function loadScholarProgress(
   const paths = rows
     .map((row) => row.file_path)
     .filter((path): path is string => typeof path === 'string' && path.length > 0)
+
+  const deciderIds = [
+    ...new Set(
+      rows
+        .map((row) => row.decided_by)
+        .filter((personId): personId is string => typeof personId === 'string'),
+    ),
+  ]
+  const deciderNames = new Map<string, string>()
+  if (deciderIds.length > 0) {
+    const { data: deciders } = await admin
+      .from('profiles')
+      .select('id, full_name')
+      .in('id', deciderIds)
+    for (const person of deciders ?? []) deciderNames.set(person.id, person.full_name)
+  }
 
   // `documents` expects the scholar uuid in the first folder; the report path
   // keeps an explicit `progress/` prefix, so signing happens with the service
@@ -218,6 +238,10 @@ export async function loadScholarProgress(
       status: row.status,
       guideNote: row.guide_note,
       approvedAt: row.approved_at,
+      decidedAt: row.decided_at,
+      decidedByName: row.decided_by ? (deciderNames.get(row.decided_by) ?? null) : null,
+      returnedAt: row.returned_at,
+      attempt: row.attempt,
       createdAt: row.created_at,
       fileUrl: row.file_path ? (signed.get(row.file_path) ?? null) : null,
     })),

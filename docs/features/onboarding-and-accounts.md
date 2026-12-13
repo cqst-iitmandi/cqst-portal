@@ -48,8 +48,12 @@ public form ──> email_verification ──OTP ok──> guide_pending ──g
                                                                                  └─office reject──> rejected
 ```
 
-`onboarding_applications.status` also allows `draft`, `withdrawn` and `expired`; no current screen
-sets those three.
+`onboarding_applications.status` also allows `draft`, `withdrawn` and `expired`. No screen creates a
+`draft`; the other two are the abandoned-application release path below.
+
+A released application (`withdrawn` by the office, `expired` by the nightly cleanup or by a newer
+submission) no longer holds the unique institute-email index, so the person can apply again. The row,
+its uploaded files and its audit trail stay.
 
 ### 3.1 Submit
 
@@ -112,10 +116,11 @@ multi-step transaction-like flow:
    `status = office_review` and no decision; a stale claim older than 15 minutes is reclaimable.
    This prevents two staffers creating two accounts.
 7. Create the GoTrue user (`email_confirm: true`, full name metadata). If the email is already
-   registered, the action attaches the existing user rather than duplicating it.
-8. Upsert the profile with status `active`, role title, department, roll number, join/tenure,
-   funding, group, personal fields, encrypted phone/address/emergency contact, consent timestamp
-   and org id.
+   registered the action resolves the existing user: an account with a live role is refused, and a
+   profile-less or role-less account is attached without rewriting its authority.
+8. Insert the profile on a first approval. On an existing profile, write only the descriptive fields
+   (title, department, roll, academic metadata); status, email, name, org, group, dates, encrypted
+   contact data and the existing role set are preserved. The action never upserts a full row.
 9. Insert or update the `org_memberships` row; a failure is a warning because the legacy home-org
    fallback still works.
 10. Copy the application photo into the public `avatars` bucket and set `profiles.avatar_path`;
@@ -131,11 +136,18 @@ multi-step transaction-like flow:
     `buildProvisioningScript()` and store it in `server_provisioning` with status `scripted`.
     **The portal never executes it.** A username collision is a warning, not a silent overwrite.
 14. Set application `status = approved`, `office_decision = approved`, `decided_by/at`,
-    `created_user_id`, `provisioning_status`, `created_user_id` and the org id; write the audit row.
+    `created_user_id`, `provisioning_status` and the org id; write the audit row. The update is
+    guarded on the approval lease held by this staffer, and the row count is checked: if another
+    staffer closed the application first, the account work is rolled back instead of left live.
 15. Email the applicant a single-use recovery link (no password) and any warnings to the office.
+    The lease is released on every path, including a failure.
 
-`rejectOnboardingApplication` requires a reason, sets `status = rejected`, records the office
-decision/note and emails the applicant.
+`rejectOnboardingApplication` requires a reason, honours the same lease, sets `status = rejected`,
+records the office decision/note and emails the applicant. It checks the affected row count.
+
+`releaseOnboardingApplication` and `expireAbandonedApplicationsAction` close a row the applicant
+abandoned: `withdrawn` with a recorded reason, or `expired` after a retention window. Either frees
+the unique institute email and keeps the record and files.
 
 `removeOnboardingApplication` is super-admin-only: it deletes the **application row** (not the
 created account or files) and audits the before-state.
@@ -200,6 +212,12 @@ RLS:
 - `onboarding_read` / `onboarding_write` are org-scoped to live office/chair seats
   (`0045`); the public form never writes as `anon` — it uses a service-role server action.
 - `feature_flags` writes are super-admin-only (`0051`).
+- `app.guard_onboarding_columns` (`0056`) allows only the documented status transitions, freezes the
+  identity and verification columns, refuses `approved` without a created user, and refuses a
+  decision while a fresh approval lease is held. Service-role writes are unrestricted, so the
+  actions above are unaffected.
+- `register_onboarding_otp_attempt` (`0056`) is the atomic OTP counter; the verify action reads its
+  return value instead of computing a count.
 - `profiles_select/update` are self-or-privileged; the service client is used for cross-user
   creation.
 - `app.can_grant_role`, `guard_profile_columns`, `guard_profile_status`, `guard_last_super_admin`
@@ -228,17 +246,18 @@ carry references and links, not OTP codes in the ledger or passwords.
 
 | Situation | Behaviour |
 |---|---|
-| Form closed | `/join` shows the closed notice; submit/verify/guide actions re-read the flag and refuse. |
-| Non-institute email | Refused by the form and by the action. |
-| Duplicate live application | Refused; the applicant is told to contact the office. |
-| OTP expired / five wrong attempts | Code cleared; request a new one. Resend before 14 minutes is refused. |
+| Form closed | `/join` shows the closed notice and submit is refused. Verify, resend and the guide decision keep working for applications already in flight. |
+| Non-institute email | Refused by the public form and its action. An external **intern** may still get an account through Administration → Students with a name, an institution and an internship end date (no mailbox). |
+| Duplicate live application | A live application that has not verified its email is released (`expired`) and the new submission proceeds. A verified or decided one is refused; the applicant is told to contact the office. |
+| Abandoned application | Office/chair/super-admin can release it (`withdrawn`) with a reason; the onboarding console also offers a bulk “older than N days” release. Either way the email is free and the record is kept. |
+| OTP expired / five wrong attempts | Code cleared; request a new one. Five attempts are enforced atomically in Postgres, so parallel guesses cannot stretch the budget. Resend before 14 minutes is refused. Verify is rate-limited per address and per reference. |
 | Guide token invalid / already used | Neutral refusal; no data disclosed. |
 | Guide rejects | Application ends `rejected`; applicant is emailed. |
 | Approver lacks rank | Refused; “A chairperson or super admin must decide this one.” |
 | `btech`/`msc`/`intern` application | Refused from the queue; use Student access. |
 | Guide no longer a live professor | Approval refused with the guide message. |
-| Concurrent approvals | One wins the 15-minute claim; the other gets “another staff member is already approving.” |
-| Auth user already exists | The action attaches the existing user instead of creating a duplicate. |
+| Concurrent approvals | One wins the 15-minute claim; the other gets “another staff member is already approving.” A rejection honours the same lease. If the final decision loses a race, the account work is rolled back. |
+| Auth user already exists | A profile with a live role is a stop condition: the application is not merged and the office resolves it in Accounts. A role-less or blocked profile receives only the descriptive fields. |
 | Provisioning username collision | Warning; the existing record is not overwritten. |
 | Mail provider down | Application/OTP remains resendable; account creation reports the welcome-mail failure and suggests Reset password. |
 | Application removal | Super-admin only; the application row goes, the account and files stay. |
@@ -251,11 +270,16 @@ equivalent switch.
 
 - **No mailbox is created.** The account is portal-only; the `org_units.office_email` /
   `chair_email` columns stay NULL.
-- **No self-service application editing or withdrawal UI.** `draft`, `withdrawn` and `expired`
-  exist in the status constraint but nothing sets them.
-- **No expiry job.** Applications do not automatically expire.
-- **No “external” account exception.** The domain allowlist applies to manual creation; `/join`
-  accepts only the two IIT Mandi domains.
+- **No self-service application editing or withdrawal UI.** `draft`, `withdrawn` and `expired` exist
+  in the status constraint. The office releases a row from the console; an applicant-side
+  `/join/withdraw` link is still out of scope.
+- **Cleanup is a function, not a scheduler.** `public.expire_abandoned_onboarding(interval)` releases
+  undecided applications older than the window (default 30 days) and is safe to call from a nightly
+  job. The console button calls it; this repo wires no cron for it. Deleted/released rows keep their
+  uploaded files — a retention sweep that removes `documents/onboarding/<id>/*` is Phase 6 work.
+- **No “external” exception on the public form.** `/join` accepts only the two IIT Mandi domains. The
+  office Students screen is the one path that creates an `intern` identity on a non-IIT address, and
+  only together with the internship that dates the access.
 - **No bulk import screen.** `scripts/bulk-create-students.mjs` is the roster import path.
 - **No password is ever issued.** The UI copy on the create-account form still says “temporary
   password”; the action sends a recovery link.

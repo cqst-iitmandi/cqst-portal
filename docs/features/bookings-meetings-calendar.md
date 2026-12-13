@@ -26,7 +26,8 @@ or central timetabling integration.
 | Booking confirms on creation | Yes | Yes | **No** | Yes | No | No |
 | Confirm / reject a booking | Yes | Yes | Only own primary advisee's request | Yes | No | No |
 | Cancel a booking | Yes (any requested/confirmed) | Yes | Own request only | Yes | Own pending request only | Own pending request only |
-| Block a room for maintenance | No UI/action | No UI/action | No | No UI/action | No | No |
+| Administer rooms (add/rename/buffer/deactivate) | Yes | Yes | No | Yes | No | No |
+| Block a room for maintenance | Yes | Yes | No | Yes | No | No |
 | Invite an outsider with a QR ticket | Any member who can see the booking | | | | | |
 | Call a meeting | Yes | Yes | Yes | Yes | No | No |
 | RSVP to an invitation | If invited | If invited | If invited | If invited | If invited | If invited |
@@ -74,8 +75,10 @@ requested ──confirm──> confirmed ──(no action)──> completed
   parent and all children.
 - `decideBooking` accepts `confirmed|rejected`, requires a note for rejection, and only the office,
   chair, super-admin or the requester's primary accepted guide may decide.
-- `cancelBooking` allows the requester to cancel a pending request, staff to cancel requested or
-  confirmed, and releases the whole series.
+- `cancelBooking` allows the requester to cancel a pending request, or a confirmed booking up to
+  two hours before it starts (`requesterCancelVerdict`); staff cancel requested or confirmed rows.
+  A hold that backs a scheduled meeting cannot be cancelled on its own (0059) — cancel the
+  meeting, which releases the hold. Cancelling any occurrence releases the whole series.
 
 Conflict rules (`src/server/services/booking-policy.ts`):
 
@@ -105,10 +108,13 @@ scheduled ──cancel──> cancelled
 - `createMeeting` requires academic staff (`prof`, `chair`, `office`, `super_admin`), a title
   ≥3 characters, a future start, end > start, ≤12 hours, an optional `http(s)` join URL, and at
   most 200 invitees. Invitees must be visible in `directory` (active members).
-- If a room is chosen, the action checks the same booking policy and inserts a linked
-  `hall_bookings` row. Meeting and room are committed together; a failure cancels the hall hold.
-- Invitee insert failure cancels the meeting and its room hold rather than leaving a half-written
-  guest list.
+- If a room is chosen, one security-definer RPC (`app.create_meeting`, 0059) writes the meeting,
+  its linked `hall_bookings` hold and the invitee array in a single transaction. A crash cannot
+  leak a hold.
+- The hold follows real authority: office/chair/super-admin get `confirmed`; a professor gets
+  `requested` and the meeting page says "room requested" until the office confirms it.
+- Rejecting a hold clears the meeting's room (it stays scheduled, venue to be confirmed).
+  Cancelling the meeting releases the hold in the same transaction (`app.cancel_meeting`).
 - `respondToMeeting` accepts `accepted|declined|tentative` only from the invitee, only while the
   meeting is `scheduled`. RSVP is not emailed; it is in-app state.
 - `cancelMeeting` is allowed for the caller or office/chair/super-admin, only while `scheduled`,
@@ -116,10 +122,15 @@ scheduled ──cancel──> cancelled
 
 ### 3.4 Minutes
 
-- A participant (meeting invitee or event registrant) or the convener can submit minutes for a
-  meeting or an event. The row starts `pending_approval`.
-- The convener (the meeting caller / event creator) approves or rejects; the submitter cannot
-  approve their own minutes. The submitter is emailed the outcome.
+- Minutes may only be filed once the session has happened: a `scheduled` meeting whose end has
+  passed, or a `published` event whose end has passed (0059). A cancelled or future session has
+  no minutes.
+- A participant (meeting invitee or event registrant), the convener or staff can submit; the row
+  starts `pending_approval` with the next `version` (one row per session and version).
+- The convener (the meeting caller / event creator), the chair or the office approves or rejects;
+  the submitter cannot approve their own minutes. When the convener submitted them, the chair and
+  the office are notified instead. A rejection requires a note, which is mailed and shown on the
+  minutes. The submitter is emailed the outcome.
 
 ### 3.5 Events
 
@@ -137,6 +148,10 @@ draft ──publish──> published ──cancel──> cancelled
 - A public visitor can opt in with name/email and receive a QR ticket; an authorised member can
   invite an external viewer/speaker/DC guest. QR codes are issued to viewer/public roles, not to
   speakers or DC members.
+- Creating or publishing a role-targeted event stores the exact role in `events.audience_role`
+  (0059), so publishing it later from the detail page still reaches that role.
+- `/calendar/[slug]/edit` edits and reschedules an event; changing the time, end, venue or join
+  link of a published event mails every internal and external registrant.
 - Cancelling an event mails internal and external registrants.
 
 ### 3.6 Academic calendar
@@ -152,9 +167,10 @@ draft ──publish──> published ──cancel──> cancelled
 
 `loadCalendarItems` (`src/server/queries/calendar.ts`) reads the viewer's RLS-visible rows and maps:
 
-- events (`status != cancelled`), meetings (`scheduled`), academic items (group/role-targeted),
+- events (`status = published`), meetings (`scheduled`), academic items (group/role-targeted),
   office requests with a `needed_by`, non-done tasks with a due date, review-cycle close dates and
-  claim-cycle close dates.
+  claim-cycle close dates. The viewer's own drafts appear as a dashed "Draft" source, never as
+  live events.
 
 Hall bookings are **not** a calendar source; they live on `/bookings`. The month/week/agenda views
 are hand-built (no FullCalendar); `groupItemsByDay` and `sortCalendarItems` control ordering.
@@ -191,9 +207,10 @@ to everyone, with `/meetings/new` restricted to academic staff.
 | `booking_invites` | External guest, role, QR token, check-in timestamp. |
 | `hall_booking_directory` | Definer view used for safe booking reads. |
 | `meetings` | Meeting reference `CQST/MTG/YYYY/NNNN`, title, agenda, room/join URL, status, caller, `room_booking_id`. |
+| `rooms` (org plane) | `rooms.org_id` (0059) scopes the inventory and its blocks to the org; that org's office/chair administer it. |
 | `meeting_invitees` | Invitee, response, responded timestamp. |
-| `meeting_minutes` | Meeting or event, summary, decisions, action items, status, approver. |
-| `events`, `event_occurrences`, `event_speakers`, `event_registrations`, `event_reminders` | Event, recurrence, speakers, registrations/QR, reminders. |
+| `meeting_minutes` | Meeting or event, summary, decisions, action items, status, approver, `version` (unique per session). |
+| `events` (`audience_role` for a role target), `event_occurrences`, `event_speakers`, `event_registrations`, `event_reminders` | Event, recurrence, speakers, registrations/QR, reminders. |
 | `academic_calendar_items` | Type, title, dates, target group/roles, notify flag. |
 | `audit_log` | Booking decisions and other actions where the action writes it. |
 
@@ -252,14 +269,19 @@ recipients in `To`; the To/CC/BCC role plan is not applied (see
 | One occurrence clashes | The entire series is refused; nothing is written. |
 | Decision race | The update is guarded on `status = requested`; the loser gets “already decided”. |
 | Professor self-confirm | Not offered; the request goes to the office/guide. |
+| Requester cancels a confirmed booking | Allowed up to two hours before it starts; closer than that the office cancels. |
+| Cancel a hold that backs a scheduled meeting | Refused; cancel the meeting, which releases the hold. |
+| Reject a hold that backs a scheduled meeting | The meeting loses its room and stays scheduled, venue to be confirmed. |
 | Cancel a confirmed booking as the requester | Refused; the office must cancel. |
-| Room block | Can exist in the DB and is honoured by the conflict check, but **no UI or server action creates one**. |
+| Room block | Created from `/admin/rooms`; the overlap trigger still refuses a block over a live booking or block. |
 | Meeting room clash | Refused by the same policy; no meeting row is created. |
 | Invitee no longer active | Refused before insert. |
 | Join URL not http(s) | Refused. |
 | RSVP after cancellation/completion | Refused. |
 | Meeting cancel by a non-caller non-manager | Refused. |
-| Minutes self-approval | Refused. |
+| Minutes self-approval | Refused. A conductor who wrote the minutes has the chair/office approve. |
+| Minutes for a future or cancelled session | Refused; the session must have taken place. |
+| Minutes reject with no note | Refused; a short reason is required. |
 | Public event with an internal audience | Never appears on `/events`; the public opt-in filters `audience = public`. |
 | Academic calendar edit/delete | No action; create a correcting item instead. |
 | Calendar read failure | The whole calendar throws a readable “could not be loaded” error; a missing optional table is tolerated. |
@@ -269,15 +291,14 @@ hold mechanism, but see the limitation below.
 
 ## 8. Known limitations and out of scope
 
-- **No room-block UI or action.** `room_blocks` and its overlap trigger exist, and the booking
-  check honours rows, but staff cannot create a maintenance block from the portal. A DB insert is
-  the only current path.
 - **No completed transition for bookings or meetings.** `completed` is allowed and read; no action
   or scheduler sets it.
 - **No waitlist or auto-release.** A rejected/cancelled booking simply frees the slot.
 - **No booking approval by the Chair alone.** The code lets the Chair decide, but the product
   narrative says the office owns hall confirmation; treat the code as current.
-- **No meeting update action.** There is no “edit meeting and notify”; cancel and recreate.
+- **No meeting update action.** There is no “edit meeting and notify”; cancel and recreate. The
+  room, invitees and minutes of a called meeting cannot be changed in place yet.
+- **Minutes have no edit action.** A typo can be corrected only by filing a new version.
 - **No RSVP mail or calendar invite attachment.** Invitations are portal links; RSVP is in-app.
 - **No recurring meetings or events from the UI.** Meetings are one-off; events have an `rrule`
   column but the event form creates a single occurrence.

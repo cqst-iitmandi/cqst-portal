@@ -76,7 +76,7 @@ const ROUTE_EXPECTATIONS: readonly RouteExpectation[] = [
   },
   {
     path: '/approvals',
-    allowed: ['super_admin', 'chair', 'prof', 'office'],
+    allowed: ['chair', 'prof', 'office'],
     note: 'only deciders reach the queue',
   },
   {
@@ -97,7 +97,6 @@ const ROUTE_EXPECTATIONS: readonly RouteExpectation[] = [
   {
     path: '/claims/new',
     allowed: [
-      'super_admin',
       'prof',
       'office',
       'phd',
@@ -108,21 +107,21 @@ const ROUTE_EXPECTATIONS: readonly RouteExpectation[] = [
       'postdoc',
       'project_staff',
     ],
-    note: 'claim submission excludes chair, course-based students and interns',
+    note: 'claim submission excludes chair, the platform role, course-based students and interns',
   },
   {
     path: '/projects',
-    allowed: ['super_admin', 'chair', 'prof', 'office'],
+    allowed: ['chair', 'prof', 'office'],
     note: 'project administration is academic staff only',
   },
   {
     path: '/announcements/new',
-    allowed: ['super_admin', 'chair', 'prof', 'office'],
+    allowed: ['chair', 'prof', 'office'],
     note: 'publishing announcements is academic staff only',
   },
   {
     path: '/meetings/new',
-    allowed: ['super_admin', 'chair', 'prof', 'office'],
+    allowed: ['chair', 'prof', 'office'],
     note: 'calling a meeting is academic staff only',
   },
 ]
@@ -165,9 +164,54 @@ describe('route access matrix', () => {
     ]
 
     for (const role of ALL_ROLES) {
+      // The platform role is not a member of the org: it reads these org
+      // surfaces only through the audited break-glass path (0054).
+      if (role === 'super_admin') continue
       for (const path of shared) {
         expect(canAccessPath([role], path), `${role} ${path}`).toBe(true)
       }
+    }
+  })
+
+  it('keeps the platform role out of academic queues and inside its console', () => {
+    const closed = [
+      '/leave',
+      '/leave/new',
+      '/approvals',
+      '/claims',
+      '/claims/new',
+      '/progress',
+      '/guide',
+      '/projects',
+      '/announcements/new',
+      '/meetings/new',
+      '/calendar/new',
+      '/bookings',
+      '/tasks',
+      '/requests',
+      '/bugs',
+      '/chat',
+      '/resources',
+      '/compute',
+      '/tickets',
+    ]
+    for (const path of closed) {
+      expect(canAccessPath(['super_admin'], path), path).toBe(false)
+    }
+
+    const open = [
+      '/dashboard',
+      '/profile',
+      '/directory',
+      '/announcements',
+      '/settings',
+      '/mfa',
+      '/admin',
+      '/admin/users',
+      '/admin/platform',
+    ]
+    for (const path of open) {
+      expect(canAccessPath(['super_admin'], path), path).toBe(true)
     }
   })
 

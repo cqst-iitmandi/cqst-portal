@@ -13,6 +13,7 @@ import { StatusStamp } from '@/components/ui/stamp'
 import { createClient } from '@/lib/supabase/server'
 import { hasAnyRole } from '@/lib/rbac'
 import { requirePageAccess } from '@/server/auth/guard'
+import { requesterCancelVerdict } from '@/server/services/booking-policy'
 
 export const metadata: Metadata = { title: 'Booking' }
 
@@ -54,6 +55,15 @@ export default async function BookingDetailPage({
       .in('id', [...new Set(peopleIds)]),
   ])
 
+  // The hold may be the room for a scheduled meeting. Naming it here (and in
+  // the decision/cancel text) removes the failure mode where the two records
+  // silently disagree.
+  const { data: linkedMeeting } = await supabase
+    .from('meetings')
+    .select('id, title, status')
+    .eq('room_booking_id', booking.id)
+    .maybeSingle()
+
   const requester = people?.find((person) => person.id === booking.requested_by)
   const decider = booking.decided_by
     ? people?.find((person) => person.id === booking.decided_by)
@@ -79,10 +89,18 @@ export default async function BookingDetailPage({
 
   const canDecide =
     isActive && booking.status === 'requested' && (isDecider || advisesRequester)
+
+  const liveStatus = booking.status === 'requested' || booking.status === 'confirmed'
+  const cancelVerdict = requesterCancelVerdict(
+    { status: booking.status, startsAt: booking.starts_at },
+    new Date().getTime(),
+  )
+  const isRequester = booking.requested_by === session.id
   const canCancel =
     isActive &&
-    ((booking.status === 'requested' && booking.requested_by === session.id) ||
-      (isDecider && (booking.status === 'requested' || booking.status === 'confirmed')))
+    ((isDecider && liveStatus) || (isRequester && cancelVerdict.ok))
+
+  const meetingIsLive = linkedMeeting?.status === 'scheduled'
   const autoConfirmed = booking.decided_by === booking.requested_by
 
   return (
@@ -180,6 +198,18 @@ export default async function BookingDetailPage({
         </Card>
       ) : null}
 
+      {linkedMeeting ? (
+        <div className="border-l-2 border-gold bg-gold-50/50 px-4 py-3 text-[12px] leading-relaxed text-ink-600">
+          This hold is the room for{' '}
+          <Link href={`/meetings/${linkedMeeting.id}`} className="font-medium underline">
+            {linkedMeeting.title}
+          </Link>
+          {meetingIsLive
+            ? '. Cancelling the meeting releases this room; this hold cannot be cancelled on its own.'
+            : `, which is ${linkedMeeting.status.replace('_', ' ')}.`}
+        </div>
+      ) : null}
+
       {booking.decided_at || booking.decision_note ? (
         <Card>
           <CardHeader>
@@ -208,8 +238,9 @@ export default async function BookingDetailPage({
           <CardHeader>
             <CardTitle className="text-base">Decide this request</CardTitle>
             <p className="text-[12px] text-ink-400">
-              Confirming holds the room; rejecting frees it immediately. A recurring
-              series is decided as a whole.
+              {meetingIsLive
+                ? 'Confirming holds the room for the meeting. A rejection is refused while the meeting is live — cancel the meeting instead. A recurring series is decided as a whole.'
+                : 'Confirming holds the room; rejecting frees it immediately. A recurring series is decided as a whole.'}
             </p>
           </CardHeader>
           <CardContent>
@@ -225,6 +256,16 @@ export default async function BookingDetailPage({
             Cancelling releases the room right away, for every occurrence in a series.
           </p>
         </div>
+      ) : null}
+
+      {!canCancel && isRequester && liveStatus ? (
+        <p className="border-l-2 border-gold bg-gold-50/50 px-4 py-3 text-[12px] leading-relaxed text-ink-600">
+          {meetingIsLive
+            ? 'This hold is the room for a scheduled meeting. Cancel the meeting instead; it releases the room in one step.'
+            : !cancelVerdict.ok
+              ? cancelVerdict.message
+              : 'You can cancel this booking from here.'}
+        </p>
       ) : null}
 
       {!canDecide && !canCancel && booking.status === 'requested' ? (

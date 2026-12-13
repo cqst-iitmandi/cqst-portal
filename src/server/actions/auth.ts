@@ -107,6 +107,17 @@ export async function signInAction(input: {
 
 export async function signOutAction(): Promise<void> {
   const supabase = await createClient()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+
+  // A signed-out browser must stop receiving notifications: erase the endpoints
+  // this account registered before the session is revoked (audit 06 M9).
+  if (user?.id) {
+    const { deletePushSubscriptionsForUser } = await import('@/server/push/send')
+    await deletePushSubscriptionsForUser(user.id)
+  }
+
   await supabase.auth.signOut()
   redirect('/login')
 }

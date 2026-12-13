@@ -4,6 +4,7 @@ import { sortCalendarItems } from '@/components/calendar/aggregate'
 import {
   academicToItem,
   claimCycleToItem,
+  eventDraftToItem,
   eventToItem,
   isAcademicItemVisibleTo,
   meetingToItem,
@@ -67,6 +68,7 @@ export async function loadCalendarItems({
     { data: memberships },
     { data: groupRows },
     { data: eventRows, error: eventError },
+    { data: draftRows, error: draftError },
     { data: meetingRows, error: meetingError },
     { data: roomRows, error: roomError },
     { data: academicRows, error: academicError },
@@ -87,13 +89,26 @@ export async function loadCalendarItems({
     supabase
       .from('events')
       .select('id, slug, title, kind, starts_at, ends_at, all_day, location')
-      .neq('status', 'cancelled')
+      .eq('status', 'published')
       .lt('starts_at', window.endIso)
       .or(
         `ends_at.gte.${window.startIso},and(ends_at.is.null,starts_at.gte.${window.startIso})`,
       )
       .order('starts_at', { ascending: true })
       .limit(500),
+    // Drafts are shown only to the person who wrote them, and are labelled as
+    // drafts rather than painted like a published event.
+    supabase
+      .from('events')
+      .select('id, slug, title, kind, starts_at, ends_at, all_day, location')
+      .eq('status', 'draft')
+      .eq('created_by', viewerId)
+      .lt('starts_at', window.endIso)
+      .or(
+        `ends_at.gte.${window.startIso},and(ends_at.is.null,starts_at.gte.${window.startIso})`,
+      )
+      .order('starts_at', { ascending: true })
+      .limit(200),
     supabase
       .from('meetings')
       .select('id, title, starts_at, ends_at, status, room_id, join_url')
@@ -149,6 +164,7 @@ export async function loadCalendarItems({
 
   if (
     eventError ||
+    draftError ||
     meetingError ||
     roomError ||
     academicError ||
@@ -194,6 +210,7 @@ export async function loadCalendarItems({
 
   const items: CalendarItem[] = [
     ...(eventRows ?? []).map(eventToItem),
+    ...(draftRows ?? []).map(eventDraftToItem),
     ...(meetingRows ?? []).map((row) =>
       meetingToItem(
         row,

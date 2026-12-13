@@ -185,6 +185,23 @@ describe('external sanction block', () => {
           ...leaveInput().record,
           sanctioningAuthority: 'Dean (Academics)',
         },
+        // 0058: the Dean block prints only once the chair stage is recorded.
+        approvals: [
+          {
+            stage: 1,
+            decision: 'approve',
+            approverName: 'Guide Name',
+            decidedAt: '2026-11-24 10:00',
+            signatureHash: 'aaaaaaaaaaaaaaaa',
+          },
+          {
+            stage: 2,
+            decision: 'approve',
+            approverName: 'Chair Name',
+            decidedAt: '2026-11-25 11:00',
+            signatureHash: 'bbbbbbbbbbbbbbbb',
+          },
+        ],
       }),
     )
     expect(dean.externalSanction).toBeDefined()

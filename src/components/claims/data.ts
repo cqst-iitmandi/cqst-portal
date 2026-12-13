@@ -3,10 +3,12 @@ import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { hasAnyRole } from '@/lib/rbac'
+import { hasChairAuthority, hasOfficeAuthority } from '@/lib/authority'
 import type { SessionUser } from '@/server/auth/session'
 import type { ClaimStatus, Database } from '@/types/database'
 
 import { type ClaimKind, type ClaimRoute, isRelationshipStage, routeSummary } from './routing'
+import { proxyRaiserCannotDecide } from './lifecycle'
 
 /**
  * Claim reads used by the detail page and the approvals queue.
@@ -70,6 +72,7 @@ export async function listClaimApprovals(
     .from('claim_approvals')
     .select('id, stage, decision, comments, decided_at, approver_id')
     .eq('claim_id', claimId)
+    .order('decided_at', { ascending: true })
     .order('stage', { ascending: true })
 
   const rows = data ?? []
@@ -164,14 +167,36 @@ export interface ClaimAuthorityTarget {
   route: ClaimRoute
   stage: number
   claimantId: string
+  /** Who entered the claim; the raiser never decides a relationship stage. */
+  raisedBy?: string | null
+  /** Claim org when the caller knows it; otherwise the active-org seat flags. */
+  orgId?: string | null
+}
+
+/**
+ * A live office/chair seat in the claim's org. `getSession()` has already
+ * applied the 0045 bridge, so an explicit false means a seat exists for someone
+ * else and the stale global role must not decide.
+ */
+function hasSeat(
+  session: SessionUser,
+  orgId: string | null | undefined,
+  seat: 'office' | 'chair',
+): boolean {
+  if (orgId) {
+    const org = session.orgs.find((entry) => entry.id === orgId)
+    if (org) return seat === 'office' ? org.office : org.chair
+  }
+  return seat === 'office' ? session.isOrgOffice : session.isOrgChair
 }
 
 /**
  * Whether the signed-in member is the approver at the claim's current stage.
  *
  * Office and chair stages are role checks; the guide stage is the accepted
- * *primary* advisor assignment, or the project PI for a project member. Nobody
- * decides their own claim.
+ * *primary* advisor assignment in force today, or the project PI for a project
+ * member. Nobody decides their own claim, and the person who raised a claim on
+ * somebody else's behalf does not decide its guide stage (0055, audit C1).
  */
 export async function canDecideClaim(
   client: ClaimClient,
@@ -180,16 +205,36 @@ export async function canDecideClaim(
 ): Promise<boolean> {
   if (session.status !== 'active') return false
   if (target.claimantId === session.id) return false
+  if (
+    proxyRaiserCannotDecide(session.id, {
+      route: target.route,
+      stage: target.stage,
+      claimantId: target.claimantId,
+      raisedBy: target.raisedBy ?? null,
+    })
+  ) {
+    return false
+  }
+
+  const isSuperAdmin = hasAnyRole(session.roles, ['super_admin'])
+  const isOffice = hasOfficeAuthority({
+    roles: session.roles,
+    isOrgOffice: hasSeat(session, target.orgId, 'office'),
+  })
+  const isChair = hasChairAuthority({
+    roles: session.roles,
+    isOrgChair: hasSeat(session, target.orgId, 'chair'),
+  })
 
   if (target.route === 'office') {
-    return hasAnyRole(session.roles, ['office', 'super_admin'])
+    return isOffice
   }
 
   if (target.route === 'guide_chair' && target.stage >= 2) {
-    return hasAnyRole(session.roles, ['chair', 'super_admin'])
+    return isChair
   }
 
-  if (hasAnyRole(session.roles, ['super_admin'])) return true
+  if (isSuperAdmin) return true
 
   if (isRelationshipStage(target.route, target.stage)) {
     if (await isAcceptedGuideOf(client, session.id, target.claimantId)) return true
@@ -232,7 +277,7 @@ export async function loadClaimQueue(
   const { data } = await client
     .from('claims')
     .select(
-      'id, ref, title, kind, scheme, total_amount, status, stage, route, claimant_id, submitted_at',
+      'id, ref, title, kind, scheme, total_amount, status, stage, route, claimant_id, raised_by, org_id, submitted_at',
     )
     .in('status', ['submitted', 'under_review'])
     .order('submitted_at', { ascending: true, nullsFirst: false })
@@ -300,12 +345,21 @@ export async function loadClaimQueue(
   const mine = rows.filter((row) => {
     if (row.claimant_id === session.id) return false
     if (row.route === 'office') {
-      return hasAnyRole(session.roles, ['office', 'super_admin'])
+      return hasOfficeAuthority({
+        roles: session.roles,
+        isOrgOffice: hasSeat(session, row.org_id, 'office'),
+      })
     }
     if (row.route === 'guide_chair' && row.stage >= 2) {
-      return hasAnyRole(session.roles, ['chair', 'super_admin'])
+      return hasChairAuthority({
+        roles: session.roles,
+        isOrgChair: hasSeat(session, row.org_id, 'chair'),
+      })
     }
     if (isRelationshipStage(row.route, row.stage)) {
+      // The proxy raiser is never the relationship decider (0055).
+      if (row.raised_by === session.id) return false
+      if (hasAnyRole(session.roles, ['super_admin'])) return true
       return adviseeIds.has(row.claimant_id) || membersLed.has(row.claimant_id)
     }
     return false

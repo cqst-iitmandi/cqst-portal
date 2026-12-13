@@ -3,6 +3,7 @@ import Link from 'next/link'
 import { ArrowLeft, ClipboardList, Download, Search } from 'lucide-react'
 
 import { formatDay } from '@/components/admin/format'
+import { OnboardingExpireForm } from '@/components/onboarding/admin-release-button'
 import { OnboardingToggleForm } from '@/components/onboarding/admin-toggle-form'
 import { onboardingAdminCopy } from '@/components/onboarding/admin-copy'
 import {
@@ -80,13 +81,14 @@ export default async function AdminOnboardingPage({
   const visible =
     status === 'all' ? matching : matching.filter((row) => row.status === status)
 
-  const guideIds = [...new Set(visible.map((row) => row.guide_id).filter((id): id is string => Boolean(id)))]
+  const guideIds = [
+    ...new Set(
+      visible.map((row) => row.guide_id).filter((id): id is string => Boolean(id)),
+    ),
+  ]
 
   const { data: guides } = guideIds.length
-    ? await supabase
-        .from('profiles')
-        .select('id, full_name')
-        .in('id', guideIds)
+    ? await supabase.from('profiles').select('id, full_name').in('id', guideIds)
     : { data: [] as Array<{ id: string; full_name: string }> }
 
   const guideName = new Map((guides ?? []).map((guide) => [guide.id, guide.full_name]))
@@ -98,18 +100,26 @@ export default async function AdminOnboardingPage({
       <header className="flex flex-col gap-4 border-b border-line pb-6 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <p className="text-stamp text-gold-700">{copy.eyebrow}</p>
-          <h1 className="mt-2 font-display text-3xl leading-tight text-ink">{copy.title}</h1>
+          <h1 className="mt-2 font-display text-3xl leading-tight text-ink">
+            {copy.title}
+          </h1>
           <p className="mt-1.5 max-w-2xl text-[13px] leading-relaxed text-ink-500">
             {copy.description}
           </p>
         </div>
 
         <div className="flex flex-wrap items-start gap-2">
-          <a href={exportHref} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+          <a
+            href={exportHref}
+            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+          >
             <Download aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
             {copy.download}
           </a>
-          <Link href="/admin" className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+          <Link
+            href="/admin"
+            className={buttonVariants({ variant: 'ghost', size: 'sm' })}
+          >
             <ArrowLeft aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
             Administration
           </Link>
@@ -147,37 +157,52 @@ export default async function AdminOnboardingPage({
           </div>
 
           <div className="flex items-center gap-2">
-            <button type="submit" className={buttonVariants({ variant: 'primary', size: 'md' })}>
+            <button
+              type="submit"
+              className={buttonVariants({ variant: 'primary', size: 'md' })}
+            >
               {copy.search}
             </button>
             {q.length > 0 || status !== 'all' ? (
-              <Link href="/admin/onboarding" className={buttonVariants({ variant: 'ghost', size: 'md' })}>
+              <Link
+                href="/admin/onboarding"
+                className={buttonVariants({ variant: 'ghost', size: 'md' })}
+              >
                 {copy.clear}
               </Link>
             ) : null}
           </div>
         </form>
 
-        {canToggle ? (
-          <OnboardingToggleForm initialEnabled={flag?.enabled ?? true} />
-        ) : (
-          <div className="flex flex-col gap-1.5 rounded-sm border border-line bg-surface px-4 py-3">
-            <p className="text-[13px] font-medium text-ink">{toggleCopy.readOnlyTitle}</p>
-            <p className="text-[12px] text-ink-600">
-              {(flag?.enabled ?? true) ? toggleCopy.on : toggleCopy.off}
-            </p>
-            <p className="text-[11px] leading-relaxed text-ink-400">
-              {toggleCopy.readOnlyExplanation}
-            </p>
-          </div>
-        )}
+        <div className="space-y-3">
+          {canToggle ? (
+            // The server fails closed: a missing flag refuses submission, so the
+            // switch must not claim the form is open when the row is absent (L2).
+            <OnboardingToggleForm initialEnabled={flag?.enabled ?? false} />
+          ) : (
+            <div className="flex flex-col gap-1.5 rounded-sm border border-line bg-surface px-4 py-3">
+              <p className="text-[13px] font-medium text-ink">
+                {toggleCopy.readOnlyTitle}
+              </p>
+              <p className="text-[12px] text-ink-600">
+                {(flag?.enabled ?? false) ? toggleCopy.on : toggleCopy.off}
+              </p>
+              <p className="text-[11px] leading-relaxed text-ink-400">
+                {toggleCopy.readOnlyExplanation}
+              </p>
+            </div>
+          )}
+
+          <OnboardingExpireForm />
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="mr-1 text-stamp text-ink-400">Status</span>
+        <span className="text-stamp mr-1 text-ink-400">Status</span>
         {ONBOARDING_STATUS_FILTERS.map((filter) => {
           const active = filter.value === status
-          const count = filter.value === 'all' ? all.length : (counts.get(filter.value) ?? 0)
+          const count =
+            filter.value === 'all' ? all.length : (counts.get(filter.value) ?? 0)
           const href =
             filter.value === 'all'
               ? q.length > 0

@@ -10,6 +10,7 @@
 
 export type CalendarSource =
   | 'event'
+  | 'event-draft'
   | 'meeting'
   | 'holiday'
   | 'academic'

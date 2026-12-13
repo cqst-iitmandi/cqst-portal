@@ -27,6 +27,15 @@ import { createAdminClient } from '@/lib/supabase/server'
 import { brandedEmail } from '@/server/email/brand'
 import { queueAndSendEmail } from '@/server/email/queue'
 import { clientAddress, enforceRateLimit } from '@/server/security/rate-limit'
+import {
+  ABANDONED_RELEASE_NOTE,
+  MAX_ONBOARDING_OTP_ATTEMPTS,
+  abandonedReleaseAllowed,
+  intakeClosedBlocks,
+  otpAttemptMessage,
+  otpAttemptOutcome,
+  type PublicIntakeStep,
+} from '@/server/services/onboarding-admin-policy'
 import type { Json, TablesInsert } from '@/types/database'
 
 /**
@@ -48,8 +57,7 @@ const INSTITUTE_EMAIL =
   /^[A-Za-z0-9._%+-]+@(?:iitmandi\.ac\.in|students\.iitmandi\.ac\.in)$/
 const MOBILE = /^[0-9]{10}$/
 const PHONE = /^\+?[0-9]{7,15}$/
-const UUID =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 const APP_REF = /^CQST\/APP\/\d{4}\/\d{4}$/
 const GUIDE_TOKEN = /^[0-9a-f]{48}$/
@@ -61,7 +69,7 @@ const OTP_TTL_MS = 15 * 60 * 1000
 /** 14 minutes, leaving a one-minute floor between two codes. */
 const OTP_RESEND_PROXY_MS = 14 * 60 * 1000
 /** A six-digit code is only as strong as the attempt budget behind it. */
-const MAX_OTP_ATTEMPTS = 5
+const MAX_OTP_ATTEMPTS = MAX_ONBOARDING_OTP_ATTEMPTS
 const MAX_OFFICE_RECIPIENTS = 10
 
 const MIME_EXTENSION: Record<string, string> = {
@@ -88,9 +96,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 function trimmed(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim().length > 0
-    ? value.trim()
-    : undefined
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
 }
 
 function stringList(value: unknown): string[] {
@@ -384,7 +390,11 @@ const onboardingSchema = z
         path: ['tenureEnd'],
         message: 'Enter the date your position ends.',
       })
-    } else if (data.joinedOn && isValidIsoDate(data.joinedOn) && data.tenureEnd < data.joinedOn) {
+    } else if (
+      data.joinedOn &&
+      isValidIsoDate(data.joinedOn) &&
+      data.tenureEnd < data.joinedOn
+    ) {
       ctx.addIssue({
         code: 'custom',
         path: ['tenureEnd'],
@@ -533,6 +543,18 @@ async function onboardingClosed(): Promise<boolean> {
   }
 }
 
+/**
+ * `onboarding.enabled` closes *submission*. An application already in flight
+ * keeps its verify, resend and guide steps: closing the form at the end of an
+ * admission window must not freeze the queue (audit 04, H7). The switch is read
+ * only for a step the rule says it governs, so the other three never depend on
+ * it being reachable.
+ */
+async function intakeRefuses(step: PublicIntakeStep): Promise<boolean> {
+  if (!intakeClosedBlocks(step)) return false
+  return onboardingClosed()
+}
+
 type AdminClient = ReturnType<typeof createAdminClient>
 
 /**
@@ -557,8 +579,7 @@ async function officeRecipients(
     ...new Set(
       (grants ?? [])
         .filter(
-          (grant) =>
-            grant.expires_at === null || Date.parse(grant.expires_at) > now,
+          (grant) => grant.expires_at === null || Date.parse(grant.expires_at) > now,
         )
         .map((grant) => grant.user_id),
     ),
@@ -579,9 +600,7 @@ async function officeRecipients(
     const email = profile.email?.trim().toLowerCase()
     if (!email || seen.has(email)) continue
     seen.add(email)
-    recipients.push(
-      profile.full_name ? { email, name: profile.full_name } : { email },
-    )
+    recipients.push(profile.full_name ? { email, name: profile.full_name } : { email })
     if (recipients.length >= MAX_OFFICE_RECIPIENTS) break
   }
 
@@ -593,27 +612,19 @@ async function officeRecipients(
  * responsibility chair account (`chaircqst@`) is deliberately chair-only and
  * cannot guide; the same person's personal `prof` account is used instead.
  */
-async function isEligibleCqstGuide(
-  admin: AdminClient,
-  id: string,
-): Promise<boolean> {
+async function isEligibleCqstGuide(admin: AdminClient, id: string): Promise<boolean> {
   const [{ data: grants }, { data: profile }] = await Promise.all([
     admin
       .from('user_roles')
       .select('role_key, expires_at')
       .eq('user_id', id)
       .in('role_key', ['prof']),
-    admin
-      .from('profiles')
-      .select('status, affiliation')
-      .eq('id', id)
-      .maybeSingle(),
+    admin.from('profiles').select('status, affiliation').eq('id', id).maybeSingle(),
   ])
 
   const now = Date.now()
   const liveGrant = (grants ?? []).some(
-    (grant) =>
-      grant.expires_at === null || Date.parse(grant.expires_at) > now,
+    (grant) => grant.expires_at === null || Date.parse(grant.expires_at) > now,
   )
 
   // The affiliation is display data. CQST is the only unit this portal
@@ -653,7 +664,10 @@ async function resolveOrgUnit(
   }
 }
 
-async function removeUploads(admin: AdminClient, paths: readonly string[]): Promise<void> {
+async function removeUploads(
+  admin: AdminClient,
+  paths: readonly string[],
+): Promise<void> {
   const present = paths.filter(Boolean)
   if (present.length === 0) return
   try {
@@ -680,10 +694,7 @@ function verifyUrl(ref: string): string {
   return `${env.appUrl}/join/verify?ref=${encodeURIComponent(ref)}`
 }
 
-async function sendOtpEmail(
-  applicant: ApplicantSummary,
-  otp: string,
-): Promise<void> {
+async function sendOtpEmail(applicant: ApplicantSummary, otp: string): Promise<void> {
   const name = escapeHtml(applicant.fullName)
   const ref = escapeHtml(applicant.ref)
   const code = escapeHtml(otp)
@@ -928,12 +939,54 @@ function summaryOf(row: {
   }
 }
 
+/**
+ * Release the unverified row that holds this institute email so the unique
+ * index admits a new submission (audit 04, H2).
+ *
+ * Guarded on the status and on the absent verification timestamp: a row that
+ * passed verification belongs to a real person and is never released from the
+ * public path. The freed row becomes `expired` — the index excludes it, the row
+ * and its files stay, and the note explains what happened to the office.
+ */
+async function releaseAbandonedApplication(
+  admin: AdminClient,
+  email: string,
+): Promise<boolean> {
+  const { data: existing } = await admin
+    .from('onboarding_applications')
+    .select('id, status, email_verified_at')
+    .eq('institute_email', email)
+    .not('status', 'in', '(withdrawn,rejected,expired)')
+    .maybeSingle()
+
+  if (!existing) return false
+  if (
+    !abandonedReleaseAllowed({
+      status: existing.status,
+      emailVerifiedAt: existing.email_verified_at,
+    })
+  ) {
+    return false
+  }
+
+  const { data: released, error } = await admin
+    .from('onboarding_applications')
+    .update({ status: 'expired', office_note: ABANDONED_RELEASE_NOTE })
+    .eq('id', existing.id)
+    .eq('status', 'email_verification')
+    .is('email_verified_at', null)
+    .select('id')
+    .maybeSingle()
+
+  return !error && Boolean(released)
+}
+
 // ── 1. Submit ──────────────────────────────────────────────────────────────
 
 export async function submitOnboardingAction(
   formData: FormData,
 ): Promise<ActionResult<{ ref: string }>> {
-  if (await onboardingClosed()) {
+  if (await intakeRefuses('submit')) {
     return {
       ok: false,
       message: 'The CQST onboarding form is closed right now. Contact the office.',
@@ -942,7 +995,10 @@ export async function submitOnboardingAction(
 
   const payload = parsePayload(formData)
   if (!payload) {
-    return { ok: false, message: 'The form could not be read. Reload the page and try again.' }
+    return {
+      ok: false,
+      message: 'The form could not be read. Reload the page and try again.',
+    }
   }
 
   const parsed = onboardingSchema.safeParse(payload)
@@ -971,8 +1027,18 @@ export async function submitOnboardingAction(
   const address = await clientAddress()
   const [ipAllowed, instituteAllowed, personalAllowed] = await Promise.all([
     enforceRateLimit('onboarding.submit.ip', address, 5, 3600),
-    enforceRateLimit('onboarding.submit.institute', data.instituteEmail.toLowerCase(), 3, 3600),
-    enforceRateLimit('onboarding.submit.personal', data.personalEmail.toLowerCase(), 3, 3600),
+    enforceRateLimit(
+      'onboarding.submit.institute',
+      data.instituteEmail.toLowerCase(),
+      3,
+      3600,
+    ),
+    enforceRateLimit(
+      'onboarding.submit.personal',
+      data.personalEmail.toLowerCase(),
+      3,
+      3600,
+    ),
   ])
   if (!ipAllowed || !instituteAllowed || !personalAllowed) {
     return {
@@ -1037,8 +1103,7 @@ export async function submitOnboardingAction(
       ) {
         return {
           ok: false,
-          message:
-            'Choose a different TA guide, or leave it as "Same as guide".',
+          message: 'Choose a different TA guide, or leave it as "Same as guide".',
         }
       }
       for (const extraId of [data.coGuideId, data.taGuideId]) {
@@ -1171,13 +1236,26 @@ export async function submitOnboardingAction(
       email_otp_attempts: 0,
     }
 
-    const { data: created, error: insertError } = await admin
-      .from('onboarding_applications')
-      // The cast only carries the not-yet-generated `ta_guide_id` key; every
-      // other field was checked against `TablesInsert` above.
-      .insert(row as unknown as TablesInsert<'onboarding_applications'>)
-      .select('ref')
-      .single()
+    // The cast only carries the not-yet-generated `ta_guide_id` key; every
+    // other field was checked against `TablesInsert` above.
+    const insertApplication = () =>
+      admin
+        .from('onboarding_applications')
+        .insert(row as unknown as TablesInsert<'onboarding_applications'>)
+        .select('ref')
+        .single()
+
+    let { data: created, error: insertError } = await insertApplication()
+
+    // A dropped tab is not a second person. Release the unverified row that
+    // holds the address and retry once; a verified live row keeps it and is
+    // reported as a duplicate below.
+    if (
+      insertError?.code === '23505' &&
+      (await releaseAbandonedApplication(admin, data.instituteEmail))
+    ) {
+      ;({ data: created, error: insertError } = await insertApplication())
+    }
 
     if (insertError || !created?.ref) {
       await removeUploads(admin, uploaded)
@@ -1223,10 +1301,8 @@ export async function verifyOnboardingEmailAction(
   ref: string,
   otp: string,
 ): Promise<ActionResult<{ needsGuide: boolean; autoApproved?: boolean }>> {
-  if (await onboardingClosed()) {
-    return { ok: false, message: 'The CQST onboarding form is closed right now.' }
-  }
-
+  // Verify is deliberately not gated on `onboarding.enabled`: closing the form
+  // stops new submissions, not the code an applicant already holds (H7).
   const reference = typeof ref === 'string' ? ref.trim() : ''
   const code = typeof otp === 'string' ? otp.trim() : ''
   if (!APP_REF.test(reference)) {
@@ -1234,6 +1310,21 @@ export async function verifyOnboardingEmailAction(
   }
   if (!OTP.test(code)) {
     return { ok: false, message: 'Enter the six-digit code from the email.' }
+  }
+
+  // A six-digit code with an unlimited verify endpoint is a one-minute brute
+  // force. The per-reference bucket is what a known reference cannot escape;
+  // the per-address bucket stops one host spreading guesses over many refs.
+  const address = await clientAddress()
+  const [ipAllowed, refAllowed] = await Promise.all([
+    enforceRateLimit('onboarding.verify.ip', address, 10, 900),
+    enforceRateLimit('onboarding.verify.ref', reference, 10, 900),
+  ])
+  if (!ipAllowed || !refAllowed) {
+    return {
+      ok: false,
+      message: 'Too many verification attempts. Wait a few minutes and try again.',
+    }
   }
 
   const admin = createAdminClient()
@@ -1257,48 +1348,28 @@ export async function verifyOnboardingEmailAction(
     return { ok: false, message: 'No code is pending. Request a new one.' }
   }
   if (application.email_otp_attempts >= MAX_OTP_ATTEMPTS) {
-    // The code is burnt: clear it so the page cannot be used to keep guessing,
-    // and make the applicant ask for a fresh code (which resets the counter).
-    await admin
-      .from('onboarding_applications')
-      .update({ email_otp_hash: null, email_otp_expires_at: null })
-      .eq('id', application.id)
-      .eq('status', 'email_verification')
     return { ok: false, message: 'Too many incorrect codes. Request a new code.' }
   }
   if (Date.parse(application.email_otp_expires_at) <= Date.now()) {
     return { ok: false, message: 'That code has expired. Request a new one.' }
   }
   if (!constantTimeEqual(sha256Hex(code), application.email_otp_hash)) {
-    const nextAttempts = application.email_otp_attempts + 1
-    const exhausted = nextAttempts >= MAX_OTP_ATTEMPTS
+    // The counter lives in Postgres, in one statement. Reading it here, adding
+    // one and writing it back let N parallel guesses all read `0` and all write
+    // `1`, which turned the five-guess budget into ~5 x N (H1). The function is
+    // guarded on the hash that was just compared, so a resend in between is
+    // never charged to the new code, and it clears the code on the fifth miss.
+    const { data: attempts, error: attemptError } = await admin.rpc(
+      'register_onboarding_otp_attempt',
+      { p_id: application.id, p_hash: application.email_otp_hash },
+    )
 
-    // Guarded on the hash we just checked: if a resend replaced the code in
-    // between, this increment must not consume an attempt against the new one.
-    await admin
-      .from('onboarding_applications')
-      .update(
-        exhausted
-          ? {
-              email_otp_attempts: nextAttempts,
-              email_otp_hash: null,
-              email_otp_expires_at: null,
-            }
-          : { email_otp_attempts: nextAttempts },
-      )
-      .eq('id', application.id)
-      .eq('status', 'email_verification')
-      .eq('email_otp_hash', application.email_otp_hash)
-
-    if (exhausted) {
-      return { ok: false, message: 'Too many incorrect codes. Request a new code.' }
+    if (attemptError) {
+      console.error('register_onboarding_otp_attempt failed:', attemptError.message)
+      return { ok: false, message: 'That code is not correct. Try again.' }
     }
 
-    const remaining = MAX_OTP_ATTEMPTS - nextAttempts
-    return {
-      ok: false,
-      message: `That code is not correct. ${remaining} attempt${remaining === 1 ? '' : 's'} left before it is cancelled.`,
-    }
+    return { ok: false, message: otpAttemptMessage(otpAttemptOutcome(attempts)) }
   }
 
   const faculty = isFacultyRole(application.role_key)
@@ -1317,6 +1388,10 @@ export async function verifyOnboardingEmailAction(
     })
     .eq('id', application.id)
     .eq('status', 'email_verification')
+    // The code that was compared is still the pending one, and the budget was
+    // not spent by a concurrent guess while this one was in flight.
+    .eq('email_otp_hash', application.email_otp_hash)
+    .lt('email_otp_attempts', MAX_OTP_ATTEMPTS)
     .select('id')
     .maybeSingle()
 
@@ -1384,10 +1459,7 @@ export async function verifyOnboardingEmailAction(
 export async function resendOnboardingOtpAction(
   ref: string,
 ): Promise<ActionResult<{ ref: string }>> {
-  if (await onboardingClosed()) {
-    return { ok: false, message: 'The CQST onboarding form is closed right now.' }
-  }
-
+  // In flight, not new: a resend must survive the form being closed (H7).
   const reference = typeof ref === 'string' ? ref.trim() : ''
   if (!APP_REF.test(reference)) {
     return { ok: false, message: 'This application reference is not valid.' }
@@ -1421,8 +1493,7 @@ export async function resendOnboardingOtpAction(
   // 14-minute proxy recovers issue time + 1 minute: do not mint a second code
   // before the first has had a fair chance to arrive.
   if (application.email_otp_expires_at) {
-    const issuedProxy =
-      Date.parse(application.email_otp_expires_at) - OTP_RESEND_PROXY_MS
+    const issuedProxy = Date.parse(application.email_otp_expires_at) - OTP_RESEND_PROXY_MS
     if (Number.isFinite(issuedProxy) && Date.now() < issuedProxy) {
       return {
         ok: false,
@@ -1461,9 +1532,8 @@ export async function decideOnboardingGuideAction(
   decision: 'approve' | 'reject',
   note?: string,
 ): Promise<ActionResult<{ decision: 'approve' | 'reject' }>> {
-  if (await onboardingClosed()) {
-    return { ok: false, message: 'The CQST onboarding form is closed right now.' }
-  }
+  // The guide's decision is part of an application already in flight. Closing
+  // the public form must not invalidate an invitation already sent (H7).
   if (decision !== 'approve' && decision !== 'reject') {
     return { ok: false, message: 'Choose approve or reject.' }
   }

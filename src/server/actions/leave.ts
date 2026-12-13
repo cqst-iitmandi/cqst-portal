@@ -27,7 +27,7 @@ import {
   type LeaveTypeKey,
   type LeaveWindow,
 } from '@/server/services/leave-policy'
-import type { TablesInsert, TablesUpdate } from '@/types/database'
+import type { TablesInsert } from '@/types/database'
 
 import {
   canDecideNow,
@@ -38,6 +38,7 @@ import {
   readBalance,
   readLiveWindows,
   readTypeUsage,
+  type ApplicantProfileMeta,
 } from '@/components/leave/data'
 import type {
   CancelLeaveResult,
@@ -229,6 +230,20 @@ async function discardDraft(draftId: string, storagePath: string | null) {
   }
 }
 
+function rpcMessage(error: unknown, fallback: string): string {
+  const value = error as { message?: unknown } | null
+  const message = typeof value?.message === 'string' ? value.message.trim() : ''
+  return message.length > 0 ? message : fallback
+}
+
+function canRaiseForSession(session: SessionUser): boolean {
+  return (
+    canRaiseFor(session.roles) ||
+    session.isOrgOffice ||
+    session.isSuperAdmin
+  )
+}
+
 /** Read the balance and clash windows for a new request. */
 async function contextFor(
   applicantId: string,
@@ -241,6 +256,20 @@ async function contextFor(
     readLiveWindows(supabase, applicantId, ignoreId),
   ])
   return { balance, existing }
+}
+
+/** Whoever now holds stage 1, derived from the applicant's chain (P2-8). */
+async function stageOneRecipients(
+  applicantId: string,
+  meta: ApplicantProfileMeta,
+): Promise<Awaited<ReturnType<typeof leaveStageRecipients>>> {
+  const route = leaveAuthorityRoute(meta.roles)
+  if (route === 'project_lead') {
+    const lead = meta.projectLeadId ? await profileRecipient(meta.projectLeadId) : null
+    return lead ? [lead] : []
+  }
+  if (route === 'faculty') return officeRecipients()
+  return leaveStageRecipients(1, applicantId)
 }
 
 /**
@@ -261,7 +290,7 @@ export async function previewLeaveContext(
   const parsed = z.string().regex(UUID).safeParse(applicantId)
   if (!parsed.success) return { ok: false, message: 'Choose an applicant.' }
 
-  if (parsed.data !== session.id && !canRaiseFor(session.roles)) {
+  if (parsed.data !== session.id && !canRaiseForSession(session)) {
     return { ok: false, message: 'You cannot raise leave for another person.' }
   }
 
@@ -293,6 +322,7 @@ export async function previewLeaveContext(
     joinedOn: meta.joinedOn,
     fundingSource: meta.fundingSource,
     hasActivePrimaryAdvisor: meta.hasActivePrimaryAdvisor,
+    hasActiveProjectLead: meta.hasActiveProjectLead,
   }
 }
 
@@ -316,7 +346,7 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     if (!UUID.test(onBehalfRaw)) {
       return { ok: false, message: 'Choose who this request is for.' }
     }
-    if (!canRaiseFor(session.roles)) {
+    if (!canRaiseForSession(session)) {
       return {
         ok: false,
         message: 'Only the CQST office may raise leave for another person.',
@@ -329,16 +359,15 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
       }
     }
   } else {
-    if (
-      hasRole(session.roles, 'chair') ||
-      !hasAnyRole(session.roles, SELF_LEAVE_ROLES)
-    ) {
+    const chairSeat = session.isOrgChair || hasRole(session.roles, 'chair')
+    const selfAllowed =
+      hasAnyRole(session.roles, SELF_LEAVE_ROLES) || session.isOrgOffice
+    if (chairSeat || !selfAllowed) {
       return {
         ok: false,
-        message:
-          hasRole(session.roles, 'chair')
-            ? 'The Chairperson cannot self-submit leave here. Contact the CQST office.'
-            : 'Your role cannot submit a self-leave request.',
+        message: chairSeat
+          ? 'The Chairperson cannot self-submit leave here. Contact the CQST office.'
+          : 'Your role cannot submit a self-leave request.',
       }
     }
   }
@@ -388,6 +417,7 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     destination: optionalText(formData.get('destination')),
     contactDuringLeave: optionalText(formData.get('contactDuringLeave')),
     taDutyHeld: formData.get('taDutyHeld') === 'true',
+    taSupervisorId: optionalText(formData.get('taSupervisorId')),
     taSupervisorName: optionalText(formData.get('taSupervisorName')),
     taArrangement: optionalText(formData.get('taArrangement')),
     apcDcNote: optionalText(formData.get('apcDcNote')),
@@ -447,7 +477,9 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     }
   }
 
-  const sanctioningAuthority = sanctioningAuthorityFor(parsed.data.leaveType)
+  const sanctioningAuthority = applicantMeta.roles.includes('chair')
+    ? 'dean_academics'
+    : sanctioningAuthorityFor(parsed.data.leaveType)
 
   const draftPayload: TablesInsert<'leave_requests'> = {
     applicant_id: applicantId,
@@ -466,6 +498,9 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     raised_by_note: isProxy ? note : null,
     leaving_station: parsed.data.leavingStation,
     ta_duty_held: parsed.data.taDutyHeld,
+    ta_supervisor_id: parsed.data.taDutyHeld
+      ? (parsed.data.taSupervisorId ?? null)
+      : null,
     ta_supervisor_name: parsed.data.taDutyHeld
       ? (parsed.data.taSupervisorName ?? null)
       : null,
@@ -539,30 +574,21 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     }
   }
 
-  const advance: TablesUpdate<'leave_requests'> = {
-    status: 'advisor_review',
-    current_stage: 1,
-    submitted_at: new Date().toISOString(),
-  }
+  // Submission is a database RPC: it validates the ordinance (notice, caps,
+  // documents, clubbing, stretch, tenure, quota), then moves the row and writes
+  // the audit row and integrity seal in one transaction (P1-1, P1-6).
+  const { data: submitted, error: advanceError } = await supabase.rpc('submit_leave', {
+    p_request: draft.id,
+  })
 
-  const writer = isProxy ? createAdminClient() : supabase
-
-  const { data: advanced, error: advanceError } = await writer
-    .from('leave_requests')
-    .update(advance)
-    .eq('id', draft.id)
-    .eq('status', 'draft')
-    .select('id, status')
-    .maybeSingle()
-
-  if (advanceError || !advanced) {
+  if (advanceError || !submitted) {
     await discardDraft(draft.id, storagePath)
     return {
       ok: false,
-      message:
-        advanceError?.code === '23514'
-          ? 'The balance or the dates could not hold this request. Nothing was submitted.'
-          : (advanceError?.message ?? 'The request could not be submitted.'),
+      message: rpcMessage(
+        advanceError,
+        'The request could not be submitted. Nothing was recorded.',
+      ),
     }
   }
 
@@ -578,7 +604,7 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     if (applicant) {
       await sendPortalEmail({
         to: [{ email: applicant.email, name: applicant.name }],
-        subject: `[CQST/${refLabel}] Leave request submitted`,
+        subject: `[${refLabel}] Leave request submitted`,
         eyebrow: 'Leave request',
         reference: refLabel,
         paragraphs: [
@@ -593,7 +619,7 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
       })
     }
 
-    const approvers = await leaveStageRecipients(1, applicantId)
+    const approvers = await stageOneRecipients(applicantId, applicantMeta)
     await sendPortalEmail({
       to: approvers
         .filter((recipient) => recipient.id !== session.id)
@@ -601,7 +627,7 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
           email: recipient.email,
           name: recipient.name,
         })),
-      subject: `[CQST/${refLabel}] Leave request awaiting your recommendation`,
+      subject: `[${refLabel}] Leave request awaiting your recommendation`,
       eyebrow: 'Leave approval',
       reference: refLabel,
       paragraphs: [
@@ -614,6 +640,31 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
       entityType: 'leave_request',
       entityId: draft.id,
     })
+
+    // The named TA supervisor/incharge is told, but their concurrence is not a
+    // decision stage (REQUIREMENTS §6). The request stays where it is.
+    const taSupervisor =
+      parsed.data.taDutyHeld && parsed.data.taSupervisorId
+        ? await profileRecipient(parsed.data.taSupervisorId)
+        : null
+
+    if (taSupervisor && taSupervisor.id !== session.id) {
+      await sendPortalEmail({
+        to: [{ email: taSupervisor.email, name: taSupervisor.name }],
+        subject: `[${refLabel}] TA concurrence requested`,
+        eyebrow: 'TA concurrence',
+        reference: refLabel,
+        paragraphs: [
+          `${applicant?.name ?? 'A CQST member'} holds a TA duty during the leave requested for ${parsed.data.startsOn} to ${parsed.data.endsOn}.`,
+          'Open the record to record concurrence or an objection. This does not replace the guide/PI or Chairperson decision.',
+        ],
+        action: { label: 'Open request', path: `/leave/${tail}` },
+        orgCode: session.orgCode,
+        template: 'leave-approval',
+        entityType: 'leave_request',
+        entityId: draft.id,
+      })
+    }
   } catch {
     // Email notification is best-effort.
   }
@@ -624,10 +675,10 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
 /**
  * Correct a returned request and send it back for review.
  *
- * The applicant owns this transition (the update guard permits `returned` ->
- * `advisor_review`), and the attempt is bumped so the fresh stage-1 decision
- * cannot collide with the row that recorded the return on
- * `leave_approvals (request_id, stage, attempt)`.
+ * The applicant (or the office that raised a proxy request) owns this
+ * transition. The RPC re-validates, bumps the attempt so the fresh stage-1
+ * decision cannot collide with the row that recorded the return, and writes the
+ * audit row.
  */
 export async function resubmitLeave(
   requestId: string,
@@ -667,20 +718,28 @@ export async function resubmitLeave(
     return { ok: false, message: 'That request no longer exists.' }
   }
 
-  if (request.applicant_id !== session.id) {
+  const proxyRow =
+    request.raised_by !== null &&
+    request.on_behalf_of !== null &&
+    request.raised_by !== request.on_behalf_of
+  const isProxyOffice = proxyRow && canActAsOrgOffice(session)
+
+  if (request.applicant_id !== session.id && !isProxyOffice) {
     return {
       ok: false,
-      message: 'Only the applicant can correct and resubmit this request.',
+      message: 'Only the applicant or the CQST office can correct and resubmit this request.',
     }
   }
 
-  if (request.raised_by !== request.on_behalf_of) {
+  if (proxyRow && !isProxyOffice) {
     return {
       ok: false,
       message:
         'This request was raised by the CQST office. Ask the office to correct it.',
     }
   }
+
+  const applicantId = request.applicant_id
 
   // Captured before the `returned` gate narrows the type: the release below is
   // decided from the status the row held when it was read.
@@ -693,15 +752,15 @@ export async function resubmitLeave(
     }
   }
 
-  const applicantMeta = await readApplicantMeta(session.id)
+  const applicantMeta = await readApplicantMeta(applicantId)
   if (applicantMeta.status !== 'active') {
     return {
       ok: false,
-      message: 'Your account is not active and cannot resubmit leave.',
+      message: 'The applicant account is not active and cannot resubmit leave.',
     }
   }
 
-  if (await isLeaveFrozen(supabase, session.id)) {
+  if (await isLeaveFrozen(supabase, applicantId)) {
     return { ok: false, message: LEAVE_FROZEN_MESSAGE }
   }
 
@@ -710,8 +769,8 @@ export async function resubmitLeave(
   const readResult = await (async () => {
     try {
       return await Promise.all([
-        contextFor(session.id, academicYear, request.id),
-        readTypeUsage(supabase, session.id, request.leave_type, academicYear),
+        contextFor(applicantId, academicYear, request.id),
+        readTypeUsage(supabase, applicantId, request.leave_type, academicYear),
         supabase.from('leave_attachments').select('id').eq('request_id', request.id).limit(1),
       ])
     } catch {
@@ -769,32 +828,22 @@ export async function resubmitLeave(
     }
   }
 
-  const { data: updated, error } = await supabase
-    .from('leave_requests')
-    .update({
-      starts_on: parsed.data.startsOn,
-      ends_on: parsed.data.endsOn,
-      half_day_start: parsed.data.halfDayStart,
-      half_day_end: parsed.data.halfDayEnd,
-      reason: parsed.data.reason,
-      status: 'advisor_review',
-      current_stage: 1,
-      attempt: request.attempt + 1,
-      submitted_at: new Date().toISOString(),
-    })
-    .eq('id', request.id)
-    .eq('applicant_id', session.id)
-    .eq('status', 'returned')
-    .select('id, ref')
-    .maybeSingle()
+  // The RPC re-validates against the database, bumps the attempt and writes the
+  // audit row. The office proxy correction is authorised there too (P1-4).
+  const { data: resubmitted, error } = await supabase.rpc('submit_leave', {
+    p_request: request.id,
+    p_starts_on: parsed.data.startsOn,
+    p_ends_on: parsed.data.endsOn,
+    p_reason: parsed.data.reason,
+  })
 
-  if (error || !updated) {
+  if (error || !resubmitted) {
     return {
       ok: false,
-      message:
-        error?.code === '23514'
-          ? 'The balance or the dates could not hold this request. Nothing was resubmitted.'
-          : (error?.message ?? 'The request could not be resubmitted.'),
+      message: rpcMessage(
+        error,
+        'The request could not be resubmitted. Nothing was recorded.',
+      ),
     }
   }
 
@@ -807,12 +856,12 @@ export async function resubmitLeave(
 
   // Best-effort confirmation to the applicant, and the stage-1 approver's queue.
   try {
-    const applicant = await profileRecipient(session.id)
+    const applicant = await profileRecipient(applicantId)
 
     if (applicant) {
       await sendPortalEmail({
         to: [{ email: applicant.email, name: applicant.name }],
-        subject: `[CQST/${refLabel}] Leave request resubmitted`,
+        subject: `[${refLabel}] Leave request resubmitted`,
         eyebrow: 'Leave request',
         reference: refLabel,
         paragraphs: [
@@ -826,7 +875,7 @@ export async function resubmitLeave(
       })
     }
 
-    const approvers = await leaveStageRecipients(1, session.id)
+    const approvers = await stageOneRecipients(applicantId, applicantMeta)
     await sendPortalEmail({
       to: approvers
         .filter((recipient) => recipient.id !== session.id)
@@ -834,7 +883,7 @@ export async function resubmitLeave(
           email: recipient.email,
           name: recipient.name,
         })),
-      subject: `[CQST/${refLabel}] Leave request awaiting your recommendation`,
+      subject: `[${refLabel}] Leave request awaiting your recommendation`,
       eyebrow: 'Leave approval',
       reference: refLabel,
       paragraphs: [
@@ -921,10 +970,10 @@ export async function decideLeave(
   // The chain the applicant is on. A project member closes at stage 1 (the PI);
   // a department scholar is recommended by the primary guide and closed by the
   // chair; faculty/office go office -> chair.
-  const authorityRoute = leaveAuthorityRoute(
-    (await readApplicantMeta(request.applicant_id)).roles,
-  )
+  const applicantMeta = await readApplicantMeta(request.applicant_id)
+  const authorityRoute = leaveAuthorityRoute(applicantMeta.roles)
   const singleStage = authorityRoute === 'project_lead'
+  const applicantIsChair = applicantMeta.roles.includes('chair')
 
   const isOfficeRaiseBack =
     input.decision === 'return' &&
@@ -972,80 +1021,26 @@ export async function decideLeave(
     }
   }
 
-  const decidedAt = new Date().toISOString()
+  // One database path: authority, freeze, evidence row, audit row and stage
+  // advance happen in the same transaction (P1-1, P1-5, P1-6). The action is a
+  // session/format wrapper.
+  const { data: decided, error: decideError } = await supabase.rpc('decide_leave', {
+    p_request: request.id,
+    p_decision: input.decision,
+    p_comments: input.comments,
+    p_source: 'portal',
+  })
 
-  // An office raise-back reverses a decision that already occupies
-  // (request_id, stage, attempt); writing it one attempt ahead keeps the
-  // UNIQUE constraint satisfied and lets the resubmission start cleanly at
-  // stage 1.
-  const approvalAttempt = isOfficeRaiseBack ? request.attempt + 1 : request.attempt
-
-  const { data: approval, error: approvalError } = await supabase
-    .from('leave_approvals')
-    .insert({
-      request_id: request.id,
-      stage,
-      attempt: approvalAttempt,
-      approver_id: session.id,
-      approver_role: session.primaryRole,
-      decision: input.decision,
-      comments: input.comments.length > 0 ? input.comments : null,
-      decided_at: decidedAt,
-      source: 'portal',
-    })
-    .select('id')
-    .single()
-
-  if (approvalError || !approval) {
+  if (decideError || !decided) {
     return {
       ok: false,
-      message:
-        approvalError?.code === '23505'
-          ? 'A decision has already been recorded at this stage. Reload the queue.'
-          : (approvalError?.message ?? 'The decision could not be recorded.'),
+      message: rpcMessage(decideError, 'The decision could not be recorded. Reload and try again.'),
     }
   }
 
-  let advance: TablesUpdate<'leave_requests'>
-
-  if (input.decision === 'approve') {
-    advance =
-      stage === 1 && !singleStage
-        ? { status: 'chair_review', current_stage: 2 }
-        : { status: 'approved', current_stage: stage, decided_at: decidedAt }
-  } else if (input.decision === 'return') {
-    // A raise-back restarts at stage 1 on the bumped attempt, so the next
-    // approver records a decision without colliding with the old one.
-    advance = isOfficeRaiseBack
-      ? { status: 'returned', current_stage: 0, attempt: approvalAttempt }
-      : { status: 'returned' }
-  } else {
-    advance = { status: 'rejected', decided_at: decidedAt }
-  }
-
-  const { data: updated, error: updateError } = await supabase
-    .from('leave_requests')
-    .update(advance)
-    .eq('id', request.id)
-    .eq('status', request.status)
-    .eq('current_stage', stage)
-    .select('id, status')
-    .maybeSingle()
-
-  if (updateError || !updated) {
-    try {
-      const admin = createAdminClient()
-      await admin.from('leave_approvals').delete().eq('id', approval.id)
-    } catch {
-      // The message below is still accurate: the request did not move.
-    }
-
-    return {
-      ok: false,
-      message:
-        updateError?.message ?? 'The request could not be moved. Reload and try again.',
-    }
-  }
+  const decidedResult = decided as { status?: unknown }
+  const decidedStatus =
+    typeof decidedResult.status === 'string' ? decidedResult.status : request.status
 
   const tail = refTail(request.ref, request.id)
   revalidatePath('/approvals')
@@ -1060,9 +1055,11 @@ export async function decideLeave(
     const refLabel = request.ref ?? request.id
     const verb =
       input.decision === 'approve'
-        ? updated.status === 'approved'
+        ? decidedStatus === 'approved'
           ? 'approved'
-          : 'recommended to the Chairperson'
+          : applicantIsChair
+            ? 'verified by the office; institute sanction pending'
+            : 'recommended to the Chairperson'
         : input.decision === 'return'
           ? 'returned for revision'
           : 'rejected'
@@ -1070,7 +1067,7 @@ export async function decideLeave(
     if (applicant) {
       await sendPortalEmail({
         to: [{ email: applicant.email, name: applicant.name }],
-        subject: `[CQST/${refLabel}] Leave request ${verb}`,
+        subject: `[${refLabel}] Leave request ${verb}`,
         eyebrow: 'Leave decision',
         reference: refLabel,
         paragraphs: [
@@ -1085,8 +1082,10 @@ export async function decideLeave(
       })
     }
 
-    if (input.decision === 'approve' && updated.status !== 'approved') {
-      const chairs = await leaveStageRecipients(2, request.applicant_id)
+    if (input.decision === 'approve' && decidedStatus !== 'approved') {
+      const chairs = applicantIsChair
+        ? await officeRecipients()
+        : await leaveStageRecipients(2, request.applicant_id)
       // An emergency/time-based request may also be decided by the office.
       const extra = request.emergency_exception ? await officeRecipients() : []
       await sendPortalEmail({
@@ -1096,12 +1095,18 @@ export async function decideLeave(
             email: recipient.email,
             name: recipient.name,
           })),
-        subject: `[CQST/${refLabel}] Leave request awaiting the Chairperson's decision`,
+        subject: applicantIsChair
+          ? `[${refLabel}] Chairperson's leave — institute sanction to record`
+          : `[${refLabel}] Leave request awaiting the Chairperson's decision`,
         eyebrow: 'Leave approval',
         reference: refLabel,
         paragraphs: [
-          `${applicant?.name ?? 'A CQST member'}'s leave request was recommended by the first-stage approver.`,
-          'It is waiting for the final decision in the approvals queue.',
+          applicantIsChair
+            ? `${applicant?.name ?? 'The Chairperson'}'s own leave was verified by the office. The chair cannot sanction their own leave; record the out-of-scope institute sanction and print the Dean (Academics) block.`
+            : `${applicant?.name ?? 'A CQST member'}'s leave request was recommended by the first-stage approver.`,
+          applicantIsChair
+            ? 'The request is waiting in the approvals queue.'
+            : 'It is waiting for the final decision in the approvals queue.',
         ],
         action: { label: 'Open approvals', path: '/approvals' },
         orgCode: session.orgCode,
@@ -1113,14 +1118,56 @@ export async function decideLeave(
 
     await notifyUsersPush([request.applicant_id], {
       title: `Leave ${refLabel} ${verb}`,
-      body: input.comments || `Status: ${updated.status}`,
+      body: input.comments || `Status: ${decidedStatus}`,
       url: `/leave/${tail}`,
     })
   } catch {
     // Notification is best-effort.
   }
 
-  return { ok: true, status: updated.status }
+  return { ok: true, status: decidedStatus }
+}
+
+/**
+ * TA supervisor / incharge concurrence. It is recorded against the request but
+ * is not a decision stage: it never moves the status and never replaces the
+ * guide/PI or chair authority (REQUIREMENTS §6).
+ */
+export async function recordLeaveConcurrenceAction(
+  requestId: string,
+  decision: 'concur' | 'object',
+  comments: string,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const session = await getSession()
+  if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: inactiveStatusMessage(session.status) }
+  }
+  if (!UUID.test(requestId)) return { ok: false, message: 'Unknown request.' }
+
+  const clean = comments.trim().slice(0, 2000)
+  if (decision === 'object' && clean.length < 5) {
+    return { ok: false, message: 'Say what needs to change before concurrence.' }
+  }
+
+  const supabase = await createClient()
+  const { data, error } = await supabase.rpc('record_leave_concurrence', {
+    p_request: requestId,
+    p_kind: 'ta_supervisor',
+    p_decision: decision,
+    p_comments: clean,
+  })
+
+  if (error || !data) {
+    return {
+      ok: false,
+      message: rpcMessage(error, 'The concurrence could not be recorded.'),
+    }
+  }
+
+  revalidatePath('/leave')
+  revalidatePath('/approvals')
+  return { ok: true }
 }
 
 /**
@@ -1180,24 +1227,15 @@ export async function cancelLeave(
     }
   }
 
-  const { data: updated, error } = await supabase
-    .from('leave_requests')
-    .update({
-      status: 'withdrawn',
-      current_stage: 0,
-      cancelled_at: new Date().toISOString(),
-      cancellation_reason: parsed.data.reason,
-    })
-    .eq('id', request.id)
-    .eq('applicant_id', session.id)
-    .in('status', ['draft', 'returned', 'advisor_review'])
-    .select('id')
-    .maybeSingle()
+  const { data: withdrawn, error } = await supabase.rpc('withdraw_leave', {
+    p_request: request.id,
+    p_reason: parsed.data.reason,
+  })
 
-  if (error || !updated) {
+  if (error || !withdrawn) {
     return {
       ok: false,
-      message: error?.message ?? 'The request could not be withdrawn.',
+      message: rpcMessage(error, 'The request could not be withdrawn.'),
     }
   }
 
@@ -1212,13 +1250,14 @@ export async function cancelLeave(
     try {
       const applicant = await profileRecipient(session.id)
       const refLabel = request.ref ?? request.id
-      const approvers = await leaveStageRecipients(1, request.applicant_id)
+      const meta = await readApplicantMeta(request.applicant_id)
+      const approvers = await stageOneRecipients(request.applicant_id, meta)
       await sendPortalEmail({
         to: approvers.map((recipient) => ({
           email: recipient.email,
           name: recipient.name,
         })),
-        subject: `[CQST/${refLabel}] Leave request withdrawn`,
+        subject: `[${refLabel}] Leave request withdrawn`,
         eyebrow: 'Leave request',
         reference: refLabel,
         paragraphs: [
@@ -1304,55 +1343,36 @@ export async function grantBridgeExemptionAction(
     }
   }
 
-  const adjustedTotal = Number(req.total_days) - bridge.exemptDays
-  if (adjustedTotal < 0.5) {
+  const adjustedTotalBefore = Number(req.total_days) - bridge.exemptDays
+  if (adjustedTotalBefore < 0.5) {
     return {
       ok: false,
       message: 'The exemption covers the whole request; at least half a day must remain chargeable.',
     }
   }
 
-  const { data: updated, error } = await supabase
-    .from('leave_requests')
-    .update({
-      bridge_exempt_requested: true,
-      office_exempt_weekends: true,
-      exempt_days: bridge.exemptDays,
-      total_days: adjustedTotal,
-    })
-    .eq('id', req.id)
-    .eq('office_exempt_weekends', false)
-    .in('status', ['submitted', 'advisor_review', 'chair_review', 'returned'])
-    .select('id')
-
-  if (error) {
-    return {
-      ok: false,
-      message: isAuthorityDenial(error)
-        ? 'Only the office or chair can grant weekend/holiday exemptions.'
-        : error.message,
-    }
-  }
-  if (!updated || updated.length === 0) {
-    return {
-      ok: false,
-      message: 'The request changed while the exemption was being applied. Reload and retry.',
-    }
-  }
-
-  const admin = createAdminClient()
-  const { error: auditError } = await admin.from('audit_log').insert({
-    actor_id: session.id,
-    actor_role: session.primaryRole,
-    action: 'leave.exemption.grant',
-    entity_type: 'leave_request',
-    entity_id: req.id,
-    before: { total_days: req.total_days, exempt_days: 0 },
-    after: { total_days: adjustedTotal, exempt_days: bridge.exemptDays },
+  const { data: exempted, error } = await supabase.rpc('apply_leave_exemption', {
+    p_request: req.id,
+    p_exempt_days: bridge.exemptDays,
   })
-  if (auditError) {
-    console.error('leave.exemption.grant audit write failed:', auditError.message)
+
+  if (error || !exempted) {
+    return {
+      ok: false,
+      message: rpcMessage(
+        error,
+        isAuthorityDenial(error)
+          ? 'Only the office or chair can grant weekend/holiday exemptions.'
+          : 'The request changed while the exemption was being applied. Reload and retry.',
+      ),
+    }
   }
+
+  const exemptResult = exempted as { total_days?: unknown }
+  const adjustedTotal =
+    typeof exemptResult.total_days === 'number'
+      ? exemptResult.total_days
+      : adjustedTotalBefore
 
   const tail = refTail(req.ref, req.id)
   revalidatePath('/leave')
@@ -1364,7 +1384,7 @@ export async function grantBridgeExemptionAction(
     const refLabel = req.ref ?? req.id
     await sendPortalEmail({
       to: applicant ? [{ email: applicant.email, name: applicant.name }] : [],
-      subject: `[CQST/${refLabel}] Weekend/holiday exemption applied`,
+      subject: `[${refLabel}] Weekend/holiday exemption applied`,
       eyebrow: 'Leave request',
       reference: refLabel,
       paragraphs: [
@@ -1397,6 +1417,26 @@ export async function grantBridgeExemptionAction(
 // re-checks the same flags on the insert/update.
 
 const FREEZE_TIMESTAMP = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?$/
+
+/**
+ * A date-only freeze is an IST day, not 00:00 UTC. `20 Dec` as an end date must
+ * lift at 23:59:59 IST on the 20th (P2-7).
+ */
+function istBoundary(value: string, edge: 'start' | 'end'): string {
+  const trimmed = value.trim()
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return edge === 'start'
+      ? `${trimmed}T00:00:00+05:30`
+      : `${trimmed}T23:59:59+05:30`
+  }
+  if (FREEZE_TIMESTAMP.test(trimmed)) {
+    const normal = trimmed.replace(' ', 'T')
+    const withSeconds = normal.length === 16 ? `${normal}:00` : normal
+    return `${withSeconds}+05:30`
+  }
+  const parsed = new Date(trimmed)
+  return Number.isNaN(parsed.getTime()) ? trimmed : parsed.toISOString()
+}
 
 const freezeWindowSchema = z
   .object({
@@ -1477,9 +1517,11 @@ export async function setLeaveFreezeAction(input: unknown): Promise<FreezeAction
       scope_type: parsed.data.scopeType,
       scope_id: parsed.data.scopeType === 'org' ? null : (parsed.data.scopeId ?? null),
       module: 'leave',
-      starts_at: parsed.data.startsAt ?? now,
-      ends_at: parsed.data.endsAt,
-      grace_until: parsed.data.graceUntil ?? null,
+      starts_at: parsed.data.startsAt ? istBoundary(parsed.data.startsAt, 'start') : now,
+      ends_at: istBoundary(parsed.data.endsAt, 'end'),
+      grace_until: parsed.data.graceUntil
+        ? istBoundary(parsed.data.graceUntil, 'end')
+        : null,
       frozen_at: parsed.data.freezeNow ? now : null,
       active: true,
       created_by: session.id,
@@ -1541,7 +1583,7 @@ export async function clearLeaveFreezeAction(
 
   const { data: updated, error } = await supabase
     .from('freeze_windows')
-    .update({ active: false, frozen_at: null, notes: cleanReason })
+    .update({ active: false, frozen_at: null })
     .eq('id', window.id)
     .select('id')
     .maybeSingle()

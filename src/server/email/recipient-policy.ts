@@ -18,9 +18,12 @@ import type { EmailAddress } from './types'
  * Recipient metadata for the policy engine.
  *
  * One read per dimension for the whole recipient set - profiles, live roles,
- * category preferences, today's email count and the coalescing timestamp. The
- * same loader serves `sendPortalEmail()` (which plans per recipient) and
- * `queueAndSendEmail()` (which gates a direct call site that did not plan).
+ * category preferences, today's email count and the coalescing timestamp. Every
+ * `in.(...)` filter is chunked: 500 UUIDs is ~18 KB in the query string, past
+ * Node's 16 KB header limit, so an unchunked fan-out failed as a whole and took
+ * the in-app rows with it (audit 06 H2). The same loader serves
+ * `sendPortalEmail()` (which plans per recipient) and `queueAndSendEmail()`
+ * (which gates a direct call site that did not plan).
  */
 
 export interface RecipientMeta {
@@ -32,6 +35,21 @@ export interface RecipientMeta {
   hasPreference: boolean
   emailsSentToday: number
   lastEmailedAt: Date | null
+}
+
+/**
+ * The map plus whether every read succeeded. A failed read must not turn into
+ * "no policy": the caller skips mail and still writes in-app rows instead of
+ * sending ungated (audit 06 H2).
+ */
+export interface DeliveryMetaResult {
+  meta: Map<string, RecipientMeta>
+  ok: boolean
+}
+
+export interface RecipientIdentity {
+  userId: string
+  orgId: string | null
 }
 
 interface ProfilePick {
@@ -56,6 +74,17 @@ interface RolePick {
   expires_at: string | null
 }
 
+/** PostgREST `in.(...)` chunks: 100 keeps the query string well under 16 KB. */
+export const QUERY_CHUNK = 100
+
+function chunk<T>(items: readonly T[], size: number = QUERY_CHUNK): T[][] {
+  const chunks: T[][] = []
+  for (let index = 0; index < items.length; index += size) {
+    chunks.push(items.slice(index, index + size))
+  }
+  return chunks
+}
+
 export function emptyMeta(): RecipientMeta {
   return {
     userId: null,
@@ -68,99 +97,135 @@ export function emptyMeta(): RecipientMeta {
   }
 }
 
+/**
+ * Portal identities for a set of addresses, chunked. Used by the policy loader
+ * and by the degraded path where mail is skipped but the bell still updates.
+ */
+export async function lookupRecipientIdentities(
+  emails: readonly string[],
+): Promise<Map<string, RecipientIdentity>> {
+  const admin = createAdminClient()
+  const result = new Map<string, RecipientIdentity>()
+  const unique = [...new Set(emails.map((email) => email.trim().toLowerCase()))]
+  if (unique.length === 0) return result
+
+  for (const batch of chunk(unique)) {
+    const { data } = await admin
+      .from('profiles')
+      .select('id, email, org_id')
+      .in('email', batch)
+      .eq('status', 'active')
+
+    for (const row of data ?? []) {
+      result.set(row.email.trim().toLowerCase(), {
+        userId: row.id,
+        orgId: row.org_id,
+      })
+    }
+  }
+
+  return result
+}
+
 export async function loadDeliveryMeta(
   recipients: readonly EmailAddress[],
   category: string,
   template: string,
   now: Date,
-): Promise<Map<string, RecipientMeta>> {
+): Promise<DeliveryMetaResult> {
   const admin = createAdminClient()
   const emails = [...new Set(recipients.map((r) => r.email.trim().toLowerCase()))]
   const result = new Map<string, RecipientMeta>()
 
-  if (emails.length === 0) return result
+  if (emails.length === 0) return { meta: result, ok: true }
 
   const dayStart = startOfIstDay(now).toISOString()
   const coalesceStart = new Date(now.getTime() - 5 * 60_000).toISOString()
 
-  const [{ data: profiles }, { data: todayRows }, { data: recentRows }] =
-    await Promise.all([
-      admin
-        .from('profiles')
-        .select('id, email, full_name, display_name, org_id')
-        .in('email', emails)
-        .eq('status', 'active'),
-      admin
-        .from('email_outbox')
-        .select('to_email, template')
-        .in('to_email', emails)
-        .gte('created_at', dayStart),
-      admin
-        .from('email_outbox')
-        .select('to_email, created_at')
-        .in('to_email', emails)
-        .eq('template', template)
-        .gte('created_at', coalesceStart),
-    ])
-
+  let ok = true
   const byEmail = new Map<string, ProfilePick>()
-  for (const profile of (profiles ?? []) as ProfilePick[]) {
-    byEmail.set(profile.email.trim().toLowerCase(), profile)
-  }
-
-  const sentToday = new Map<string, number>()
-  for (const row of todayRows ?? []) {
-    // Statutory, security and recovery mail is exempt from the cap (§2.2); it
-    // must not eat the person's routine allowance.
-    const rowClass = resolveEventPolicy(eventKeyForTemplate(row.template)).email
-    if (isExemptClass(rowClass)) continue
-
-    const key = row.to_email.trim().toLowerCase()
-    sentToday.set(key, (sentToday.get(key) ?? 0) + 1)
-  }
-
+  const todayCount = new Map<string, number>()
   const lastEmail = new Map<string, Date>()
-  for (const row of recentRows ?? []) {
-    const key = row.to_email.trim().toLowerCase()
-    const at = new Date(row.created_at)
-    const current = lastEmail.get(key)
-    if (!current || at > current) lastEmail.set(key, at)
+
+  for (const batch of chunk(emails)) {
+    const [{ data: profiles, error: profileError }, { data: todayRows, error: todayError }, { data: recentRows, error: recentError }] =
+      await Promise.all([
+        admin
+          .from('profiles')
+          .select('id, email, full_name, display_name, org_id')
+          .in('email', batch)
+          .eq('status', 'active'),
+        admin
+          .from('email_outbox')
+          .select('to_email, template')
+          .in('to_email', batch)
+          .neq('status', 'suppressed')
+          .gte('created_at', dayStart),
+        admin
+          .from('email_outbox')
+          .select('to_email, created_at')
+          .in('to_email', batch)
+          .eq('template', template)
+          .gte('created_at', coalesceStart),
+      ])
+
+    if (profileError || todayError || recentError) ok = false
+
+    for (const profile of (profiles ?? []) as ProfilePick[]) {
+      byEmail.set(profile.email.trim().toLowerCase(), profile)
+    }
+
+    for (const row of todayRows ?? []) {
+      // Statutory, security and recovery mail is exempt from the cap (§2.2); it
+      // must not eat the person's routine allowance.
+      const rowClass = resolveEventPolicy(eventKeyForTemplate(row.template)).email
+      if (isExemptClass(rowClass)) continue
+
+      const key = row.to_email.trim().toLowerCase()
+      todayCount.set(key, (todayCount.get(key) ?? 0) + 1)
+    }
+
+    for (const row of recentRows ?? []) {
+      const key = row.to_email.trim().toLowerCase()
+      const at = new Date(row.created_at)
+      const current = lastEmail.get(key)
+      if (!current || at > current) lastEmail.set(key, at)
+    }
   }
 
   const ids = [...byEmail.values()].map((profile) => profile.id)
-  let roleRows: RolePick[] = []
-  let preferenceRows: PreferencePick[] = []
-
-  if (ids.length > 0) {
-    const [{ data: roles }, { data: preferences }] = await Promise.all([
-      admin.from('user_roles').select('user_id, role_key, expires_at').in('user_id', ids),
-      admin
-        .from('notification_preferences')
-        .select('user_id, in_app, push, email, digest')
-        .in('user_id', ids)
-        .eq('category', category),
-    ])
-    roleRows = (roles ?? []) as RolePick[]
-    preferenceRows = (preferences ?? []) as PreferencePick[]
-  }
-
   const rolesByUser = new Map<string, string[]>()
-  const nowMs = now.getTime()
-  for (const row of roleRows) {
-    if (row.expires_at !== null && Date.parse(row.expires_at) <= nowMs) continue
-    const current = rolesByUser.get(row.user_id) ?? []
-    current.push(row.role_key)
-    rolesByUser.set(row.user_id, current)
-  }
-
   const preferenceByUser = new Map<string, CategoryPreference>()
-  for (const row of preferenceRows) {
-    preferenceByUser.set(row.user_id, {
-      in_app: row.in_app,
-      push: row.push,
-      email: row.email,
-      digest: row.digest,
-    })
+
+  for (const batch of chunk(ids)) {
+    const [{ data: roles, error: roleError }, { data: preferences, error: preferenceError }] =
+      await Promise.all([
+        admin.from('user_roles').select('user_id, role_key, expires_at').in('user_id', batch),
+        admin
+          .from('notification_preferences')
+          .select('user_id, in_app, push, email, digest')
+          .in('user_id', batch)
+          .eq('category', category),
+      ])
+
+    if (roleError || preferenceError) ok = false
+
+    const nowMs = now.getTime()
+    for (const row of (roles ?? []) as RolePick[]) {
+      if (row.expires_at !== null && Date.parse(row.expires_at) <= nowMs) continue
+      const current = rolesByUser.get(row.user_id) ?? []
+      current.push(row.role_key)
+      rolesByUser.set(row.user_id, current)
+    }
+
+    for (const row of (preferences ?? []) as PreferencePick[]) {
+      preferenceByUser.set(row.user_id, {
+        in_app: row.in_app,
+        push: row.push,
+        email: row.email,
+        digest: row.digest,
+      })
+    }
   }
 
   for (const email of emails) {
@@ -173,9 +238,47 @@ export async function loadDeliveryMeta(
         ? (preferenceByUser.get(profile.id) ?? DEFAULT_PREFERENCE)
         : DEFAULT_PREFERENCE,
       hasPreference: Boolean(profile && preferenceByUser.has(profile.id)),
-      emailsSentToday: sentToday.get(email) ?? 0,
+      emailsSentToday: todayCount.get(email) ?? 0,
       lastEmailedAt: lastEmail.get(email) ?? null,
     })
+  }
+
+  return { meta: result, ok }
+}
+
+/**
+ * Non-exempt mail actually **sent** today (IST). The dispatcher must count this
+ * at send time: a 40-message overnight backlog was created yesterday, so a
+ * created-at count would release it all at 08:00, ten times a scholar's cap.
+ */
+export async function countEmailsSentToday(
+  emails: readonly string[],
+  now: Date,
+): Promise<Map<string, number>> {
+  const admin = createAdminClient()
+  const dayStart = startOfIstDay(now).toISOString()
+  const unique = [...new Set(emails.map((email) => email.trim().toLowerCase()))]
+  const result = new Map<string, number>()
+  if (unique.length === 0) return result
+
+  for (const batch of chunk(unique)) {
+    const { data, error } = await admin
+      .from('email_outbox')
+      .select('to_email, template')
+      .in('to_email', batch)
+      .gte('sent_at', dayStart)
+
+    if (error) {
+      console.error('sent-today count failed:', error.message)
+      continue
+    }
+
+    for (const row of data ?? []) {
+      const rowClass = resolveEventPolicy(eventKeyForTemplate(row.template)).email
+      if (isExemptClass(rowClass)) continue
+      const key = row.to_email.trim().toLowerCase()
+      result.set(key, (result.get(key) ?? 0) + 1)
+    }
   }
 
   return result
@@ -205,12 +308,12 @@ export async function insertNotifications(
   const admin = createAdminClient()
 
   for (let index = 0; index < rows.length; index += NOTIFICATION_CHUNK) {
-    const chunk = rows.slice(index, index + NOTIFICATION_CHUNK)
+    const chunkRows = rows.slice(index, index + NOTIFICATION_CHUNK)
     // The (user_id, event_key) unique constraint is the idempotency guarantee;
     // a retried action updates nothing instead of duplicating the bell.
     const { error } = await admin
       .from('notifications')
-      .upsert(chunk, { onConflict: 'user_id,event_key', ignoreDuplicates: true })
+      .upsert(chunkRows, { onConflict: 'user_id,event_key', ignoreDuplicates: true })
 
     if (error) {
       // A notification must never roll back the action that already committed.

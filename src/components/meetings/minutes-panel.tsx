@@ -3,7 +3,7 @@
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
-import { Textarea } from '@/components/ui/input'
+import { Input, Textarea } from '@/components/ui/input'
 import { StatusStamp } from '@/components/ui/stamp'
 import { decideMinutesAction, submitMinutesAction } from '@/server/actions/minutes'
 
@@ -13,20 +13,29 @@ export interface MinutesItem {
   decisions: string | null
   action_items: string | null
   status: 'pending_approval' | 'approved' | 'rejected'
+  approval_note: string | null
+  submitted_by: string
+  version: number
   created_at: string
 }
 
 export function MinutesPanel({
   meetingId,
   eventId,
+  viewerId,
   canSubmit,
   canApprove,
+  submitHint,
   entries,
 }: {
   meetingId?: string
   eventId?: string
+  /** The signed-in member, so nobody is offered approval of their own minutes. */
+  viewerId: string
   canSubmit: boolean
   canApprove: boolean
+  /** Why the submit form is not offered, when `canSubmit` is false. */
+  submitHint?: string
   entries: MinutesItem[]
 }) {
   const router = useRouter()
@@ -34,6 +43,7 @@ export function MinutesPanel({
   const [summary, setSummary] = useState('')
   const [decisions, setDecisions] = useState('')
   const [actionItems, setActionItems] = useState('')
+  const [note, setNote] = useState('')
   const [msg, setMsg] = useState<string | null>(null)
 
   function onSubmit(e: React.FormEvent) {
@@ -54,18 +64,25 @@ export function MinutesPanel({
       setSummary('')
       setDecisions('')
       setActionItems('')
-      setMsg('Minutes submitted for conductor approval.')
+      setMsg('Minutes submitted for approval.')
       router.refresh()
     })
   }
 
   function onDecide(minutesId: string, decision: 'approved' | 'rejected') {
+    setMsg(null)
+    if (decision === 'rejected' && note.trim().length < 5) {
+      setMsg('Add a short note explaining why the minutes are rejected.')
+      return
+    }
+
     startTransition(async () => {
-      const result = await decideMinutesAction({ minutesId, decision })
+      const result = await decideMinutesAction({ minutesId, decision, note: note.trim() || undefined })
       if (!result.ok) {
         setMsg(result.message)
         return
       }
+      setNote('')
       router.refresh()
     })
   }
@@ -75,8 +92,9 @@ export function MinutesPanel({
       <div>
         <h2 className="font-display text-lg text-ink">Minutes of Meeting (MoM)</h2>
         <p className="text-[12px] text-ink-500">
-          Invited participants may submit minutes. The professor/organizer who conducted
-          the session approves them for tracking.
+          Minutes are filed after the session has taken place. The professor or organiser
+          who conducted it approves them; when they wrote the minutes themselves, the chair
+          or the office approves instead.
         </p>
       </div>
 
@@ -108,6 +126,10 @@ export function MinutesPanel({
             {pending ? 'Submitting…' : 'Submit minutes'}
           </Button>
         </form>
+      ) : submitHint ? (
+        <p className="border-l-2 border-line bg-paper px-3 py-2 text-[12px] leading-relaxed text-ink-500">
+          {submitHint}
+        </p>
       ) : null}
 
       <div className="space-y-3">
@@ -119,6 +141,7 @@ export function MinutesPanel({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-mono text-[11px] text-ink-400">
                   {new Date(m.created_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                  {m.version > 1 ? ` · version ${m.version}` : ''}
                 </span>
                 <StatusStamp
                   variant={
@@ -143,14 +166,32 @@ export function MinutesPanel({
                   <strong>Action items:</strong> {m.action_items}
                 </p>
               ) : null}
-              {canApprove && m.status === 'pending_approval' ? (
-                <div className="mt-3 flex gap-2">
-                  <Button size="sm" disabled={pending} onClick={() => onDecide(m.id, 'approved')}>
-                    Approve MoM
-                  </Button>
-                  <Button size="sm" variant="outline" disabled={pending} onClick={() => onDecide(m.id, 'rejected')}>
-                    Reject
-                  </Button>
+              {m.approval_note ? (
+                <p className="mt-1.5 text-[12px] text-ink-500">
+                  <strong>Decision note:</strong> {m.approval_note}
+                </p>
+              ) : null}
+              {canApprove && m.status === 'pending_approval' && m.submitted_by !== viewerId ? (
+                <div className="mt-3 space-y-2">
+                  <Input
+                    value={note}
+                    onChange={(event) => setNote(event.target.value)}
+                    placeholder="Reason (required to reject)"
+                    className="max-w-md"
+                  />
+                  <div className="flex gap-2">
+                    <Button size="sm" disabled={pending} onClick={() => onDecide(m.id, 'approved')}>
+                      Approve MoM
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={pending}
+                      onClick={() => onDecide(m.id, 'rejected')}
+                    >
+                      Reject
+                    </Button>
+                  </div>
                 </div>
               ) : null}
             </div>

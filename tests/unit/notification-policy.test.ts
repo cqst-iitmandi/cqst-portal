@@ -5,13 +5,17 @@ import {
   buildChangelogNotificationRows,
   changelogEventKey,
   DEFAULT_PREFERENCE,
+  decisionFingerprint,
+  decisionRefFor,
   EMAIL_DAILY_CAPS,
   emailRoleFor,
   eventKeyForTemplate,
   isChangelogEventKey,
   isExemptClass,
+  isNotificationEventKey,
   isQuietHours,
   isWithinCoalesceWindow,
+  nextCapResetSlot,
   nextDigestSlot,
   nextQuietHoursEnd,
   notificationDedupeKey,
@@ -62,6 +66,21 @@ describe('event policy matrix', () => {
     expect(eventKeyForTemplate('bug-report')).toBe('system.bug-report')
     expect(eventKeyForTemplate('booking-invite')).toBe('booking.invite')
     expect(eventKeyForTemplate('password-reset')).toBe('account.recovery')
+  })
+
+  it('classifies security-trigger mail as security, not routine', () => {
+    // 0048 writes `template: 'security-alert'` into the digest queue. Without
+    // the mapping it resolves to system.generic and eats the daily cap.
+    expect(eventKeyForTemplate('security-alert')).toBe('security.alert')
+    expect(resolveEventPolicy('security.alert').email).toBe('security')
+    expect(planDelivery('security.alert', context({ emailsSentToday: 99 })).reason).toBe(
+      'exempt',
+    )
+  })
+
+  it('sends an external event invitation immediately', () => {
+    expect(eventKeyForTemplate('event-invite')).toBe('booking.invite')
+    expect(planDelivery('booking.invite', context({ external: true })).email).toBe('send')
   })
 
   it('keeps a booking invitation on email', () => {
@@ -138,6 +157,21 @@ describe('event policy matrix', () => {
     expect(weekly.push).toBe(false)
   })
 
+  it('does not push routine mail during quiet hours', () => {
+    const night = planDelivery('leave.submitted', {
+      ...context({ now: NIGHT }),
+      preference: { ...DEFAULT_PREFERENCE, push: true },
+    })
+    expect(night.push).toBe(false)
+
+    // A security alert is time-sensitive and still pushes.
+    const security = planDelivery('security.alert', {
+      ...context({ now: NIGHT }),
+      preference: { ...DEFAULT_PREFERENCE, push: true },
+    })
+    expect(security.push).toBe(true)
+  })
+
   it('falls back to the routine policy for an unknown key', () => {
     expect(resolveEventPolicy('does.not.exist').email).toBe('digest')
   })
@@ -158,13 +192,14 @@ describe('per-role daily caps', () => {
     expect(plan.channels).toContain('digest')
   })
 
-  it('still queues a capped message when the digest switch is off', () => {
+  it('still delivers a capped message after the allowance resets when digest is off', () => {
     const plan = planDelivery('leave.decision', {
       ...context({ emailsSentToday: 5 }),
       preference: { ...DEFAULT_PREFERENCE, digest: false },
     })
-    expect(plan.email).toBe('digest')
+    expect(plan.email).toBe('deferred')
     expect(plan.reason).toBe('cap_reached')
+    expect(plan.scheduledFor?.toISOString()).toBe('2026-12-14T02:30:00.000Z')
   })
 
   it('lets the office send more than a scholar before capping', () => {
@@ -229,6 +264,19 @@ describe('quiet hours (20:00–08:00 IST)', () => {
     expect(nextDigestSlot(NIGHT).toISOString()).toBe('2026-12-14T02:30:00.000Z')
   })
 
+  it('never returns a slot inside quiet hours', () => {
+    // 19:55 IST: the current hour is awake, but 20:10 is not.
+    const evening = new Date('2026-12-13T14:25:00Z')
+    expect(isQuietHours(evening)).toBe(false)
+    expect(nextDigestSlot(evening).toISOString()).toBe('2026-12-14T02:30:00.000Z')
+    expect(isQuietHours(nextDigestSlot(evening))).toBe(false)
+  })
+
+  it('moves a capped message to the next IST morning', () => {
+    expect(nextCapResetSlot(DAYTIME).toISOString()).toBe('2026-12-14T02:30:00.000Z')
+    expect(nextCapResetSlot(NIGHT).toISOString()).toBe('2026-12-14T02:30:00.000Z')
+  })
+
   it('anchors the IST day correctly', () => {
     // 2026-12-13 00:30 IST is 2026-12-12T19:00Z.
     expect(startOfIstDay(new Date('2026-12-12T19:00:00Z')).toISOString()).toBe(
@@ -249,6 +297,41 @@ describe('dedupe and coalescing', () => {
     expect(notificationDedupeKey('claim.decision', 'user-1', null)).toBe(
       'claim.decision:event:user-1',
     )
+  })
+
+  it('keys one record transition, not the record for ever', () => {
+    // Returned -> resubmitted -> approved are three different messages about
+    // the same record (audit 06 C1).
+    const returned = decisionRefFor('leave-42', 'Leave request returned', 'Add a reason')
+    const approved = decisionRefFor('leave-42', 'Leave request approved', 'Approved')
+    expect(returned).not.toBe(approved)
+    expect(decisionRefFor('leave-42', 'Leave request approved', 'Approved')).toBe(approved)
+
+    const retry = notificationDedupeKey('leave.decision', 'recipients', approved)
+    expect(notificationDedupeKey('leave.decision', 'recipients', approved)).toBe(retry)
+    expect(notificationDedupeKey('leave.decision', 'recipients', returned)).not.toBe(retry)
+  })
+
+  it('separates two attempts at the same record', () => {
+    const first = decisionRefFor('claim-9', 'Claim approved', 'Approved', '1')
+    const second = decisionRefFor('claim-9', 'Claim approved', 'Approved', '2')
+    expect(first).not.toBe(second)
+    expect(decisionRefFor('claim-9', 'Claim approved', 'Approved', '1')).toBe(first)
+  })
+
+  it('fingerprints the same words identically and different words apart', () => {
+    expect(decisionFingerprint('Leave approved', 'note')).toBe(
+      decisionFingerprint('Leave approved', 'note'),
+    )
+    expect(decisionFingerprint('Leave approved', 'note')).not.toBe(
+      decisionFingerprint('Leave returned', 'note'),
+    )
+  })
+
+  it('accepts only server-owned event keys for a fan-out', () => {
+    expect(isNotificationEventKey('leave.decision')).toBe(true)
+    expect(isNotificationEventKey('platform.changelog.11111111-1111-1111-1111-111111111111')).toBe(true)
+    expect(isNotificationEventKey('not-a-real-event')).toBe(false)
   })
 
   it('collapses the same event inside five minutes', () => {

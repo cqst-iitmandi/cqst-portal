@@ -9,5 +9,6 @@ export const MEETING_COPY = {
     'When faculty call a meeting you are part of, it appears here with an RSVP.',
   nextLabel: 'Next meeting',
   placeTbc: 'Venue to be confirmed',
+  roomWithdrawn: 'Room withdrawn',
   online: 'Online',
 } as const

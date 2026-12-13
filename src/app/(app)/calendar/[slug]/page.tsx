@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { ArrowLeft, Clock, Link2, MapPin, Users } from 'lucide-react'
 
-import { eventError, EVENT_STATUS_LABELS, eventKindLabel } from '@/components/events/copy'
+import { eventError, EVENT_STATUS_LABELS, eventKindLabel, audienceSummary } from '@/components/events/copy'
 import { ExternalInvitePanel } from '@/components/events/external-invite-panel'
 import { MinutesPanel } from '@/components/meetings/minutes-panel'
 import { whenLabel } from '@/components/events/format'
@@ -47,7 +47,7 @@ export default async function EventDetailPage({
   const { data: event } = await supabase
     .from('events')
     .select(
-      'id, slug, title, summary, description_md, kind, audience, location, join_url, starts_at, ends_at, all_day, status, capacity, registration_required, created_by',
+      'id, slug, title, summary, description_md, kind, audience, audience_role, location, join_url, starts_at, ends_at, all_day, status, capacity, registration_required, created_by',
     )
     .eq('slug', slug)
     .maybeSingle()
@@ -77,12 +77,7 @@ export default async function EventDetailPage({
 
   const banner = eventError(error)
   const body = event.description_md ? paragraphs(event.description_md) : []
-  const audienceNote =
-    event.audience === 'all'
-      ? 'Everyone at the centre'
-      : event.audience === 'project'
-        ? 'Project staff'
-        : null
+  const audienceNote = audienceSummary(event.audience, event.audience_role)
 
   return (
     <div className="space-y-7">
@@ -234,6 +229,15 @@ export default async function EventDetailPage({
                 <CardTitle className="text-base">Manage</CardTitle>
               </CardHeader>
               <CardContent className="flex flex-wrap items-center gap-2">
+                {event.status !== 'cancelled' ? (
+                  <Link
+                    href={`/calendar/${event.slug}/edit`}
+                    className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                  >
+                    Edit event
+                  </Link>
+                ) : null}
+
                 {event.status === 'draft' ? (
                   <form action={publishEvent}>
                     <input type="hidden" name="id" value={event.id} />
@@ -279,18 +283,32 @@ export default async function EventDetailPage({
 
       <MinutesPanel
         eventId={event.id}
-        canSubmit={session.status === 'active'}
+        viewerId={session.id}
+        canSubmit={
+          session.status === 'active' &&
+          event.status === 'published' &&
+          Date.parse(event.ends_at ?? event.starts_at) <= new Date().getTime()
+        }
+        submitHint={
+          event.status !== 'published'
+            ? 'Minutes are filed after the event has taken place.'
+            : Date.parse(event.ends_at ?? event.starts_at) > new Date().getTime()
+              ? 'Minutes can be filed once the event has taken place.'
+              : 'Only participants of this event can file its minutes.'
+        }
         canApprove={
           event.created_by === session.id ||
-          hasAnyRole(session.roles, ['chair', 'super_admin'])
+          hasAnyRole(session.roles, ['chair', 'office', 'super_admin'])
         }
         entries={
           (
             await supabase
               .from('meeting_minutes')
-              .select('id, summary, decisions, action_items, status, created_at')
+              .select(
+                'id, summary, decisions, action_items, status, approval_note, submitted_by, version, created_at',
+              )
               .eq('event_id', event.id)
-              .order('created_at', { ascending: false })
+              .order('version', { ascending: false })
           ).data ?? []
         }
       />

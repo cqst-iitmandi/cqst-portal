@@ -6,7 +6,9 @@
  *   - a live office/chair **seat** in the active org carries the same
  *     operational authority the legacy global `office`/`chair` role used to
  *     carry on its own;
- *   - the platform `super_admin` keeps its break-glass;
+ *   - the platform `super_admin` keeps break-glass for platform actions; its
+ *     access to academic data is the audited, time-bounded path in 0054, not a
+ *     blanket read;
  *   - the legacy global role still works where the org has no live seat
  *     (`SessionUser.isOrgOffice`/`isOrgChair` resolve that bridge once per
  *     request), so nothing that worked before stops working.
@@ -41,6 +43,69 @@ export function canActAsOrgOffice(actor: OrgAuthorityFacts): boolean {
 
 /** PostgreSQL SQLSTATE for a row-level security refusal. */
 export const RLS_DENIED = '42501'
+
+// ── Office / chair, from a seat or the transitional global role ─────────────
+
+/**
+ * The facts that decide office/chair authority. `SessionUser`, `AuthorityFacts`
+ * and `ClaimAuthorityTarget` callers all satisfy this shape.
+ *
+ * Precedence: the platform `super_admin`, then an explicit seat flag, then —
+ * only when the caller supplied no seat fact at all — the legacy global role.
+ * A live seat held by someone else must answer false even if the transferred-out
+ * holder's `user_roles` row survived for the audit trail.
+ */
+export interface SeatRoleFacts {
+  roles: readonly string[]
+  isOrgOffice?: boolean
+  isOrgChair?: boolean
+}
+
+export function hasOfficeAuthority(facts: SeatRoleFacts): boolean {
+  if (facts.roles.includes('super_admin')) return true
+  if (typeof facts.isOrgOffice === 'boolean') return facts.isOrgOffice
+  return facts.roles.includes('office')
+}
+
+export function hasChairAuthority(facts: SeatRoleFacts): boolean {
+  if (facts.roles.includes('super_admin')) return true
+  if (typeof facts.isOrgChair === 'boolean') return facts.isOrgChair
+  return facts.roles.includes('chair')
+}
+
+// ── MFA / assurance level ───────────────────────────────────────────────────
+
+/** The assurance-level facts the gate needs; `SessionUser` satisfies this. */
+export interface AalFacts {
+  aal: 'aal1' | 'aal2' | null
+  mfaRequired: boolean
+}
+
+export const AAL2_DENIAL =
+  'Complete two-factor authentication (AAL2) before performing this action.'
+
+/**
+ * The request-boundary MFA rule: a session that needs MFA is only usable at
+ * AAL2; a session that does not need it is fine at AAL1.
+ *
+ * `SessionUser.mfaRequired` is always resolved by `getSession()`, so there is no
+ * second live AAL read here. (The five copies this replaces each kept a dead
+ * fallback branch for a session that never appeared.)
+ */
+export function hasRequiredAal(session: AalFacts): boolean {
+  return !session.mfaRequired || session.aal === 'aal2'
+}
+
+/**
+ * A privileged write always needs AAL2, whatever the feature flag says.
+ *
+ * Used by actions whose authority is office/chair by definition (seat
+ * transfer). The proxy's AAL gate is path-based; a Server Action is a POST to
+ * any URL, so the action itself must be the gate (audit H3).
+ */
+export function hasStrictAal2(session: AalFacts): boolean {
+  return session.aal === 'aal2'
+}
 
 /**
  * True when the database refused on authority grounds (an RLS `using` /

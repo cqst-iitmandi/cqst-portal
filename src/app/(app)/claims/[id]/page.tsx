@@ -7,13 +7,14 @@ import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
 import { ClaimDecisionForm } from '@/components/claims/claim-decision-form'
-import { ResubmitClaimButton } from '@/components/claims/resubmit-claim-button'
+import { ClaimCorrectionForm } from '@/components/claims/claim-correction-form'
 import { CLAIM_COPY } from '@/components/claims/copy'
 import {
   canDecideClaim,
   claimPeople,
   listClaimApprovals,
 } from '@/components/claims/data'
+import { attemptLabel, canCorrectReturnedClaim, isAwaitingCorrection } from '@/components/claims/lifecycle'
 import { day, inr, moment } from '@/components/claims/format'
 import {
   awaitingLabel,
@@ -69,7 +70,7 @@ export default async function ClaimDetailPage({
   const { data: claim } = await supabase
     .from('claims')
     .select(
-      'id, ref, kind, scheme, title, purpose, incurred_on, total_amount, status, submitted_at, decision_note, claimant_id, raised_by, on_behalf_of, raised_by_note, stage, route, returned_at, resubmitted_at',
+      'id, ref, kind, scheme, title, purpose, incurred_on, total_amount, status, submitted_at, decision_note, claimant_id, raised_by, on_behalf_of, raised_by_note, stage, route, org_id, returned_at, resubmitted_at, attempt',
     )
     .eq('id', id)
     .maybeSingle()
@@ -97,18 +98,28 @@ export default async function ClaimDetailPage({
         route: claim.route,
         stage: claim.stage,
         claimantId: claim.claimant_id,
+        raisedBy: claim.raised_by,
+        orgId: claim.org_id,
       })
     : false
 
   const finalStage = isFinalStage(claim.route, claim.stage)
   const stageTotal = stageCount(claim.route)
 
-  const awaitingResubmit =
-    claim.claimant_id === session.id &&
-    claim.status === 'submitted' &&
-    Boolean(claim.returned_at) &&
-    (!claim.resubmitted_at ||
-      Date.parse(claim.resubmitted_at) < Date.parse(claim.returned_at ?? ''))
+  const lifecycle = {
+    status: claim.status,
+    route: claim.route,
+    stage: claim.stage,
+    claimantId: claim.claimant_id,
+    raisedBy: claim.raised_by,
+    returnedAt: claim.returned_at,
+    resubmittedAt: claim.resubmitted_at,
+    attempt: claim.attempt,
+  }
+
+  const awaitingResubmit = canCorrectReturnedClaim(session, lifecycle)
+  const awaitingCorrection = isAwaitingCorrection(lifecycle)
+  const showDecision = canDecide && !awaitingCorrection
 
   const { data: items } = await supabase
     .from('claim_items')
@@ -167,6 +178,9 @@ export default async function ClaimDetailPage({
               <Download aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
               Export PDF
             </a>
+            {claim.attempt > 1 ? (
+              <span className="text-stamp text-ink-400">{attemptLabel(claim)}</span>
+            ) : null}
             <StatusStamp variant={stamp(claim.status)}>{LABELS[claim.status]}</StatusStamp>
           </div>
         </div>
@@ -180,9 +194,11 @@ export default async function ClaimDetailPage({
         </p>
         <p className="text-[12px] text-ink-600">
           <span className="text-stamp mr-2 text-ink-400">Stage</span>
-          {live
-            ? `${claim.stage} of ${stageTotal} · awaiting ${awaitingLabel(claim.route, claim.stage)}`
-            : `${claim.stage} of ${stageTotal}`}
+          {awaitingCorrection
+            ? `returned for correction · ${claim.stage} of ${stageTotal}`
+            : live
+              ? `${claim.stage} of ${stageTotal} · awaiting ${awaitingLabel(claim.route, claim.stage)}`
+              : `${claim.stage} of ${stageTotal}`}
         </p>
         <p className="text-[12px] text-ink-600">
           <span className="text-stamp mr-2 text-ink-400">Claimant</span>
@@ -205,9 +221,17 @@ export default async function ClaimDetailPage({
         </div>
       ) : null}
 
-      {awaitingResubmit ? <ResubmitClaimButton claimId={claim.id} /> : null}
+      {awaitingCorrection && !awaitingResubmit ? (
+        <div role="note" className="border-l-2 border-gold bg-gold-50/50 px-4 py-3">
+          <p className="text-stamp text-gold-700">Awaiting the claimant’s correction</p>
+          <p className="mt-1 text-[12px] leading-relaxed text-ink-600">
+            The claim was returned for correction and cannot be decided again until
+            the claimant resubmits it.
+          </p>
+        </div>
+      ) : null}
 
-      {canDecide ? (
+      {showDecision ? (
         <Card>
           <CardHeader>
             <CardTitle className="text-base">{CLAIM_COPY.decisionHeading}</CardTitle>
@@ -309,6 +333,19 @@ export default async function ClaimDetailPage({
           )
         })}
       </div>
+
+      {awaitingResubmit ? (
+        <ClaimCorrectionForm
+          claimId={claim.id}
+          reference={claim.ref ?? claim.id}
+          items={(items ?? []).map((item) => ({
+            id: item.id,
+            description: item.description,
+            category: item.category,
+            amount: Number(item.amount),
+          }))}
+        />
+      ) : null}
 
       <Card>
         <CardHeader>

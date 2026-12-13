@@ -7,6 +7,7 @@ import { ArrowLeft, Download } from 'lucide-react'
 import { canCreateRole } from '@/components/admin/permissions'
 import { formatDateTime, formatDay } from '@/components/admin/format'
 import { OnboardingDecisionForm } from '@/components/onboarding/admin-decision-form'
+import { OnboardingReleasePanel } from '@/components/onboarding/admin-release-button'
 import { OnboardingRemoveButton } from '@/components/onboarding/admin-remove-button'
 import { OnboardingScriptPanel } from '@/components/onboarding/admin-script-panel'
 import {
@@ -24,7 +25,13 @@ import {
   provisioningVariant,
 } from '@/components/onboarding/status'
 import { buttonVariants } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
 import { StatusStamp } from '@/components/ui/stamp'
 import { roleLabel } from '@/lib/onboarding'
 import { isRoleKey } from '@/lib/rbac'
@@ -79,7 +86,9 @@ function projectLines(value: Json): string {
     const agency = typeof entry.agency === 'string' ? entry.agency.trim() : ''
     if (!code && !title) continue
     lines.push(
-      [code, title, agency ? `(${agency})` : ''].filter((part) => part.length > 0).join(' · '),
+      [code, title, agency ? `(${agency})` : '']
+        .filter((part) => part.length > 0)
+        .join(' · '),
     )
   }
   return lines.length > 0 ? lines.join('\n') : '—'
@@ -148,7 +157,9 @@ export default async function AdminOnboardingApplicationPage({
   const coGuide = row.co_guide_id ? personById.get(row.co_guide_id) : undefined
   const taGuide = row.ta_guide_id ? personById.get(row.ta_guide_id) : undefined
   const decider = row.decided_by ? personById.get(row.decided_by) : undefined
-  const createdUser = row.created_user_id ? personById.get(row.created_user_id) : undefined
+  const createdUser = row.created_user_id
+    ? personById.get(row.created_user_id)
+    : undefined
 
   const [photoUrl, idCardUrl] = await Promise.all([
     signedFileUrl(row.photo_path),
@@ -160,7 +171,19 @@ export default async function AdminOnboardingApplicationPage({
     row.status === 'office_review' &&
     row.office_decision === null &&
     row.email_verified_at !== null
-  const decided = row.office_decision !== null
+  // A released or expired row is closed even though it carries no office
+  // decision; without this the page told the office to wait for a decision that
+  // could never arrive (M13).
+  const closedByStatus =
+    row.status === 'rejected' || row.status === 'withdrawn' || row.status === 'expired'
+  const decided = row.office_decision !== null || closedByStatus
+  const decisionLabel =
+    row.office_decision === 'approved'
+      ? 'Approved'
+      : row.office_decision === 'rejected'
+        ? 'Rejected'
+        : onboardingStatusLabel(row.status)
+  const decisionVariant = row.office_decision === 'approved' ? 'approved' : 'rejected'
 
   // The action enforces this too; showing it here avoids an approval the
   // viewer's rank cannot complete.
@@ -186,8 +209,12 @@ export default async function AdminOnboardingApplicationPage({
 
         <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
-            <p className="font-mono text-[11px] tracking-wide text-ink-400">{copy.eyebrow}</p>
-            <h1 className="mt-1 font-display text-3xl leading-tight text-ink">{row.full_name}</h1>
+            <p className="font-mono text-[11px] tracking-wide text-ink-400">
+              {copy.eyebrow}
+            </p>
+            <h1 className="mt-1 font-display text-3xl leading-tight text-ink">
+              {row.full_name}
+            </h1>
             <p className="mt-1 font-mono text-[12px] text-ink-500">
               {row.ref ?? row.id.slice(0, 8)} · {roleLabel(row.role_key)}
             </p>
@@ -197,7 +224,9 @@ export default async function AdminOnboardingApplicationPage({
                 {onboardingStatusLabel(row.status)}
               </StatusStamp>
               <StatusStamp variant={row.email_verified_at ? 'approved' : 'pending'}>
-                {row.email_verified_at ? copy.emailVerified : copy.emailVerified + ': pending'}
+                {row.email_verified_at
+                  ? copy.emailVerified
+                  : copy.emailVerified + ': pending'}
               </StatusStamp>
               {row.guide_id ? (
                 <StatusStamp variant={row.guide_approved_at ? 'approved' : 'pending'}>
@@ -205,9 +234,7 @@ export default async function AdminOnboardingApplicationPage({
                 </StatusStamp>
               ) : null}
               {decided ? (
-                <StatusStamp variant={row.office_decision === 'approved' ? 'approved' : 'rejected'}>
-                  {row.office_decision === 'approved' ? 'Approved' : 'Rejected'}
-                </StatusStamp>
+                <StatusStamp variant={decisionVariant}>{decisionLabel}</StatusStamp>
               ) : null}
             </div>
           </div>
@@ -247,7 +274,9 @@ export default async function AdminOnboardingApplicationPage({
                 <DetailField label={copy.affiliation}>
                   {affiliationText(row.affiliation, row.affiliation_other)}
                 </DetailField>
-                <DetailField label={copy.createdAt}>{formatDateTime(row.created_at)}</DetailField>
+                <DetailField label={copy.createdAt}>
+                  {formatDateTime(row.created_at)}
+                </DetailField>
               </dl>
             </CardContent>
           </Card>
@@ -256,7 +285,9 @@ export default async function AdminOnboardingApplicationPage({
             <CardHeader>
               <CardTitle>{copy.roleBranch}</CardTitle>
               <CardDescription>
-                {isFaculty ? 'Faculty appointment and research group.' : 'Scholar or staff placement.'}
+                {isFaculty
+                  ? 'Faculty appointment and research group.'
+                  : 'Scholar or staff placement.'}
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -265,15 +296,21 @@ export default async function AdminOnboardingApplicationPage({
                   <DetailField label={copy.employeeId} mono>
                     {dash(row.employee_id)}
                   </DetailField>
-                  <DetailField label={copy.academicRank}>{dash(row.academic_rank)}</DetailField>
+                  <DetailField label={copy.academicRank}>
+                    {dash(row.academic_rank)}
+                  </DetailField>
                   <DetailField label={copy.groupName}>{dash(row.group_name)}</DetailField>
                   <DetailField label={copy.groupCode} mono>
                     {dash(row.group_code)}
                   </DetailField>
                   <DetailField label={copy.researchDomains}>
-                    {row.research_domains.length > 0 ? row.research_domains.join(', ') : '—'}
+                    {row.research_domains.length > 0
+                      ? row.research_domains.join(', ')
+                      : '—'}
                   </DetailField>
-                  <DetailField label={copy.officeLocation}>{dash(row.office_location)}</DetailField>
+                  <DetailField label={copy.officeLocation}>
+                    {dash(row.office_location)}
+                  </DetailField>
                   <DetailField label={copy.webpage} mono>
                     {dash(row.webpage)}
                   </DetailField>
@@ -286,18 +323,30 @@ export default async function AdminOnboardingApplicationPage({
                   <DetailField label={copy.groupAdmin}>
                     {row.group_admin ? 'Yes' : 'No'}
                   </DetailField>
-                  <DetailField label={copy.projects}>{projectLines(row.projects)}</DetailField>
+                  <DetailField label={copy.projects}>
+                    {projectLines(row.projects)}
+                  </DetailField>
                 </dl>
               ) : (
                 <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
                   <DetailField label={copy.rollNumber} mono>
                     {dash(row.roll_number)}
                   </DetailField>
-                  <DetailField label={copy.joinedOn}>{formatDay(row.joined_on)}</DetailField>
-                  <DetailField label={copy.tenureEnd}>{formatDay(row.tenure_end)}</DetailField>
-                  <DetailField label={copy.fundingSource}>{dash(row.funding_source)}</DetailField>
-                  <DetailField label={copy.priorInstitution}>{dash(row.prior_institution)}</DetailField>
-                  <DetailField label={copy.highestDegree}>{dash(row.highest_degree)}</DetailField>
+                  <DetailField label={copy.joinedOn}>
+                    {formatDay(row.joined_on)}
+                  </DetailField>
+                  <DetailField label={copy.tenureEnd}>
+                    {formatDay(row.tenure_end)}
+                  </DetailField>
+                  <DetailField label={copy.fundingSource}>
+                    {dash(row.funding_source)}
+                  </DetailField>
+                  <DetailField label={copy.priorInstitution}>
+                    {dash(row.prior_institution)}
+                  </DetailField>
+                  <DetailField label={copy.highestDegree}>
+                    {dash(row.highest_degree)}
+                  </DetailField>
                   <DetailField label={copy.orcid} mono>
                     {dash(row.orcid)}
                   </DetailField>
@@ -319,7 +368,9 @@ export default async function AdminOnboardingApplicationPage({
                   <DetailField label={copy.groupCode} mono>
                     {dash(row.group_code)}
                   </DetailField>
-                  <DetailField label={copy.groupAdmin}>{row.group_admin ? 'Yes' : 'No'}</DetailField>
+                  <DetailField label={copy.groupAdmin}>
+                    {row.group_admin ? 'Yes' : 'No'}
+                  </DetailField>
                 </dl>
               )}
             </CardContent>
@@ -331,11 +382,19 @@ export default async function AdminOnboardingApplicationPage({
             </CardHeader>
             <CardContent>
               <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-                <DetailField label={copy.dateOfBirth}>{formatDay(row.date_of_birth)}</DetailField>
-                <DetailField label={copy.gender}>{labelled(GENDER_LABELS, row.gender)}</DetailField>
+                <DetailField label={copy.dateOfBirth}>
+                  {formatDay(row.date_of_birth)}
+                </DetailField>
+                <DetailField label={copy.gender}>
+                  {labelled(GENDER_LABELS, row.gender)}
+                </DetailField>
                 <DetailField label={copy.bloodGroup}>{dash(row.blood_group)}</DetailField>
-                <DetailField label={copy.residence}>{dash(row.current_residence)}</DetailField>
-                <DetailField label={copy.emergencyName}>{dash(row.emergency_name)}</DetailField>
+                <DetailField label={copy.residence}>
+                  {dash(row.current_residence)}
+                </DetailField>
+                <DetailField label={copy.emergencyName}>
+                  {dash(row.emergency_name)}
+                </DetailField>
                 <DetailField label={copy.emergencyRelation}>
                   {dash(row.emergency_relation)}
                 </DetailField>
@@ -431,7 +490,9 @@ export default async function AdminOnboardingApplicationPage({
                   </StatusStamp>
                 </DetailField>
                 <DetailField label={copy.dataPolicy}>
-                  <StatusStamp variant={row.data_policy_accepted ? 'approved' : 'neutral'}>
+                  <StatusStamp
+                    variant={row.data_policy_accepted ? 'approved' : 'neutral'}
+                  >
                     {row.data_policy_accepted ? copy.accepted : copy.notAccepted}
                   </StatusStamp>
                 </DetailField>
@@ -460,7 +521,9 @@ export default async function AdminOnboardingApplicationPage({
                 <DetailField label={copy.createdUser} mono>
                   {createdUser ? createdUser.email : '—'}
                 </DetailField>
-                <DetailField label={copy.createdAt}>{formatDateTime(row.created_at)}</DetailField>
+                <DetailField label={copy.createdAt}>
+                  {formatDateTime(row.created_at)}
+                </DetailField>
               </dl>
             </CardContent>
           </Card>
@@ -469,7 +532,9 @@ export default async function AdminOnboardingApplicationPage({
             <Card>
               <CardHeader>
                 <CardTitle>{onboardingAdminCopy.script.title}</CardTitle>
-                <CardDescription>{onboardingAdminCopy.script.description}</CardDescription>
+                <CardDescription>
+                  {onboardingAdminCopy.script.description}
+                </CardDescription>
               </CardHeader>
               <CardContent>
                 <OnboardingScriptPanel
@@ -497,13 +562,11 @@ export default async function AdminOnboardingApplicationPage({
               {decided ? (
                 <dl className="space-y-3">
                   <DetailField label={copy.officeDecision}>
-                    <StatusStamp
-                      variant={row.office_decision === 'approved' ? 'approved' : 'rejected'}
-                    >
-                      {row.office_decision === 'approved' ? 'Approved' : 'Rejected'}
-                    </StatusStamp>
+                    <StatusStamp variant={decisionVariant}>{decisionLabel}</StatusStamp>
                   </DetailField>
-                  <DetailField label={copy.officeNote}>{dash(row.office_note)}</DetailField>
+                  <DetailField label={copy.officeNote}>
+                    {dash(row.office_note)}
+                  </DetailField>
                   <DetailField label={copy.decidedBy}>
                     {decider ? decider.full_name : '—'}
                   </DetailField>
@@ -519,18 +582,26 @@ export default async function AdminOnboardingApplicationPage({
                 />
               ) : (
                 <p className="text-[12px] leading-relaxed text-ink-500">
-                  The application moves here once the applicant verifies their email and the
-                  guide approves.
+                  The application moves here once the applicant verifies their email and
+                  the guide approves.
                 </p>
               )}
             </CardContent>
           </Card>
 
+          <OnboardingReleasePanel
+            applicationId={row.id}
+            reference={row.ref ?? row.id.slice(0, 8)}
+            status={row.status}
+          />
+
           {session.roles.includes('super_admin') ? (
             <Card>
               <CardHeader>
                 <CardTitle>{onboardingAdminCopy.remove.title}</CardTitle>
-                <CardDescription>{onboardingAdminCopy.remove.description}</CardDescription>
+                <CardDescription>
+                  {onboardingAdminCopy.remove.description}
+                </CardDescription>
               </CardHeader>
               <CardContent>
                 <OnboardingRemoveButton

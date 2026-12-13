@@ -1,3 +1,4 @@
+import { istDate, istStamp } from '@/lib/datetime'
 import type { Json } from '@/types/database'
 
 function toDate(iso: string | null | undefined): Date | null {
@@ -9,23 +10,13 @@ function toDate(iso: string | null | undefined): Date | null {
 export function formatDay(iso: string | null | undefined): string {
   const date = toDate(iso)
   if (!date) return '—'
-  return date.toLocaleDateString('en-GB', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  })
+  return istDate(date)
 }
 
 export function formatDateTime(iso: string | null | undefined): string {
   const date = toDate(iso)
   if (!date) return '—'
-  return date.toLocaleString('en-GB', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
+  return istStamp(date)
 }
 
 export function formatWhen(iso: string | null | undefined): string {

@@ -90,12 +90,15 @@ export function NewMtpForm({ faculty }: { faculty: readonly FacultyOption[] }) {
   }
 
   return (
-    <form onSubmit={onSubmit} className="space-y-4 rounded-sm border border-line bg-surface p-5">
+    <form
+      onSubmit={onSubmit}
+      className="space-y-4 rounded-sm border border-line bg-surface p-5"
+    >
       <div>
         <p className="text-stamp text-ink-400">MTP assignment</p>
         <p className="mt-1 text-[12px] leading-relaxed text-ink-500">
-          B.Tech and M.Sc students reach the portal only while this record is active. The account
-          must already exist with the matching role.
+          B.Tech and M.Sc students reach the portal only while this record is active. The
+          account must already exist with the matching role.
         </p>
       </div>
 
@@ -150,6 +153,8 @@ export function NewInternshipForm({ faculty }: { faculty: readonly FacultyOption
       const result = await createInternship({
         email: form.get('email'),
         kind: form.get('kind'),
+        fullName: String(form.get('fullName') ?? '').trim() || undefined,
+        institution: String(form.get('institution') ?? '').trim() || undefined,
         supervisorEmail: form.get('faculty'),
         title: form.get('title'),
         startsOn: form.get('startsOn'),
@@ -165,12 +170,17 @@ export function NewInternshipForm({ faculty }: { faculty: readonly FacultyOption
   }
 
   return (
-    <form onSubmit={onSubmit} className="space-y-4 rounded-sm border border-line bg-surface p-5">
+    <form
+      onSubmit={onSubmit}
+      className="space-y-4 rounded-sm border border-line bg-surface p-5"
+    >
       <div>
         <p className="text-stamp text-ink-400">Internship</p>
         <p className="mt-1 text-[12px] leading-relaxed text-ink-500">
-          An external intern gets a temporary intern role, an org membership that ends with the
-          internship, and no mailbox. An internal internship sits on an existing student role.
+          An external intern gets a temporary intern role, an org membership that ends
+          with the internship, and no mailbox. If no account exists yet, name the intern
+          and their institution and one is created here — a non-IIT address is allowed for
+          an intern only. An internal internship sits on an existing student role.
         </p>
       </div>
 
@@ -184,6 +194,25 @@ export function NewInternshipForm({ faculty }: { faculty: readonly FacultyOption
             <option value="internal">Internal (existing CQST student)</option>
           </Select>
         </Field>
+        <Field
+          id="intern-name"
+          label="Full name"
+          hint="External only, when no account exists yet."
+        >
+          <Input id="intern-name" name="fullName" maxLength={160} autoComplete="off" />
+        </Field>
+        <Field
+          id="intern-institution"
+          label="Institution"
+          hint="External only: the intern’s home university or organisation."
+        >
+          <Input
+            id="intern-institution"
+            name="institution"
+            maxLength={160}
+            autoComplete="off"
+          />
+        </Field>
         <Field id="intern-supervisor" label="Supervisor" required>
           <FacultySelect faculty={faculty} id="intern-supervisor" />
         </Field>
@@ -196,8 +225,18 @@ export function NewInternshipForm({ faculty }: { faculty: readonly FacultyOption
         <Field id="intern-end" label="Access ends on" required>
           <Input id="intern-end" name="endsOn" type="date" required />
         </Field>
-        <Field id="intern-stipend" label="Stipend (optional)" hint="Full amount, not a monthly rate.">
-          <Input id="intern-stipend" name="stipendAmount" type="number" min="0" step="0.01" />
+        <Field
+          id="intern-stipend"
+          label="Stipend (optional)"
+          hint="Full amount, not a monthly rate."
+        >
+          <Input
+            id="intern-stipend"
+            name="stipendAmount"
+            type="number"
+            min="0"
+            step="0.01"
+          />
         </Field>
         <Field id="intern-notes" label="Notes (optional)">
           <Input id="intern-notes" name="notes" maxLength={2000} />
@@ -260,7 +299,12 @@ export function AssignmentControls({
             className="h-8 w-[150px] text-[12px]"
           />
         </label>
-        <Button size="sm" variant="outline" loading={busy === 'extend'} onClick={runExtend}>
+        <Button
+          size="sm"
+          variant="outline"
+          loading={busy === 'extend'}
+          onClick={runExtend}
+        >
           Extend
         </Button>
         <Button

@@ -1,8 +1,13 @@
 'use client'
 
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { CircleAlert, Plus, Trash2 } from 'lucide-react'
 
+import type {
+  JoinFacultyOption,
+  JoinGroupOption,
+  JoinProjectOption,
+} from '@/app/join/guide-options'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Field } from '@/components/ui/field'
@@ -30,31 +35,18 @@ import { submitOnboardingAction } from '@/server/actions/onboarding'
 
 import { JOIN_COPY } from './copy'
 
-export interface OnboardingFacultyOption {
-  id: string
-  fullName: string
-  /** The faculty member's group, when one exists; used to prefill a scholar's group. */
-  groupId: string | null
-}
+/** The Server Action body limit is 13 MB; these stay the stated policy. */
+const PHOTO_MAX_BYTES = 2 * 1024 * 1024
+const ID_MAX_BYTES = 10 * 1024 * 1024
 
-export interface OnboardingGroupOption {
-  id: string
-  name: string
-  advisorId: string
-}
-
-export interface OnboardingProjectOption {
-  id: string
-  code: string
-  title: string
-  agency: string | null
-  piId: string | null
-}
-
-export interface OnboardingFormProps {
-  faculty: OnboardingFacultyOption[]
-  groups: OnboardingGroupOption[]
-  projects: OnboardingProjectOption[]
+/** Minimal shapes returned by `/api/join/options`; no agency, PI or contact data. */
+interface JoinOptionsResponse {
+  ok: boolean
+  enabled?: boolean
+  faculty?: JoinFacultyOption[]
+  groups?: JoinGroupOption[]
+  projects?: JoinProjectOption[]
+  error?: string
 }
 
 interface ProjectEntry {
@@ -151,7 +143,7 @@ const INITIAL: FormValues = {
   dataPolicyAccepted: false,
 }
 
-export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProps) {
+export function OnboardingForm() {
   const [values, setValues] = useState<FormValues>(INITIAL)
   const [photo, setPhoto] = useState<File | null>(null)
   const [idCard, setIdCard] = useState<File | null>(null)
@@ -159,14 +151,89 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
   const [error, setError] = useState<string | null>(null)
   const [submitted, setSubmitted] = useState<{ ref: string; email: string } | null>(null)
 
+  // Guide pickers are fetched from the rate-limited route instead of being
+  // serialised into the public page (audit 08 §2).
+  const [faculty, setFaculty] = useState<JoinFacultyOption[]>([])
+  const [groups, setGroups] = useState<JoinGroupOption[]>([])
+  const [projects, setProjects] = useState<JoinProjectOption[]>([])
+  const [facultyStatus, setFacultyStatus] = useState<'loading' | 'ready' | 'error'>(
+    'loading',
+  )
+  const [guideStatus, setGuideStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>(
+    'idle',
+  )
+  const guideRequest = useRef(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+
+    fetch('/api/join/options', { signal: controller.signal })
+      .then(async (response) => {
+        const body = (await response.json()) as JoinOptionsResponse
+        if (!response.ok || !body.ok) {
+          throw new Error(body.error ?? 'Options unavailable.')
+        }
+        return body
+      })
+      .then((body) => {
+        if (!active) return
+        setFaculty(Array.isArray(body.faculty) ? body.faculty : [])
+        setFacultyStatus('ready')
+      })
+      .catch((reason: unknown) => {
+        if (!active) return
+        if (reason instanceof DOMException && reason.name === 'AbortError') return
+        setFacultyStatus('error')
+      })
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [])
+
   const facultyBranch = isFacultyRole(values.roleKey)
   const researcher = hasResearcherProfile(values.roleKey)
 
-  const guideGroups = groups.filter((group) => group.advisorId === values.guideId)
-  const guideProjects = projects.filter((project) => project.piId === values.guideId)
-
   function update<K extends keyof FormValues>(key: K, value: FormValues[K]) {
     setValues((previous) => ({ ...previous, [key]: value }))
+  }
+
+  async function loadGuideOptions(guideId: string) {
+    const requestId = guideRequest.current + 1
+    guideRequest.current = requestId
+    setGuideStatus('loading')
+    setGroups([])
+    setProjects([])
+
+    try {
+      const response = await fetch(
+        `/api/join/options?guide=${encodeURIComponent(guideId)}`,
+      )
+      const body = (await response.json()) as JoinOptionsResponse
+      if (!response.ok || !body.ok) {
+        throw new Error(body.error ?? 'Options unavailable.')
+      }
+      if (guideRequest.current !== requestId) return
+
+      const nextGroups = Array.isArray(body.groups) ? body.groups : []
+      setGroups(nextGroups)
+      setProjects(Array.isArray(body.projects) ? body.projects : [])
+      setGuideStatus('ready')
+
+      const firstGroupId = nextGroups[0]?.id
+      if (firstGroupId) {
+        setValues((previous) =>
+          previous.guideId === guideId
+            ? { ...previous, groupId: firstGroupId }
+            : previous,
+        )
+      }
+    } catch {
+      if (guideRequest.current !== requestId) return
+      setGuideStatus('error')
+    }
   }
 
   function toggleList(
@@ -306,7 +373,18 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
       setError('Attach your institute ID card or offer letter before submitting.')
       return
     }
-    if (values.instituteEmail.trim().toLowerCase() === values.personalEmail.trim().toLowerCase()) {
+    if (photo.size > PHOTO_MAX_BYTES) {
+      setError('The photograph must be 2 MB or smaller. Resize it before submitting.')
+      return
+    }
+    if (!facultyBranch && idCard && idCard.size > ID_MAX_BYTES) {
+      setError('The ID document must be 10 MB or smaller.')
+      return
+    }
+    if (
+      values.instituteEmail.trim().toLowerCase() ===
+      values.personalEmail.trim().toLowerCase()
+    ) {
       setError('The personal email must be different from the institute email.')
       return
     }
@@ -325,7 +403,9 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
       }
       setSubmitted({ ref: result.ref, email: values.instituteEmail.trim().toLowerCase() })
     } catch {
-      setError('The application could not be submitted. Check your connection and try again.')
+      setError(
+        'The application could not be submitted. Check your connection and try again.',
+      )
     } finally {
       setBusy(false)
     }
@@ -340,12 +420,12 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
         </h2>
         <p className="mt-3 text-[13px] leading-relaxed text-ink-600">
           A six-digit verification code was sent to{' '}
-          <span className="font-medium text-ink">{submitted.email}</span>. It is valid
-          for 15 minutes. Enter it on the verification page to continue.
+          <span className="font-medium text-ink">{submitted.email}</span>. It is valid for
+          15 minutes. Enter it on the verification page to continue.
         </p>
         <p className="mt-2 text-[12px] leading-relaxed text-ink-400">
-          A confirmation was sent to your personal address. Keep the reference above
-          for any correspondence with the office.
+          A confirmation was sent to your personal address. Keep the reference above for
+          any correspondence with the office.
         </p>
         <a
           className="mt-6 inline-flex h-10 items-center justify-center rounded-xs bg-ink px-4 text-sm font-medium text-paper transition-colors duration-150 hover:bg-ink-700"
@@ -383,7 +463,8 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
           ? values.researchDomains
               .map(
                 (domain) =>
-                  RESEARCH_DOMAINS.find((entry) => entry.value === domain)?.label ?? domain,
+                  RESEARCH_DOMAINS.find((entry) => entry.value === domain)?.label ??
+                  domain,
               )
               .join(', ')
           : '—',
@@ -402,10 +483,7 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
       ['Roll / employee number', values.rollNumber || '—'],
       ['Joined', values.joinedOn || '—'],
       ['Tenure ends', values.tenureEnd || '—'],
-      [
-        'Guide',
-        faculty.find((person) => person.id === values.guideId)?.fullName ?? '—',
-      ],
+      ['Guide', faculty.find((person) => person.id === values.guideId)?.fullName ?? '—'],
       ['Funding', values.fundingSource || '—'],
       ['Prior institution', values.priorInstitution || '—'],
       ['Highest degree', values.highestDegree || '—'],
@@ -513,7 +591,12 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
               required
             />
           </Field>
-          <Field id="phone" label="Mobile number" hint="Exactly 10 digits, no +, spaces or letters." required>
+          <Field
+            id="phone"
+            label="Mobile number"
+            hint="Exactly 10 digits, no +, spaces or letters."
+            required
+          >
             <Input
               id="phone"
               type="tel"
@@ -540,7 +623,9 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
             <Select
               id="roleKey"
               value={values.roleKey}
-              onChange={(event) => update('roleKey', event.target.value as OnboardingRoleKey)}
+              onChange={(event) =>
+                update('roleKey', event.target.value as OnboardingRoleKey)
+              }
             >
               {ONBOARDING_ROLE_OPTIONS.map((option) => (
                 <option key={option.roleKey} value={option.roleKey}>
@@ -582,8 +667,8 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
         </div>
         {facultyBranch ? (
           <p className="border-l-2 border-gold bg-gold-50/60 px-3 py-2 text-[12px] leading-relaxed text-ink-600">
-            Faculty applications go straight to the office after email verification —
-            no guide approval is needed.
+            Faculty applications go straight to the office after email verification — no
+            guide approval is needed.
           </p>
         ) : null}
       </Section>
@@ -627,7 +712,11 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
                 required
               />
             </Field>
-            <Field id="groupCode" label="Group code" hint="Optional; short code used on records.">
+            <Field
+              id="groupCode"
+              label="Group code"
+              hint="Optional; short code used on records."
+            >
               <Input
                 id="groupCode"
                 value={values.groupCode}
@@ -644,7 +733,12 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
                 required
               />
             </Field>
-            <Field id="webpage" label="Web page" hint="Optional, starting with https://" className="sm:col-span-2">
+            <Field
+              id="webpage"
+              label="Web page"
+              hint="Optional, starting with https://"
+              className="sm:col-span-2"
+            >
               <Input
                 id="webpage"
                 type="url"
@@ -716,21 +810,27 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
                   <Input
                     id={`project-code-${index}`}
                     value={project.code}
-                    onChange={(event) => updateProject(index, { code: event.target.value })}
+                    onChange={(event) =>
+                      updateProject(index, { code: event.target.value })
+                    }
                   />
                 </Field>
                 <Field id={`project-title-${index}`} label="Title">
                   <Input
                     id={`project-title-${index}`}
                     value={project.title}
-                    onChange={(event) => updateProject(index, { title: event.target.value })}
+                    onChange={(event) =>
+                      updateProject(index, { title: event.target.value })
+                    }
                   />
                 </Field>
                 <Field id={`project-agency-${index}`} label="Agency">
                   <Input
                     id={`project-agency-${index}`}
                     value={project.agency}
-                    onChange={(event) => updateProject(index, { agency: event.target.value })}
+                    onChange={(event) =>
+                      updateProject(index, { agency: event.target.value })
+                    }
                   />
                 </Field>
                 <div className="flex items-end pb-0.5">
@@ -754,7 +854,9 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
               checked={values.groupAdmin}
               onChange={(event) => update('groupAdmin', event.target.checked)}
             />
-            <span>I will administer the group&apos;s portal account (group administrator).</span>
+            <span>
+              I will administer the group&apos;s portal account (group administrator).
+            </span>
           </label>
         </Section>
       ) : (
@@ -783,15 +885,24 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
                 value={values.guideId}
                 onChange={(event) => {
                   const next = event.target.value
-                  const firstGroup = groups.find((group) => group.advisorId === next)
                   update('guideId', next)
-                  update('groupId', firstGroup?.id ?? '')
+                  update('groupId', '')
                   update('projectId', '')
                   if (values.coGuideId === next) update('coGuideId', '')
                   if (values.taGuideId === next) update('taGuideId', '')
+                  if (next) {
+                    void loadGuideOptions(next)
+                  } else {
+                    guideRequest.current += 1
+                    setGroups([])
+                    setProjects([])
+                    setGuideStatus('idle')
+                  }
                 }}
               >
-                <option value="">Choose…</option>
+                <option value="">
+                  {facultyStatus === 'loading' ? 'Loading faculty…' : 'Choose…'}
+                </option>
                 {faculty.map((person) => (
                   <option key={person.id} value={person.id}>
                     {person.fullName}
@@ -931,15 +1042,19 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
                 </Field>
               </>
             ) : null}
-            <Field id="groupId" label="Group" hint="Optional; defaults to your guide's group.">
+            <Field
+              id="groupId"
+              label="Group"
+              hint="Optional; defaults to your guide's group."
+            >
               <Select
                 id="groupId"
                 value={values.groupId}
                 onChange={(event) => update('groupId', event.target.value)}
-                disabled={guideGroups.length === 0}
+                disabled={guideStatus === 'loading' || groups.length === 0}
               >
                 <option value="">None</option>
-                {guideGroups.map((group) => (
+                {groups.map((group) => (
                   <option key={group.id} value={group.id}>
                     {group.name}
                   </option>
@@ -951,10 +1066,10 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
                 id="projectId"
                 value={values.projectId}
                 onChange={(event) => update('projectId', event.target.value)}
-                disabled={guideProjects.length === 0}
+                disabled={guideStatus === 'loading' || projects.length === 0}
               >
                 <option value="">None</option>
-                {guideProjects.map((project) => (
+                {projects.map((project) => (
                   <option key={project.id} value={project.id}>
                     {project.code} · {project.title}
                   </option>
@@ -962,6 +1077,24 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
               </Select>
             </Field>
           </div>
+
+          {facultyStatus === 'error' ? (
+            <p
+              role="alert"
+              className="border-l-2 border-danger bg-danger-soft/40 px-3 py-2 text-[12px] leading-relaxed text-danger"
+            >
+              The faculty list could not be loaded. Reload the page and try again.
+            </p>
+          ) : null}
+          {guideStatus === 'error' ? (
+            <p
+              role="alert"
+              className="border-l-2 border-warning bg-warning-soft/50 px-3 py-2 text-[12px] leading-relaxed text-warning"
+            >
+              The groups and projects for that guide could not be loaded. Choose the guide
+              again, or leave both fields at “None”.
+            </p>
+          ) : null}
         </Section>
       )}
 
@@ -1010,7 +1143,11 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
                 ))}
               </Select>
             </Field>
-            <Field id="currentResidence" label="Current residence" hint="Optional; hostel or address.">
+            <Field
+              id="currentResidence"
+              label="Current residence"
+              hint="Optional; hostel or address."
+            >
               <Input
                 id="currentResidence"
                 value={values.currentResidence}
@@ -1112,12 +1249,7 @@ export function OnboardingForm({ faculty, groups, projects }: OnboardingFormProp
         description={JOIN_COPY.sections.files.description}
       >
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field
-            id="photo"
-            label="Photograph"
-            hint={JOIN_COPY.files.photo}
-            required
-          >
+          <Field id="photo" label="Photograph" hint={JOIN_COPY.files.photo} required>
             <Input
               id="photo"
               type="file"
@@ -1221,7 +1353,9 @@ function Section({
   return (
     <section className="border-t border-line pt-8 first:border-t-0 first:pt-0">
       <header className="mb-5 flex items-baseline gap-3">
-        <span className="font-mono text-[11px] tracking-widest text-gold-700">{number}</span>
+        <span className="font-mono text-[11px] tracking-widest text-gold-700">
+          {number}
+        </span>
         <div>
           <h2 className="font-display text-xl leading-snug text-ink">{title}</h2>
           {description ? (

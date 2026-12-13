@@ -1,16 +1,14 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
-  hashChain,
   sha256Hex,
   verifyTokenWithSecrets,
   type ActionTokenPayload,
   type SecretSource,
 } from '@/lib/crypto'
 import { env } from '@/lib/env'
-import { isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
 import { createAdminClient } from '@/lib/supabase/server'
-import type { Database, Json, TablesUpdate } from '@/types/database'
+import type { Database } from '@/types/database'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -164,179 +162,24 @@ function verifyActionSecrets(token: string, secrets: readonly string[]) {
   return verifyTokenWithSecrets(token, source)
 }
 
-function isLiveGrant(expiresAt: string | null): boolean {
-  if (expiresAt === null) return true
-  const ms = Date.parse(expiresAt)
-  return Number.isFinite(ms) && ms > Date.now()
-}
-
-function academicYearForIsoDate(isoDate: string): string {
-  const parsed = new Date(`${isoDate.slice(0, 10)}T00:00:00Z`)
-  const d = Number.isNaN(parsed.getTime()) ? new Date() : parsed
-  const year = d.getUTCMonth() >= 7 ? d.getUTCFullYear() : d.getUTCFullYear() - 1
-  return `${year}-${String((year + 1) % 100).padStart(2, '0')}`
-}
-
-function isScopeAllowedForStudent(scope: Json, studentId: string): boolean {
-  if (scope === null || typeof scope !== 'object' || Array.isArray(scope)) {
-    return false
-  }
-  const entries = Object.entries(scope)
-  if (entries.length === 0) return true
-  const group = (scope as Record<string, Json | undefined>).advisor_group
-  return group === studentId
-}
-
-async function hasActiveChairDelegation(
-  admin: SupabaseClient<Database>,
-  delegateId: string,
-  today: string,
-): Promise<boolean> {
-  const { data: delegations } = await admin
-    .from('leave_delegations')
-    .select('delegator_id, ends_on')
-    .eq('delegate_id', delegateId)
-    .is('revoked_at', null)
-    .lte('starts_on', today)
-
-  const delegatorIds = (delegations ?? [])
-    .filter((row) => row.ends_on === null || row.ends_on >= today)
-    .map((row) => row.delegator_id)
-
-  if (delegatorIds.length === 0) return false
-
-  const { data: chairRoles } = await admin
-    .from('user_roles')
-    .select('user_id, expires_at')
-    .in('user_id', delegatorIds)
-    .eq('role_key', 'chair')
-
-  return (chairRoles ?? []).some((row) => isLiveGrant(row.expires_at))
-}
-
-async function checkApproverAuthority(
+/**
+ * Authority comes from the database. `public.can_decide_leave()` wraps the one
+ * actor-parameterised authority function, so the email page cannot drift from
+ * the portal: primary guide only, PI-only project stage, chair own-leave
+ * exclusion and the freeze check all come from the same source (P1-2, P1-8).
+ */
+async function canDecide(
   admin: SupabaseClient<Database>,
   approverId: string,
-  applicantId: string,
-  stage: number,
-): Promise<{ allowed: boolean; approverRole: RoleKey | null; reason?: string }> {
-  if (approverId === applicantId) {
-    return {
-      allowed: false,
-      approverRole: null,
-      reason: 'You cannot decide your own leave request.',
-    }
-  }
-
-  const { data: approverRoleRows } = await admin
-    .from('user_roles')
-    .select('role_key, expires_at')
-    .eq('user_id', approverId)
-
-  const approverRoles = [
-    ...new Set(
-      (approverRoleRows ?? [])
-        .filter((row) => isLiveGrant(row.expires_at))
-        .map((row) => row.role_key)
-        .filter(isRoleKey),
-    ),
-  ].sort((a, b) => ROLES[b].rank - ROLES[a].rank)
-
-  const approverRole: RoleKey | null = approverRoles[0] ?? null
-  const today = new Date().toISOString().slice(0, 10)
-
-  if (stage === 2) {
-    if (approverRoles.includes('chair') || approverRoles.includes('super_admin')) {
-      return { allowed: true, approverRole }
-    }
-    const chairDelegate = await hasActiveChairDelegation(admin, approverId, today)
-    return chairDelegate
-      ? { allowed: true, approverRole }
-      : {
-          allowed: false,
-          approverRole,
-          reason: 'Only the Chairperson or an active Chair delegate can decide stage 2.',
-        }
-  }
-
-  if (stage !== 1) {
-    return {
-      allowed: false,
-      approverRole,
-      reason: 'This leave stage cannot be decided from email.',
-    }
-  }
-
-  const { data: applicantFacultyRows } = await admin
-    .from('user_roles')
-    .select('role_key, expires_at')
-    .eq('user_id', applicantId)
-    .in('role_key', ['prof', 'office'])
-
-  const applicantIsFaculty = (applicantFacultyRows ?? []).some((row) =>
-    isLiveGrant(row.expires_at),
-  )
-
-  if (applicantIsFaculty) {
-    const facultyAllowed = approverRoles.some(
-      (role) => role === 'office' || role === 'chair' || role === 'super_admin',
-    )
-    return facultyAllowed
-      ? { allowed: true, approverRole }
-      : {
-          allowed: false,
-          approverRole,
-          reason: 'Only the CQST office or Chairperson can review this faculty request.',
-        }
-  }
-
-  if (approverRoles.includes('chair') || approverRoles.includes('super_admin')) {
-    return { allowed: true, approverRole }
-  }
-
-  const { data: advisorRows } = await admin
-    .from('advisor_assignments')
-    .select('advisor_id, effective_to')
-    .eq('student_id', applicantId)
-    .lte('effective_from', today)
-
-  const activeAdvisorIds = (advisorRows ?? [])
-    .filter((row) => row.effective_to === null || row.effective_to >= today)
-    .map((row) => row.advisor_id)
-
-  if (activeAdvisorIds.includes(approverId)) {
-    return { allowed: true, approverRole }
-  }
-
-  if (activeAdvisorIds.length > 0) {
-    const { data: advisorDelegations } = await admin
-      .from('leave_delegations')
-      .select('scope, ends_on')
-      .in('delegator_id', activeAdvisorIds)
-      .eq('delegate_id', approverId)
-      .is('revoked_at', null)
-      .lte('starts_on', today)
-
-    const isAdvisorDelegate = (advisorDelegations ?? []).some(
-      (row) =>
-        (row.ends_on === null || row.ends_on >= today) &&
-        isScopeAllowedForStudent(row.scope, applicantId),
-    )
-
-    if (isAdvisorDelegate) {
-      return { allowed: true, approverRole }
-    }
-  }
-
-  const chairDelegate = await hasActiveChairDelegation(admin, approverId, today)
-  return chairDelegate
-    ? { allowed: true, approverRole }
-    : {
-        allowed: false,
-        approverRole,
-        reason: 'You are not currently authorised to decide this request at stage 1.',
-      }
+  requestId: string,
+): Promise<boolean> {
+  const { data, error } = await admin.rpc('can_decide_leave', {
+    p_request: requestId,
+    p_actor: approverId,
+  })
+  return !error && data === true
 }
+
 
 export async function GET(request: Request): Promise<Response> {
   const token = new URL(request.url).searchParams.get('t')
@@ -482,20 +325,15 @@ export async function GET(request: Request): Promise<Response> {
     )
   }
 
-  const authority = await checkApproverAuthority(
-    admin,
-    payload.a,
-    leaveReq.applicant_id,
-    payload.s,
-  )
+  const allowed = await canDecide(admin, payload.a, leaveReq.id)
 
-  if (!authority.allowed) {
+  if (!allowed) {
     return htmlResponse(
       renderPage({
         title: 'Not authorised',
         eyebrow: 'Access denied',
         heading: 'You cannot decide this request',
-        body: `<p>${escapeHtml(authority.reason ?? 'You no longer hold approval authority for this stage.')}</p>
+        body: `<p>You no longer hold live approval authority for this stage, the request has moved, or leave is frozen for the applicant.</p>
           <p><a href="${escapeHtml(portalUrl)}">Open the CQST Portal</a></p>`,
       }),
       403,
@@ -700,55 +538,16 @@ export async function POST(request: Request): Promise<Response> {
     )
   }
 
-  const authority = await checkApproverAuthority(
-    admin,
-    payload.a,
-    leaveReq.applicant_id,
-    payload.s,
-  )
+  const allowed = await canDecide(admin, payload.a, leaveReq.id)
 
-  if (!authority.allowed) {
+  if (!allowed) {
     return respondPostError(
       wantsHtml,
       403,
       'forbidden',
       'Not authorised',
-      authority.reason ?? 'You are not authorised to decide this leave request.',
+      'You are not authorised to decide this leave request at its current stage.',
     )
-  }
-
-  // Stage 2 approval: verify leave balance for quota-consuming types.
-  if (payload.d === 'approve' && payload.s === 2) {
-    const { data: leaveTypeRow } = await admin
-      .from('leave_types')
-      .select('counts_against_quota')
-      .eq('key', leaveReq.leave_type)
-      .maybeSingle()
-
-    const countsAgainstQuota = leaveTypeRow?.counts_against_quota ?? true
-    if (countsAgainstQuota) {
-      const year = leaveReq.academic_year ?? academicYearForIsoDate(leaveReq.starts_on)
-      const { data: balanceRow } = await admin
-        .from('leave_balances')
-        .select('entitled_days, used_days, carry_forward_days')
-        .eq('user_id', leaveReq.applicant_id)
-        .eq('academic_year', year)
-        .maybeSingle()
-
-      const entitled = balanceRow ? Number(balanceRow.entitled_days) : 30
-      const carry = balanceRow ? Number(balanceRow.carry_forward_days) : 0
-      const used = balanceRow ? Number(balanceRow.used_days) : 0
-
-      if (used + Number(leaveReq.total_days) > entitled + carry) {
-        return respondPostError(
-          wantsHtml,
-          409,
-          'insufficient_balance',
-          'Insufficient leave balance',
-          'The applicant does not have enough available quota to approve this request.',
-        )
-      }
-    }
   }
 
   // Atomically consume the single-use nonce before recording the decision.
@@ -780,127 +579,68 @@ export async function POST(request: Request): Promise<Response> {
   const ipHash = ipRaw ? sha256Hex(ipRaw) : null
   const uaHash = uaRaw ? sha256Hex(uaRaw) : null
 
-  const { data: prevApproval } = await admin
-    .from('leave_approvals')
-    .select('signature_hash')
-    .eq('request_id', leaveReq.id)
-    .order('seq', { ascending: false })
-    .limit(1)
-    .maybeSingle()
-
-  const evidenceDigest = hashChain(prevApproval?.signature_hash ?? null, {
-    requestId: leaveReq.id,
-    stage: payload.s,
-    attempt: leaveReq.attempt,
-    approverId: payload.a,
-    decision: payload.d,
-    comments: trimmedComments || null,
-    decidedAt: nowIso,
-    source: 'email',
+  // The same RPC the portal uses. It re-checks authority, freeze, balance,
+  // primary-guide/PI routing, writes the approval row, the audit row and the
+  // stage advance in one transaction (P1-2, P1-5, P1-8). A project member's
+  // single-stage PI approval closes the request here exactly as it does on the
+  // portal.
+  const { data: decided, error: decideError } = await admin.rpc('decide_leave', {
+    p_request: leaveReq.id,
+    p_decision: payload.d,
+    p_comments: trimmedComments,
+    p_source: 'email',
+    p_actor: payload.a,
+    p_ip_hash: ipHash,
+    p_ua_hash: uaHash,
+    p_nonce: payload.n,
   })
 
-  const { data: approvalRow, error: approvalError } = await admin
-    .from('leave_approvals')
-    .insert({
-      request_id: leaveReq.id,
-      stage: payload.s,
-      attempt: leaveReq.attempt,
-      approver_id: payload.a,
-      approver_role: authority.approverRole,
-      decision: payload.d,
-      comments: trimmedComments.length > 0 ? trimmedComments : null,
-      decided_at: nowIso,
-      ip_hash: ipHash,
-      ua_hash: uaHash,
-      source: 'email',
-    })
-    .select('id, signature_hash')
-    .single()
-
-  if (approvalError || !approvalRow) {
+  if (decideError || !decided) {
     await admin
       .from('email_action_tokens')
       .update({ used_at: null })
       .eq('id', consumed.id)
 
-    return respondPostError(
-      wantsHtml,
-      approvalError?.code === '23505' ? 409 : 500,
-      'approval_failed',
-      'Could not record decision',
-      approvalError?.code === '23505'
-        ? 'A decision has already been recorded at this stage.'
-        : 'The decision could not be recorded. Please decide in the portal.',
-    )
-  }
+    const code = (decideError as { code?: string } | null)?.code
+    const message =
+      (decideError as { message?: string } | null)?.message ??
+      'The decision could not be recorded. Please decide in the portal.'
 
-  let advance: TablesUpdate<'leave_requests'>
-  if (payload.d === 'approve') {
-    advance =
-      payload.s === 1
-        ? { status: 'chair_review', current_stage: 2 }
-        : { status: 'approved', current_stage: 2, decided_at: nowIso }
-  } else if (payload.d === 'return') {
-    advance = { status: 'returned' }
-  } else {
-    advance = { status: 'rejected', decided_at: nowIso }
-  }
+    if (code === '23505') {
+      return respondPostError(
+        wantsHtml,
+        409,
+        'approval_exists',
+        'Decision already recorded',
+        'A decision has already been recorded at this stage.',
+      )
+    }
 
-  const { data: updatedReq, error: updateError } = await admin
-    .from('leave_requests')
-    .update(advance)
-    .eq('id', leaveReq.id)
-    .eq('status', expectedStatus)
-    .eq('current_stage', payload.s)
-    .select('id, status, current_stage')
-    .maybeSingle()
-
-  if (updateError || !updatedReq) {
-    await admin.from('leave_approvals').delete().eq('id', approvalRow.id)
-    await admin
-      .from('email_action_tokens')
-      .update({ used_at: null })
-      .eq('id', consumed.id)
+    if (code === '42501' || code === '28000') {
+      return respondPostError(
+        wantsHtml,
+        403,
+        'forbidden',
+        'Not authorised',
+        message,
+      )
+    }
 
     return respondPostError(
       wantsHtml,
       409,
-      'update_conflict',
-      'Could not advance request',
-      'The leave request changed while this decision was being saved. Open the portal to check its status.',
+      'decision_failed',
+      'Could not record decision',
+      message,
     )
   }
 
-  const { error: auditError } = await admin.from('audit_log').insert({
-    actor_id: payload.a,
-    actor_role: authority.approverRole,
-    action: 'leave.decide.email',
-    entity_type: 'leave_request',
-    entity_id: leaveReq.id,
-    before: { status: leaveReq.status, current_stage: leaveReq.current_stage },
-    after: {
-      status: updatedReq.status,
-      current_stage: updatedReq.current_stage,
-      decision: payload.d,
-      stage: payload.s,
-      nonce: payload.n,
-      evidence_digest: evidenceDigest,
-      approval_signature: approvalRow.signature_hash,
-    },
-    ip_hash: ipHash,
-    ua_hash: uaHash,
-  })
-
-  if (auditError) {
-    console.error('email decision audit write failed:', auditError.message)
-    return respondPostError(
-      wantsHtml,
-      500,
-      'audit_failed',
-      'Decision saved, but evidence entry failed',
-      `The decision was recorded, but the hash-chained audit entry could not be written (${auditError.message}). Contact the office and quote reference ${payload.r}.`,
-    )
+  const decidedResult = decided as {
+    status?: unknown
+    current_stage?: unknown
   }
+  const decidedStatus =
+    typeof decidedResult.status === 'string' ? decidedResult.status : 'unknown'
 
   if (wantsHtml) {
     const pastLabel = ACTION_PAST_LABEL[payload.d]
@@ -911,7 +651,7 @@ export async function POST(request: Request): Promise<Response> {
         heading: `${pastLabel}: ${payload.r}`,
         body: `<div class="ok">Your decision (<strong>${escapeHtml(pastLabel)}</strong>) at the <strong>${escapeHtml(stageLabel(payload.s))}</strong> stage has been recorded and hash-chained.</div>
           <div class="plate">${escapeHtml(payload.r).split('/').join('<em>/</em>')}</div>
-          <p class="muted">Current request status: <strong>${escapeHtml(updatedReq.status)}</strong>.</p>
+          <p class="muted">Current request status: <strong>${escapeHtml(decidedStatus)}</strong>.</p>
           <p><a href="${escapeHtml(env.appUrl)}/leave">Open CQST Portal</a></p>`,
       }),
       200,
@@ -923,7 +663,7 @@ export async function POST(request: Request): Promise<Response> {
     verified: true,
     ref: payload.r,
     decision: payload.d,
-    status: updatedReq.status,
+    status: decidedStatus,
   })
 }
 

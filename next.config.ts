@@ -73,6 +73,14 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ['react-dom'],
   experimental: {
     optimizePackageImports: ['lucide-react', 'date-fns', 'motion'],
+    // Next caps a Server Action request body at 1 MB by default, which rejects
+    // every real upload before the action runs (audit 08 §1). The largest
+    // legitimate payload is onboarding's 10 MB ID document plus a 2 MB photo
+    // in one multipart form; 13 MB leaves ~1 MB for multipart framing and the
+    // JSON payload. Leave's single 10 MB document fits with room to spare.
+    serverActions: {
+      bodySizeLimit: '13mb',
+    },
   },
   async headers() {
     return [

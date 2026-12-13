@@ -15,12 +15,8 @@ import { StatusStamp } from '@/components/ui/stamp'
 import { ChangePasswordForm } from '@/components/auth/change-password-form'
 import { SETTINGS_COPY } from '@/components/profile/copy'
 import { NotificationPreferencesForm } from '@/components/notifications/notification-preferences-form'
-import { NotificationForm } from '@/components/profile/notification-form'
 import { requirePageAccess } from '@/server/auth/guard'
-import {
-  readNotificationPreferences as readDigestPreferences,
-  signOutEverywhereAction,
-} from '@/server/actions/profile'
+import { signOutEverywhereAction } from '@/server/actions/profile'
 import { readNotificationPreferences } from '@/server/actions/notifications'
 
 export const metadata: Metadata = { title: 'Settings' }
@@ -49,10 +45,7 @@ function SettingRow({
 
 export default async function SettingsPage() {
   const session = await requirePageAccess('/settings')
-  const [preferences, digestPreferences] = await Promise.all([
-    readNotificationPreferences(),
-    readDigestPreferences(),
-  ])
+  const preferences = await readNotificationPreferences()
 
   return (
     <div className="space-y-7">
@@ -142,13 +135,6 @@ export default async function SettingsPage() {
         <div id="notifications" className="xl:col-span-2">
           <NotificationPreferencesForm
             initial={preferences}
-            canEdit={session.status === 'active'}
-          />
-        </div>
-
-        <div className="xl:col-span-2">
-          <NotificationForm
-            initial={digestPreferences}
             canEdit={session.status === 'active'}
           />
         </div>

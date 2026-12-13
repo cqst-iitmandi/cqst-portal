@@ -471,6 +471,12 @@ export const TEMPLATE_EVENT_KEYS: Readonly<Record<string, NotificationEventKey>>
   'onboarding-decision': 'onboarding.decision',
   'onboarding-otp': 'account.otp',
   'password-reset': 'account.recovery',
+  // Security mail written by the 0048 seat/role triggers and by
+  // `sendSecurityAlert`. Without this entry the template falls through to the
+  // routine `system.generic` class and the alert eats the daily cap.
+  'security-alert': 'security.alert',
+  // External guest tickets: a workflow message, not a next-morning digest.
+  'event-invite': 'booking.invite',
   'bug-report': 'system.bug-report',
   'compute-submitted': 'system.compute',
   'compute-status': 'system.compute',
@@ -590,8 +596,25 @@ export const DIGEST_INTERVAL_MINUTES = 15
  * or 08:00 IST when that slot is inside quiet hours.
  */
 export function nextDigestSlot(date: Date): Date {
-  if (isQuietHours(date)) return nextQuietHoursEnd(date)
-  return new Date(date.getTime() + DIGEST_INTERVAL_MINUTES * 60_000)
+  // Compute the slot first, then respect quiet hours: at 19:55 the *current*
+  // hour is awake but the 20:10 slot is not, and a digest must never fire
+  // inside the window (docs/NOTIFICATIONS_AND_SCALE.md §2.2).
+  const candidate = new Date(date.getTime() + DIGEST_INTERVAL_MINUTES * 60_000)
+  if (isQuietHours(candidate)) return nextQuietHoursEnd(candidate)
+  return candidate
+}
+
+/**
+ * When a capped message may try again: 08:00 IST on the next IST day, i.e.
+ * after the daily allowance has reset. A capped message is delayed, never
+ * dropped (§2.2), and never released as a morning burst that breaches the cap
+ * it was deferred for.
+ */
+export function nextCapResetSlot(date: Date): Date {
+  const dayStart = startOfIstDay(date)
+  return new Date(
+    dayStart.getTime() + 24 * 60 * 60_000 + QUIET_HOURS_END * 60 * 60_000,
+  )
 }
 
 // =============================================================================
@@ -693,6 +716,7 @@ export function planDelivery(
   const pref = context.preference ?? DEFAULT_PREFERENCE
   const exempt = isExemptClass(policy.email)
   const unsubscribable = isUnsubscribable(policy.email)
+  const quiet = isQuietHours(context.now)
 
   // In-app is the default for every event; a person can turn it off for
   // routine categories, never for decisions or security.
@@ -701,7 +725,13 @@ export function planDelivery(
       ? true
       : pref.in_app
 
-  const push = policy.urgency === 'immediate' && pref.push
+  // Push is for time-sensitive action only (§2). A routine immediate event
+  // waits for the morning rather than vibrating at 23:40; a security/freeze
+  // notice still goes through.
+  const push =
+    policy.urgency === 'immediate' &&
+    pref.push &&
+    (!quiet || policy.timeSensitive === true)
 
   const channels: NotificationChannel[] = []
   if (inApp) channels.push('in_app')
@@ -828,10 +858,29 @@ export function planDelivery(
 
   const cap = dailyEmailCap(context.role)
   if (context.emailsSentToday >= cap) {
-    // A cap breach folds into the digest, never a silent drop (§2.2). This does
-    // not consult the digest preference: the cap is a system limit, and the
-    // person still needs the record.
-    channels.push('digest')
+    // A cap breach is delayed, never dropped (§2.2). A person who opted out of
+    // the digest still gets the record, but as a single deferred message after
+    // the allowance resets; nobody is mailed a morning burst that breaches the
+    // cap it was deferred for.
+    if (pref.digest) {
+      channels.push('digest')
+      return {
+        eventKey,
+        label: policy.label,
+        category: policy.category,
+        urgency: policy.urgency,
+        emailClass: policy.email,
+        channels,
+        inApp,
+        push,
+        email: 'digest',
+        scheduledFor: null,
+        reason: 'cap_reached',
+        unsubscribable,
+      }
+    }
+
+    channels.push('email')
     return {
       eventKey,
       label: policy.label,
@@ -841,14 +890,14 @@ export function planDelivery(
       channels,
       inApp,
       push,
-      email: 'digest',
-      scheduledFor: null,
+      email: 'deferred',
+      scheduledFor: nextCapResetSlot(context.now),
       reason: 'cap_reached',
       unsubscribable,
     }
   }
 
-  if (isQuietHours(context.now)) {
+  if (quiet) {
     const at = nextQuietHoursEnd(context.now)
     channels.push('email')
     return {
@@ -898,6 +947,41 @@ export function notificationDedupeKey(
   decisionRef?: string | null,
 ): string {
   return [eventKey, decisionRef?.trim() || 'event', userId].join(':')
+}
+
+/**
+ * Stable short fingerprint of the words that identify one transition.
+ *
+ * A record id alone is not a decision: a leave request can be returned,
+ * resubmitted and approved, and each of those sends different mail about the
+ * *same* record. The outbox idempotency key and the in-app `event_key` must
+ * therefore carry the transition, not just the record, or the first message
+ * suppresses every later one (audit 06 C1). A genuine retry re-sends identical
+ * words, so the fingerprint is stable and the unique key still makes it a
+ * no-op.
+ */
+export function decisionFingerprint(subject: string, body?: string | null): string {
+  const input = `${subject.trim()}\u0000${(body ?? '').trim()}`
+  let hash = 0x811c9dc5
+
+  for (let index = 0; index < input.length; index += 1) {
+    hash ^= input.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+/** One record transition: `<record or 'event'>:<fingerprint>`. */
+export function decisionRefFor(
+  recordRef: string | null | undefined,
+  subject: string,
+  body?: string | null,
+  instance?: string | null,
+): string {
+  const base = `${recordRef?.trim() || 'event'}:${decisionFingerprint(subject, body)}`
+  const attempt = instance?.trim()
+  return attempt ? `${base}:${attempt}` : base
 }
 
 /** True when the same event was already messaged inside the 5-minute window. */
@@ -1063,6 +1147,18 @@ export function isChangelogEventKey(eventKey: string): boolean {
   return (
     eventKey.startsWith('announcement.changelog') ||
     eventKey.startsWith('platform.changelog')
+  )
+}
+
+/**
+ * True when a caller-supplied key is one the policy owns. A fan-out action
+ * must not accept an arbitrary string: an unknown key silently becomes the
+ * routine class and can masquerade as a changelog.
+ */
+export function isNotificationEventKey(eventKey: string): boolean {
+  return (
+    Object.prototype.hasOwnProperty.call(EVENT_POLICY, eventKey) ||
+    isChangelogEventKey(eventKey)
   )
 }
 

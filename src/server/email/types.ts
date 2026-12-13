@@ -11,6 +11,13 @@ export interface EmailAddress {
   name?: string
 }
 
+/** A portal member resolved for delivery. */
+export interface PortalRecipient {
+  id: string
+  email: string
+  name: string
+}
+
 export interface EmailAttachment {
   filename: string
   content: Buffer

@@ -28,7 +28,7 @@ export const metadata: Metadata = { title: 'Meetings' }
 const CALLERS = ['prof', 'chair', 'office', 'super_admin'] as const
 
 const MEETING_COLUMNS =
-  'id, title, starts_at, ends_at, status, room_id, join_url, called_by'
+  'id, title, starts_at, ends_at, status, room_id, room_booking_id, join_url, called_by'
 
 type MeetingSource = Pick<
   MeetingRow,
@@ -38,6 +38,7 @@ type MeetingSource = Pick<
   | 'ends_at'
   | 'status'
   | 'room_id'
+  | 'room_booking_id'
   | 'join_url'
   | 'called_by'
 >
@@ -49,6 +50,7 @@ interface MeetingItem {
   endsAt: string
   status: MeetingStatus
   roomId: string | null
+  roomBookingId: string | null
   joinUrl: string | null
   organiserName: string
   organiser: boolean
@@ -101,6 +103,25 @@ export default async function MeetingsPage() {
     (roomRows ?? []).map((room) => [room.id, room.name]),
   )
 
+  // A meeting only *has* a room once the linked hold is confirmed. A requested
+  // hold is still with the office, and a withdrawn one is gone.
+  const holdIds = [
+    ...new Set(
+      sourceRows
+        .map((meeting) => meeting.room_booking_id)
+        .filter((id): id is string => typeof id === 'string'),
+    ),
+  ]
+
+  const { data: holdRows } = holdIds.length
+    ? await supabase
+        .from('hall_booking_directory')
+        .select('id, status')
+        .in('id', holdIds)
+    : { data: [] as Array<{ id: string; status: string }> }
+
+  const holdStatusById = new Map((holdRows ?? []).map((row) => [row.id, row.status]))
+
   const items: MeetingItem[] = sourceRows.map((meeting) => ({
     id: meeting.id,
     title: meeting.title,
@@ -108,6 +129,7 @@ export default async function MeetingsPage() {
     endsAt: meeting.ends_at,
     status: meeting.status,
     roomId: meeting.room_id,
+    roomBookingId: meeting.room_booking_id,
     joinUrl: meeting.join_url,
     organiserName: nameById.get(meeting.called_by) ?? 'a colleague',
     organiser: meeting.called_by === session.id,
@@ -115,7 +137,14 @@ export default async function MeetingsPage() {
   }))
 
   function placeOf(item: MeetingItem): string {
-    if (item.roomId) return roomNameById.get(item.roomId) ?? 'Room'
+    if (item.roomId) {
+      const name = roomNameById.get(item.roomId) ?? 'Room'
+      const holdStatus = item.roomBookingId
+        ? holdStatusById.get(item.roomBookingId)
+        : null
+      return holdStatus === 'requested' ? `${name} · room requested` : name
+    }
+    if (item.roomBookingId) return MEETING_COPY.roomWithdrawn
     if (item.joinUrl) return MEETING_COPY.online
     return MEETING_COPY.placeTbc
   }

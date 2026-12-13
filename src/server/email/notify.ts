@@ -1,22 +1,23 @@
 import 'server-only'
 
+import { randomUUID } from 'node:crypto'
+
 import { emailPalette } from '@/emails/theme'
 import { env } from '@/lib/env'
 import { escapeHtml, escapeHtmlMultiline } from '@/lib/escape-html'
 import {
   DEFAULT_PREFERENCE,
+  decisionRefFor,
   eventKeyForTemplate,
+  isExemptClass,
   isWithinCoalesceWindow,
   nextDigestSlot,
   notificationDedupeKey,
   planDelivery,
   resolveEventPolicy,
-  resolveSeatHolder,
   UNSUBSCRIBE_PATH,
   type DeliveryPlan,
 } from '@/lib/notification-policy'
-import { getActiveOrg } from '@/lib/org'
-import type { RoleKey } from '@/lib/rbac'
 import { createAdminClient } from '@/lib/supabase/server'
 import type { Json } from '@/types/database'
 
@@ -24,13 +25,33 @@ import { brandedEmail } from './brand'
 import { dedupeRecipients } from './broadcast'
 import { queueAndSendEmail } from './queue'
 import {
+  lookupRecipientIdentities,
   emptyMeta,
   insertNotifications,
   loadDeliveryMeta,
   type NotificationInsert,
   type RecipientMeta,
 } from './recipient-policy'
-import type { EmailAddress } from './types'
+import {
+  MAX_EMAIL_RECIPIENTS,
+  officeRecipients,
+  chairRecipients,
+  profileRecipient,
+  profileRecipients,
+  roleRecipients,
+  allActiveRecipients,
+  adviseeRecipients,
+  guideRecipients,
+  committeeRecipients,
+  resourceManagerRecipients,
+  computeManagerRecipients,
+  groupMemberRecipients,
+  projectMemberRecipients,
+  leaveStageRecipients,
+  claimStageRecipients,
+  bookingApproverRecipients,
+} from './recipients'
+import type { EmailAddress, PortalRecipient } from './types'
 
 /**
  * Best-effort workflow notifications.
@@ -39,33 +60,45 @@ import type { EmailAddress } from './types'
  * one of these. The call site supplies the words and the recipients; **the
  * policy engine decides the channel** (`src/lib/notification-policy.ts`):
  *
- *   - an in-app notification is written for every portal recipient;
+ *   - an in-app notification is written for every portal recipient, before any
+ *     email is queued, so a failed mail read cannot erase the in-app trace;
  *   - email is queued only for the classes the policy allows, with the per-role
  *     daily cap, quiet hours, coalescing and dedupe applied per recipient;
- *   - capped or quiet-hour mail folds into `notification_digest_queue`, so it
- *     is delayed rather than dropped.
+ *   - capped or quiet-hour mail is delayed, never dropped.
+ *
+ * Dedupe is per **record transition**, not per record: `decisionRefFor()` puts
+ * the message's own words into the key, so returned -> resubmitted -> approved
+ * all send once each while a retried action stays a no-op (audit 06 C1).
  *
  * The HTML is built by `brandedEmail` and every interpolated paragraph is
  * escaped, while the plain-text alternative carries the same words unescaped.
- * The body names the record's reference when it has one and always links to
- * the portal, so a message can be acted on without guessing which record it
- * is about.
  *
  * Recipients are active profiles only, deduplicated and capped at
  * `MAX_EMAIL_RECIPIENTS`. The service-role client is used for the lookups
  * because RLS hides other members' emails from the actor.
  */
 
-export const MAX_EMAIL_RECIPIENTS = 500
-
-/** Gmail's practical per-message recipient limit, with headroom. */
-const BATCH_SIZE = 40
-
-export interface PortalRecipient {
-  id: string
-  email: string
-  name: string
+export { MAX_EMAIL_RECIPIENTS }
+export {
+  officeRecipients,
+  chairRecipients,
+  profileRecipient,
+  profileRecipients,
+  roleRecipients,
+  allActiveRecipients,
+  adviseeRecipients,
+  guideRecipients,
+  guideRecipients as advisorRecipients,
+  committeeRecipients,
+  resourceManagerRecipients,
+  computeManagerRecipients,
+  groupMemberRecipients,
+  projectMemberRecipients,
+  leaveStageRecipients,
+  claimStageRecipients,
+  bookingApproverRecipients,
 }
+export type { PortalRecipient }
 
 export interface PortalEmailInput {
   to: readonly EmailAddress[]
@@ -90,6 +123,12 @@ export interface PortalEmailInput {
    * mapped through `eventKeyForTemplate`.
    */
   eventKey?: string
+  /**
+   * The decision/attempt this message records, when the call site has one
+   * (a leave resubmission counter, an approval id). It is part of the dedupe
+   * identity, so a later decision about the same record still sends.
+   */
+  eventInstance?: string
 }
 
 function absoluteUrl(path: string): string {
@@ -126,6 +165,7 @@ export async function sendPortalEmail(input: PortalEmailInput): Promise<void> {
   const now = new Date()
 
   const url = absoluteUrl(input.action?.path ?? '/')
+  const orgLabel = input.orgCode?.trim() || 'CQST'
   const paragraphs = input.paragraphs
     .map((paragraph) => paragraph.trim())
     .filter((paragraph) => paragraph.length > 0)
@@ -136,7 +176,7 @@ export async function sendPortalEmail(input: PortalEmailInput): Promise<void> {
   const text = [
     ...paragraphs,
     ...(referenceLine ? [referenceLine] : []),
-    `Open the CQST Portal: ${url}`,
+    `Open the ${orgLabel} Portal: ${url}`,
   ].join('\n\n')
 
   const bodyWithoutFooter = [
@@ -160,87 +200,159 @@ export async function sendPortalEmail(input: PortalEmailInput): Promise<void> {
       ...(input.orgCode ? { orgCode: input.orgCode } : {}),
       ...(input.action
         ? { action: { label: input.action.label, url } }
-        : { action: { label: 'Open the CQST Portal', url } }),
+        : { action: { label: `Open the ${orgLabel} Portal`, url } }),
     })
 
   const subject = singleLine(input.subject)
   const recordRef = input.entityId ?? input.reference ?? null
-  const notificationKey = recordRef ? `${eventKey}:${recordRef}` : eventKey
+  // One identity per record *transition*: same record + different words (a
+  // return, then an approval) are two messages, not one.
+  const decisionRef = decisionRefFor(
+    recordRef,
+    subject,
+    paragraphs.join('\n'),
+    input.eventInstance,
+  )
+  const notificationKey = `${eventKey}:${decisionRef}`
+  const dedupePrefix = notificationDedupeKey(eventKey, 'recipients', decisionRef)
   const deepLink = input.action?.path ?? '/notifications'
   const recordId =
-    input.entityId && /^[0-9a-f-]{36}$/i.test(input.entityId) ? input.entityId : null
+    input.entityType &&
+    input.entityId &&
+    /^[0-9a-f-]{36}$/i.test(input.entityId)
+      ? input.entityId
+      : null
+
+  let meta = new Map<string, RecipientMeta>()
+  let degraded = false
 
   try {
-    const meta = await loadDeliveryMeta(recipients, policy.category, template, now)
-    const notifications: NotificationInsert[] = []
-    const groups = new Map<string, EmailGroup>()
-    const digests: Array<{ recipient: EmailAddress; meta: RecipientMeta }> = []
+    const loaded = await loadDeliveryMeta(recipients, policy.category, template, now)
+    meta = loaded.meta
+    degraded = !loaded.ok
+  } catch (error) {
+    degraded = true
+    console.error(
+      'notification metadata read failed:',
+      error instanceof Error ? error.message : error,
+    )
+  }
+
+  // The in-app row belongs to the event, not the email channel: it is written
+  // before (and independently of) any mail decision.
+  const notifications: NotificationInsert[] = []
+
+  if (degraded) {
+    // Never send ungated after a failed read. Keep the bell working by looking
+    // up identities directly; mail is skipped and surfaced in the log.
+    const identities = await lookupRecipientIdentities(
+      recipients.map((recipient) => recipient.email),
+    ).catch(() => new Map())
 
     for (const recipient of recipients) {
-      const key = recipient.email.trim().toLowerCase()
-      const info = meta.get(key)
-      const external = !info?.userId
+      const identity = identities.get(recipient.email.trim().toLowerCase())
+      if (!identity) continue
+      const inApp =
+        policy.category === 'decision' ||
+        policy.category === 'security' ||
+        DEFAULT_PREFERENCE.in_app
 
-      const plan: DeliveryPlan = planDelivery(eventKey, {
-        now,
-        role: info?.role ?? 'other',
-        preference: info?.preference ?? DEFAULT_PREFERENCE,
-        hasPreference: info?.hasPreference ?? false,
-        emailsSentToday: info?.emailsSentToday ?? 0,
-        external,
+      if (!inApp) continue
+
+      notifications.push({
+        user_id: identity.userId,
+        org_id: input.orgId ?? identity.orgId ?? null,
+        event_key: notificationKey,
+        category: policy.category,
+        urgency: policy.urgency,
+        title: subject.slice(0, 160),
+        body: paragraphs[0]?.slice(0, 500) ?? null,
+        deep_link: deepLink,
+        record_type: input.entityType ?? null,
+        record_id: recordId,
       })
-
-      if (!external && info?.userId && plan.inApp) {
-        notifications.push({
-          user_id: info.userId,
-          org_id: input.orgId ?? info.orgId ?? null,
-          event_key: notificationKey,
-          category: plan.category,
-          urgency: plan.urgency,
-          title: subject.slice(0, 160),
-          body: paragraphs[0]?.slice(0, 500) ?? null,
-          deep_link: deepLink,
-          record_type: input.entityType ?? null,
-          record_id: recordId,
-        })
-      }
-
-      if (plan.email === 'digest' && !external) {
-        digests.push({ recipient, meta: info ?? emptyMeta() })
-        continue
-      }
-
-      if (
-        plan.email !== 'send' &&
-        plan.email !== 'deferred' &&
-        plan.email !== 'digest'
-      ) {
-        continue
-      }
-
-      // Same event key to the same person inside five minutes is one message.
-      if (isWithinCoalesceWindow(info?.lastEmailedAt, now, policy.coalesceMinutes)) {
-        continue
-      }
-
-      // An external party has no digest to join, so a digest-class message is
-      // simply sent.
-      const decision: 'send' | 'deferred' =
-        plan.email === 'deferred' ? 'deferred' : 'send'
-
-      const groupKey = `${decision}|${plan.scheduledFor?.toISOString() ?? ''}|${plan.unsubscribable}`
-      const group = groups.get(groupKey) ?? {
-        decision,
-        scheduledFor: plan.scheduledFor,
-        unsubscribable: plan.unsubscribable,
-        recipients: [],
-      }
-      group.recipients.push(recipient)
-      groups.set(groupKey, group)
     }
 
     await insertNotifications(notifications)
+    console.error(
+      `notification delivery skipped mail for ${eventKey}: recipient metadata unavailable`,
+    )
+    return
+  }
 
+  const groups = new Map<string, EmailGroup>()
+  const digests: Array<{ recipient: EmailAddress; meta: RecipientMeta }> = []
+  const exempt = isExemptClass(policy.email)
+
+  for (const recipient of recipients) {
+    const key = recipient.email.trim().toLowerCase()
+    const info = meta.get(key)
+    const external = !info?.userId
+
+    const plan: DeliveryPlan = planDelivery(eventKey, {
+      now,
+      role: info?.role ?? 'other',
+      preference: info?.preference ?? DEFAULT_PREFERENCE,
+      hasPreference: info?.hasPreference ?? false,
+      emailsSentToday: info?.emailsSentToday ?? 0,
+      external,
+    })
+
+    if (!external && info?.userId && plan.inApp) {
+      notifications.push({
+        user_id: info.userId,
+        org_id: input.orgId ?? info.orgId ?? null,
+        event_key: notificationKey,
+        category: plan.category,
+        urgency: plan.urgency,
+        title: subject.slice(0, 160),
+        body: paragraphs[0]?.slice(0, 500) ?? null,
+        deep_link: deepLink,
+        record_type: input.entityType ?? null,
+        record_id: recordId,
+      })
+    }
+
+    if (plan.email === 'digest' && !external) {
+      digests.push({ recipient, meta: info ?? emptyMeta() })
+      continue
+    }
+
+    if (plan.email === 'skip') continue
+
+    // Same event to the same person inside the coalescing window is folded,
+    // not discarded (§2.2). Exact duplicates of one transition are already
+    // suppressed by the idempotency key, so a distinct record becomes a single
+    // digest item instead of vanishing. Formal decisions and security alerts
+    // are never coalesced.
+    if (
+      policy.email !== 'decision' &&
+      !exempt &&
+      isWithinCoalesceWindow(info?.lastEmailedAt, now, policy.coalesceMinutes)
+    ) {
+      if (!external) {
+        digests.push({ recipient, meta: info ?? emptyMeta() })
+      }
+      continue
+    }
+
+    const decision: 'send' | 'deferred' =
+      plan.email === 'deferred' ? 'deferred' : 'send'
+
+    const groupKey = `${decision}|${plan.scheduledFor?.toISOString() ?? ''}|${plan.unsubscribable}`
+    const group = groups.get(groupKey) ?? {
+      decision,
+      scheduledFor: plan.scheduledFor,
+      unsubscribable: plan.unsubscribable,
+      recipients: [],
+    }
+    group.recipients.push(recipient)
+    groups.set(groupKey, group)
+  }
+
+  await insertNotifications(notifications)
+
+  try {
     for (const group of groups.values()) {
       for (let index = 0; index < group.recipients.length; index += BATCH_SIZE) {
         await queueAndSendEmail({
@@ -254,20 +366,17 @@ export async function sendPortalEmail(input: PortalEmailInput): Promise<void> {
           eventKey,
           scheduledFor: group.scheduledFor ?? undefined,
           sendNow: group.decision === 'send',
+          unsubscribable: group.unsubscribable,
           // The policy has already been applied per recipient above.
           applyPolicy: false,
-          idempotencyKey: notificationDedupeKey(
-            eventKey,
-            'recipients',
-            recordRef ?? subject,
-          ),
+          idempotencyKey: dedupePrefix,
         })
       }
     }
 
     if (digests.length > 0) {
       await enqueueDigestRows(digests, {
-        eventKey,
+        eventKey: notificationKey,
         title: subject,
         body: paragraphs[0] ?? null,
         deepLink,
@@ -275,13 +384,16 @@ export async function sendPortalEmail(input: PortalEmailInput): Promise<void> {
       })
     }
   } catch (error) {
-    // Notifications are best-effort; the primary action already succeeded.
+    // The in-app rows are already written; mail is best-effort.
     console.error(
-      'notification delivery failed:',
+      'notification mail failed:',
       error instanceof Error ? error.message : error,
     )
   }
 }
+
+/** Gmail's practical per-message recipient limit, with headroom. */
+const BATCH_SIZE = 40
 
 async function enqueueDigestRows(
   items: readonly { recipient: EmailAddress; meta: RecipientMeta }[],
@@ -335,6 +447,10 @@ async function enqueueDigestRows(
  * One security alert to one person (new device, seat/role change, break-glass).
  * Security mail bypasses quiet hours and the daily cap, and cannot be
  * unsubscribed (policy §2.2).
+ *
+ * The dedupe identity is the **event**, never the person: two alerts about the
+ * same user are two alerts. A caller that omits `eventId` gets a fresh one, so
+ * a later alert can never be suppressed by the first (audit 06 H3).
  */
 export async function sendSecurityAlert(input: {
   userId: string
@@ -359,298 +475,9 @@ export async function sendSecurityAlert(input: {
     },
     eventKey: input.eventKey ?? 'security.alert',
     entityType: 'profiles',
-    entityId: input.eventId ?? input.userId,
+    entityId: input.userId,
+    // The alert identity is the event, not the person: the user id stays the
+    // record pointer, while the instance keeps a later alert distinct.
+    eventInstance: input.eventId ?? randomUUID(),
   })
-}
-
-// ── Recipients ──────────────────────────────────────────────────────────────
-
-interface ProfilePick {
-  id: string
-  email: string
-  full_name: string
-  display_name: string | null
-  org_id: string | null
-}
-
-function toRecipient(row: ProfilePick): PortalRecipient {
-  return {
-    id: row.id,
-    email: row.email,
-    name: row.display_name?.trim() || row.full_name,
-  }
-}
-
-function byEmail(recipients: readonly PortalRecipient[]): PortalRecipient[] {
-  const seen = new Set<string>()
-  const result: PortalRecipient[] = []
-  for (const recipient of recipients) {
-    const key = recipient.email.trim().toLowerCase()
-    if (!key.includes('@') || seen.has(key)) continue
-    seen.add(key)
-    result.push(recipient)
-    if (result.length >= MAX_EMAIL_RECIPIENTS) break
-  }
-  return result
-}
-
-/** Active, sendable profiles for the given ids. */
-export async function profileRecipients(
-  userIds: readonly string[],
-): Promise<PortalRecipient[]> {
-  const ids = [...new Set(userIds.filter((id) => id.length > 0))]
-  if (ids.length === 0) return []
-
-  const admin = createAdminClient()
-  const { data } = await admin
-    .from('profiles')
-    .select('id, email, full_name, display_name, org_id')
-    .in('id', ids.slice(0, MAX_EMAIL_RECIPIENTS))
-    .eq('status', 'active')
-
-  return byEmail((data ?? []).map(toRecipient))
-}
-
-export async function profileRecipient(
-  userId: string | null | undefined,
-): Promise<PortalRecipient | null> {
-  if (!userId) return null
-  const [recipient] = await profileRecipients([userId])
-  return recipient ?? null
-}
-
-/** Active holders of any of `roles`, with expired grants ignored. */
-export async function roleRecipients(
-  roles: readonly RoleKey[],
-): Promise<PortalRecipient[]> {
-  if (roles.length === 0) return []
-
-  const admin = createAdminClient()
-  const { data } = await admin
-    .from('user_roles')
-    .select('user_id, expires_at')
-    .in('role_key', [...roles])
-    .limit(MAX_EMAIL_RECIPIENTS * 5)
-
-  const now = Date.now()
-  const userIds = (data ?? [])
-    .filter((row) => row.expires_at === null || Date.parse(row.expires_at) > now)
-    .map((row) => row.user_id)
-
-  return profileRecipients([...new Set(userIds)])
-}
-
-/**
- * The org whose office/chair seat applies. An explicit id wins; otherwise the
- * request's active org, then the seeded CQST org (the only org today).
- */
-async function resolveOrgId(explicit?: string | null): Promise<string | null> {
-  if (explicit) return explicit
-
-  try {
-    const active = await getActiveOrg()
-    if (active) return active.id
-  } catch {
-    // Outside a request scope (a cron worker) there are no cookies to read.
-  }
-
-  const admin = createAdminClient()
-  const { data } = await admin
-    .from('org_units')
-    .select('id')
-    .eq('code', 'CQST')
-    .maybeSingle()
-
-  return data?.id ?? null
-}
-
-/**
- * Seat-aware office/chair resolution.
- *
- * The live `org_role_seats` holder is the stable address and wins. The legacy
- * global role is consulted **only when no live seat row exists at all** — the
- * same transitional bridge as `app.is_org_office()` in 0045 — so a seat
- * transfer really moves authority without editing `user_roles`.
- */
-async function seatRecipients(
-  role: 'office' | 'chair',
-  legacyRoles: readonly RoleKey[],
-  orgId?: string | null,
-): Promise<PortalRecipient[]> {
-  const org = await resolveOrgId(orgId)
-
-  if (org) {
-    const admin = createAdminClient()
-    const today = new Date().toISOString().slice(0, 10)
-
-    const { data } = await admin
-      .from('org_role_seats')
-      .select('holder_id, starts_on, ends_on')
-      .eq('org_id', org)
-      .eq('role_key', role)
-
-    const live = (data ?? []).filter(
-      (row) =>
-        row.starts_on <= today && (row.ends_on === null || row.ends_on > today),
-    )
-
-    if (live.length > 0) {
-      const holders = resolveSeatHolder(
-        live.map((row) => ({ holderId: row.holder_id })),
-        [],
-      )
-      return profileRecipients(holders)
-    }
-  }
-
-  return roleRecipients([...legacyRoles, 'super_admin'])
-}
-
-export function officeRecipients(orgId?: string | null): Promise<PortalRecipient[]> {
-  return seatRecipients('office', ['office'], orgId)
-}
-
-export function chairRecipients(orgId?: string | null): Promise<PortalRecipient[]> {
-  return seatRecipients('chair', ['chair'], orgId)
-}
-
-/** Every active member, used by a centre-wide publication. */
-export async function allActiveRecipients(): Promise<PortalRecipient[]> {
-  const admin = createAdminClient()
-  const { data } = await admin
-    .from('profiles')
-    .select('id, email, full_name, display_name, org_id')
-    .eq('status', 'active')
-    .order('created_at', { ascending: true })
-    .limit(MAX_EMAIL_RECIPIENTS)
-
-  return byEmail((data ?? []).map(toRecipient))
-}
-
-/**
- * The applicant's live advisors. Primaries win when a scholar has several, so
- * the first-stage approver is the person actually responsible. A guide/PI is a
- * person: their own address is used, never a seat (§3).
- */
-export async function advisorRecipients(
-  studentId: string,
-): Promise<PortalRecipient[]> {
-  const admin = createAdminClient()
-  const today = new Date().toISOString().slice(0, 10)
-
-  const { data } = await admin
-    .from('advisor_assignments')
-    .select('advisor_id, is_primary, effective_to')
-    .eq('student_id', studentId)
-    .eq('status', 'accepted')
-    .lte('effective_from', today)
-
-  const live = (data ?? []).filter(
-    (row) => row.effective_to === null || row.effective_to >= today,
-  )
-  const primaries = live.filter((row) => row.is_primary)
-  const chosen = primaries.length > 0 ? primaries : live
-
-  return profileRecipients([...new Set(chosen.map((row) => row.advisor_id))])
-}
-
-/** A professor's advisees, for an `advisees` announcement audience. */
-export async function adviseeRecipients(
-  advisorId: string,
-): Promise<PortalRecipient[]> {
-  const admin = createAdminClient()
-  const today = new Date().toISOString().slice(0, 10)
-
-  const { data } = await admin
-    .from('advisor_assignments')
-    .select('student_id, effective_to')
-    .eq('advisor_id', advisorId)
-    .eq('status', 'accepted')
-    .lte('effective_from', today)
-
-  const live = (data ?? []).filter(
-    (row) => row.effective_to === null || row.effective_to >= today,
-  )
-
-  return profileRecipients([...new Set(live.map((row) => row.student_id))])
-}
-
-export function resourceManagerRecipients(): Promise<PortalRecipient[]> {
-  return roleRecipients(['resources_manager', 'super_admin'])
-}
-
-export function computeManagerRecipients(): Promise<PortalRecipient[]> {
-  return roleRecipients(['resources_manager', 'super_admin'])
-}
-
-export async function groupMemberRecipients(
-  groupId: string,
-): Promise<PortalRecipient[]> {
-  const admin = createAdminClient()
-  const { data } = await admin
-    .from('profiles')
-    .select('id, email, full_name, display_name, org_id')
-    .eq('group_id', groupId)
-    .eq('status', 'active')
-    .limit(MAX_EMAIL_RECIPIENTS)
-
-  return byEmail((data ?? []).map(toRecipient))
-}
-
-export async function projectMemberRecipients(
-  projectId: string,
-): Promise<PortalRecipient[]> {
-  const admin = createAdminClient()
-  const { data } = await admin
-    .from('project_members')
-    .select('user_id')
-    .eq('project_id', projectId)
-    .eq('status', 'active')
-    .limit(MAX_EMAIL_RECIPIENTS * 2)
-
-  return profileRecipients([...new Set((data ?? []).map((row) => row.user_id))])
-}
-
-/**
- * Who a leave request waits on: the advisor (or the office when the applicant
- * is faculty) at stage 1, the chair at stage 2.
- */
-export async function leaveStageRecipients(
-  stage: number,
-  applicantId: string,
-): Promise<PortalRecipient[]> {
-  if (stage >= 2) return chairRecipients()
-
-  const advisors = await advisorRecipients(applicantId)
-  if (advisors.length > 0) return advisors
-
-  // No advisor: the office decides a faculty member's stage-1 request.
-  return officeRecipients()
-}
-
-/**
- * Who a claim waits on, mirroring `claims/routing.ts`: the office, the guide,
- * or the chair at the second stage of a guide → chair route.
- */
-export async function claimStageRecipients(
-  route: 'office' | 'guide' | 'guide_chair',
-  stage: number,
-  claimantId: string,
-): Promise<PortalRecipient[]> {
-  if (route === 'guide_chair' && stage >= 2) return chairRecipients()
-  if (route === 'office') return officeRecipients()
-
-  const guides = await advisorRecipients(claimantId)
-  return guides.length > 0 ? guides : officeRecipients()
-}
-
-/** The office and the requester's guide may both decide a hall booking. */
-export async function bookingApproverRecipients(
-  requesterId: string,
-): Promise<PortalRecipient[]> {
-  const [office, guides] = await Promise.all([
-    officeRecipients(),
-    advisorRecipients(requesterId),
-  ])
-  return byEmail([...office, ...guides])
 }

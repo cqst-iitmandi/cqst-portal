@@ -8,19 +8,36 @@ import {
   TOOL_LABELS,
 } from '@/components/onboarding/admin-copy'
 import { roleLabel } from '@/lib/onboarding'
-import { hasAnyRole, isPrivileged } from '@/lib/rbac'
 import { createAdminClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
+import {
+  auditExport,
+  exportErrorResponse,
+  exportMetaHeaders,
+  resolveExportScope,
+  type ExportScope,
+} from '@/server/reports/export-guard'
+import {
+  buildExportMeta,
+  EXPORT_ROW_LIMIT,
+  exportTotalLabel,
+  type ExportMeta,
+} from '@/server/reports/export-safety'
 import type { Json } from '@/types/database'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
 /**
- * SpreadsheetML 2003 export of every onboarding application.
+ * SpreadsheetML 2003 export of the onboarding applications of one org.
  *
  * One row per application, one column per field the office may need. Excel
  * opens the `.xls` directly with no dependency on a spreadsheet library.
+ *
+ * The service role is required (the office cannot read every application
+ * column through RLS), so the org predicate is explicit in every query and the
+ * authority is resolved once by `resolveExportScope`: signed-in, AAL2, a live
+ * office/chair seat or super admin, and exactly one org.
  */
 
 const APPLICATION_COLUMNS =
@@ -123,12 +140,14 @@ function yesNo(value: boolean): string {
   return value ? 'Yes' : 'No'
 }
 
-function workbookXml(rows: readonly string[][]): string {
+function workbookXml(rows: readonly string[][], meta: ExportMeta): string {
   const headerRow = `<Row ss:Height="24" ss:StyleID="Header">${COLUMNS.map((column) =>
     textCell(column.header),
   ).join('')}</Row>`
   const bodyRows = rows.map(rowXml).join('')
-  const title = `CQST onboarding applications — ${new Date().toISOString().slice(0, 10)}`
+  // The footer states the count and, when it applies, that the file was capped.
+  const footerRow = `<Row ss:StyleID="Total">${textCell(exportTotalLabel(meta))}</Row>`
+  const title = `${meta.orgCode} onboarding applications — ${meta.generatedAt.slice(0, 10)}`
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <?mso-application progid="Excel.Sheet"?>
@@ -139,7 +158,7 @@ function workbookXml(rows: readonly string[][]): string {
   xmlns:html="http://www.w3.org/TR/REC-html40">
   <DocumentProperties xmlns="urn:schemas-microsoft-com:office:office">
     <Title>${escapeXml(title)}</Title>
-    <Author>CQST Portal, IIT Mandi</Author>
+    <Author>${escapeXml(`${meta.orgCode} Portal, IIT Mandi`)}</Author>
     <Created>${new Date().toISOString()}</Created>
   </DocumentProperties>
   <Styles>
@@ -152,12 +171,20 @@ function workbookXml(rows: readonly string[][]): string {
       <Font ss:FontName="Calibri" ss:Size="11" ss:Bold="1" ss:Color="#FFFFFF"/>
       <Interior ss:Color="#0B2545" ss:Pattern="Solid"/>
     </Style>
+    <Style ss:ID="Total">
+      <Borders>
+        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/>
+      </Borders>
+      <Font ss:FontName="Calibri" ss:Size="11" ss:Bold="1" ss:Color="#0B2545"/>
+      <Interior ss:Color="#F2F0EA" ss:Pattern="Solid"/>
+    </Style>
   </Styles>
   <Worksheet ss:Name="Onboarding">
-    <Table ss:ExpandedColumnCount="${COLUMNS.length}" ss:ExpandedRowCount="${rows.length + 1}">
+    <Table ss:ExpandedColumnCount="${COLUMNS.length}" ss:ExpandedRowCount="${rows.length + 2}">
       ${COLUMNS.map((column) => `<Column ss:AutoFitWidth="0" ss:Width="${column.width}"/>`).join('\n      ')}
       ${headerRow}
       ${bodyRows}
+      ${footerRow}
     </Table>
   </Worksheet>
 </Workbook>`
@@ -170,36 +197,37 @@ interface PersonRecord {
   ta_guide_id: string | null
 }
 
-export async function GET(): Promise<Response> {
-  const session = await getSession()
+export async function GET(request: Request): Promise<Response> {
+  const url = new URL(request.url)
 
-  if (!session) {
-    return new Response('Sign in to export onboarding applications.', { status: 401 })
-  }
-  if (session.status === 'blocked' || session.status === 'suspended') {
-    return new Response('This account cannot export records.', { status: 403 })
-  }
-  if (!hasAnyRole(session.roles, ['super_admin', 'chair', 'office'])) {
-    return new Response('Only the office, chair or a super admin may export applications.', {
-      status: 403,
-    })
-  }
-  if (isPrivileged(session.roles) && session.mfaRequired && session.aal !== 'aal2') {
-    return new Response('Complete two-factor authentication (AAL2) before exporting.', {
-      status: 403,
-    })
+  let scope: ExportScope
+  try {
+    scope = await resolveExportScope(await getSession(), url.searchParams.get('org'))
+  } catch (error) {
+    return exportErrorResponse(error, 'The onboarding export could not be generated.')
   }
 
   const admin = createAdminClient()
-  const { data: applications, error } = await admin
+  const {
+    data: applications,
+    error,
+    count,
+  } = await admin
     .from('onboarding_applications')
-    .select(APPLICATION_COLUMNS)
+    .select(APPLICATION_COLUMNS, { count: 'exact' })
+    // `org_id` is a 0045 column; `filter` names it without the curated row type.
+    .filter('org_id', 'eq', scope.orgId)
     .order('created_at', { ascending: false })
-    .limit(5000)
+    .order('id', { ascending: true })
+    .limit(EXPORT_ROW_LIMIT)
 
   if (error) {
-    console.error('onboarding export query failed:', error.message)
-    return new Response('The export could not be generated.', { status: 500 })
+    console.error(
+      'onboarding export query failed:',
+      error.code ?? 'unknown',
+      error.message,
+    )
+    return new Response('The onboarding export could not be generated.', { status: 500 })
   }
 
   const personIds = [
@@ -218,18 +246,22 @@ export async function GET(): Promise<Response> {
       .from('profiles')
       .select('id, email, full_name, ta_guide_id')
       .in('id', personIds)
+      .eq('org_id', scope.orgId)
     people = data ?? []
   }
 
   const personById = new Map(people.map((person) => [person.id, person]))
-  const emailOf = (id: string | null): string => (id ? (personById.get(id)?.email ?? '') : '')
+  const emailOf = (id: string | null): string =>
+    id ? (personById.get(id)?.email ?? '') : ''
 
   const rows = (applications ?? []).map((row) => {
     const emergency = [row.emergency_name, row.emergency_relation, row.emergency_phone]
       .filter((value): value is string => Boolean(value && value.trim().length > 0))
       .join(' / ')
 
-    const createdUser = row.created_user_id ? personById.get(row.created_user_id) : undefined
+    const createdUser = row.created_user_id
+      ? personById.get(row.created_user_id)
+      : undefined
     const taGuideEmail = createdUser?.ta_guide_id
       ? (personById.get(createdUser.ta_guide_id)?.email ?? '')
       : ''
@@ -291,16 +323,34 @@ export async function GET(): Promise<Response> {
     ]
   })
 
-  const xml = workbookXml(rows)
-  const filename = `cqst-onboarding-${new Date().toISOString().slice(0, 10)}.xls`
+  const meta = buildExportMeta({
+    orgId: scope.orgId,
+    orgCode: scope.orgCode,
+    rows: rows.length,
+    totalRows: count,
+  })
 
-  return new Response(xml, {
+  await auditExport(scope, {
+    action: 'export.onboarding',
+    format: 'spreadsheetml',
+    from: null,
+    to: null,
+    rows: meta.rows,
+    totalRows: meta.totalRows,
+    truncated: meta.truncated,
+    limit: meta.limit,
+  })
+
+  const filename = `${scope.orgCode.toLowerCase()}-onboarding-${meta.generatedAt.slice(0, 10)}.xls`
+
+  return new Response(workbookXml(rows, meta), {
     status: 200,
     headers: {
       'content-type': 'application/vnd.ms-excel; charset=utf-8',
       'content-disposition': `attachment; filename="${filename}"`,
       'cache-control': 'private, no-store',
       'x-robots-tag': 'noindex, nofollow',
+      ...exportMetaHeaders(meta),
     },
   })
 }

@@ -77,6 +77,22 @@ done
 tar -C "$STAGE/system" -czf "$DEST/system.tar.gz" .
 rm -rf "$STAGE"
 
+echo "[$(date -Is)] recording deploy state"
+{
+  echo "app=$APP"
+  echo "captured_at=$STAMP"
+  if [ -d "$APP" ]; then
+    git -C "$APP" rev-parse HEAD 2>/dev/null || echo "git=unavailable"
+  fi
+  echo "next_build=$(cat "$APP/.next/BUILD_ID" 2>/dev/null || echo unknown)"
+  stat -c 'env_mode=%U:%G %a' "$APP/.env.production" 2>/dev/null || echo "env_mode=missing"
+  if [ -d "$APP/../releases/previous" ]; then
+    echo "rollback_release_present=yes"
+  else
+    echo "rollback_release_present=no"
+  fi
+} > "$DEST/deploy-state.txt"
+
 echo "[$(date -Is)] checksums"
 (
   cd "$DEST"

@@ -29,12 +29,14 @@ import type { AdminActorShape, AdminTargetShape } from './types'
  *   `office` use the service-role client after explicit checks.
  *
  * Org scope: rank alone is not authority across organisations. When the caller
- * supplies org context (`orgs` / `orgIds`, read from `org_memberships` and
- * `org_role_seats`), every decision also requires the target to be in an org
- * the actor belongs to. Chair transfer additionally requires a live office or
- * chair seat in the target's org. A platform `super_admin` stays outside the
- * org plane. Callers that cannot supply org context (a database without 0045)
- * keep the pre-org rank rules, which are the single-org approximation.
+ * supplies seat state (`isOrgOffice` / `isOrgChair`) it decides who is office or
+ * chair — a stale global grant answers false. Otherwise the org maps (`orgs` /
+ * `orgIds`, read from `org_memberships` and `org_role_seats`) are used, and
+ * every decision also requires the target to be in an org the actor belongs to.
+ * Chair transfer additionally requires a live office or chair seat in the
+ * target's org. A platform `super_admin` stays outside the org plane. Callers
+ * that cannot supply org context (a database without 0045) keep the pre-org
+ * rank rules, which are the single-org approximation.
  */
 
 const CHAIR_GRANTABLE: readonly RoleKey[] = [
@@ -92,12 +94,68 @@ function isSuperAdmin(actor: AdminActorShape): boolean {
   return actor.roles.includes('super_admin')
 }
 
-function isOffice(actor: AdminActorShape): boolean {
+/**
+ * True when the actor's seat state was supplied by the caller.
+ *
+ * `getSession()` resolves the flags per org (a live seat wins; the global role
+ * only bridges while that org has no seat). Once the caller passes them, the
+ * raw role list must not override them: a transferred-out office still holds
+ * `user_roles.office` for the audit trail and answers false here.
+ */
+function hasSeatFacts(actor: AdminActorShape): boolean {
+  return typeof actor.isOrgOffice === 'boolean' || typeof actor.isOrgChair === 'boolean'
+}
+
+/**
+ * Office authority in the target's org.
+ *
+ * Precedence: the per-org seat map (it covers every org the person belongs to,
+ * not only the active one), then explicit seat flags, then — only for a caller
+ * with no org information at all (pre-0045) — the legacy global role.
+ */
+function officeAuthority(
+  actor: AdminActorWithOrgs,
+  target: AdminTargetWithOrgs,
+): boolean {
+  if (isSuperAdmin(actor)) return true
+
+  const authority = actor.orgs
+  if (authority) {
+    return orgsOverlap(authority.officeOrgIds, target.orgIds)
+  }
+
+  if (hasSeatFacts(actor)) return actor.isOrgOffice === true
+
   return actor.roles.includes('office')
 }
 
-function isChair(actor: AdminActorShape): boolean {
+/** Chair authority in the target's org, with the same precedence. */
+function chairAuthority(
+  actor: AdminActorWithOrgs,
+  target: AdminTargetWithOrgs,
+): boolean {
+  if (isSuperAdmin(actor)) return true
+
+  const authority = actor.orgs
+  if (authority) {
+    return orgsOverlap(authority.chairOrgIds, target.orgIds)
+  }
+
+  if (hasSeatFacts(actor)) return actor.isOrgChair === true
+
   return actor.roles.includes('chair')
+}
+
+/**
+ * A managed-org set intersects the target's orgs. Unknown target orgs fall back
+ * to "the actor manages something", matching the pre-0045 approximation.
+ */
+function orgsOverlap(
+  managed: readonly string[],
+  targetOrgs: readonly string[] | undefined,
+): boolean {
+  if (!targetOrgs) return managed.length > 0
+  return targetOrgs.some((org) => managed.includes(org))
 }
 
 function isAdminAccount(target: AdminTargetShape): boolean {
@@ -138,13 +196,16 @@ function managesTargetOrg(
   if (isSuperAdmin(actor)) return true
 
   const authority = actor.orgs
-  if (!authority) return isOffice(actor)
+  if (authority) {
+    const managed = new Set([...authority.officeOrgIds, ...authority.chairOrgIds])
+    return orgsOverlap([...managed], target.orgIds)
+  }
 
-  const managed = new Set([...authority.officeOrgIds, ...authority.chairOrgIds])
-  const targetOrgs = target.orgIds
-  if (!targetOrgs) return isOffice(actor)
+  if (hasSeatFacts(actor)) {
+    return actor.isOrgOffice === true || actor.isOrgChair === true
+  }
 
-  return targetOrgs.some((org) => managed.has(org))
+  return actor.roles.includes('office')
 }
 
 /**
@@ -167,9 +228,9 @@ export function canSetStatus(
 
   if (isSuperAdmin(actor)) return true
 
-  if (isOffice(actor)) return !isAdminAccount(target)
+  if (officeAuthority(actor, target)) return !isAdminAccount(target)
 
-  if (isChair(actor)) {
+  if (chairAuthority(actor, target)) {
     if (isAdminAccount(target) || isChairAccount(target)) return false
     if (status === 'on_hold') return target.status === 'active'
     if (status === 'active') return target.status === 'on_hold'
@@ -195,7 +256,7 @@ export function canGrant(
 
   if (isSuperAdmin(actor)) return true
 
-  if (isChair(actor)) {
+  if (chairAuthority(actor, target)) {
     if (isAdminAccount(target)) return false
     return CHAIR_GRANTABLE.includes(role)
   }
@@ -224,6 +285,7 @@ export function canTransferChair(
   if (actor.id === target.id) return false
   if (target.status !== 'active' || isChairAccount(target) || isAdminAccount(target)) return false
   if (!target.roles.includes('prof')) return false
+  if (!sharesOrg(actor, target)) return false
   if (!managesTargetOrg(actor, target)) return false
 
   return true

@@ -61,10 +61,14 @@ submitted ──read──> │
 - The header total is recomputed by the `claim_items_total` trigger; a client cannot understate it.
 - An approval advances to `under_review` / stage 2 unless the current stage is final, in which case
   it closes as `approved` with `decided_by`, `decided_at` and `decision_note`.
-- A `return` sets `returned_at` and puts the claim back at stage 1 as `submitted`. Reviewers are
-  blocked by `decideClaim` until the claimant presses **Resubmit claim**, which only records
-  `resubmitted_at`; it does not reopen the line items for editing.
+- A `return` sets `returned_at` and puts the claim back at stage 1 as `submitted`. The claim is
+  then *awaiting correction*: the claimant (or the office that raised a proxy claim) may replace
+  the line items and receipts on `/claims/[id]`, and the reviewer decision path refuses until the
+  claim is resubmitted. Resubmission bumps `claims.attempt` and notifies the stage-1 decider with
+  the attempt in the event, so a second correction is a new message rather than a duplicate.
 - A `reject` is final.
+- A transition to `approved` requires a recorded `claim_approvals` row at the stage being closed;
+  a direct update without one is refused by `app.require_claim_approval_evidence` (0055).
 - `draft`, `cancelled` and the `claims_update_own`/delete-draft policies exist, but no current
   server action creates a draft, cancels a claim or deletes one. Every new claim is submitted
   immediately.
@@ -92,7 +96,7 @@ submitted ──read──> │
 |---|---|---|
 | `/claims` — `src/app/(app)/claims/page.tsx` | List, kind filter, pending total, export buttons | direct `claims` read; `canSubmitClaims`, `canRaiseFor`, `canDecideClaims` |
 | `/claims/new` | Header, dynamic items, receipt per item, on-behalf picker | `createClaimAction` (`src/server/actions/claims.ts`) |
-| `/claims/[id]` | Detail, items, signed receipt links, approval trail, decision form, resubmit button | `canDecideClaim`, `listClaimApprovals` (`src/components/claims/data.ts`); `decideClaim`, `resubmitClaimAction` |
+| `/claims/[id]` | Detail, items, signed receipt links, approval trail, decision form, correction + resubmit form | `canDecideClaim`, `canCorrectReturnedClaim`, `listClaimApprovals` (`src/components/claims/data.ts`, `lifecycle.ts`); `decideClaim`, `resubmitClaimAction` |
 | `/claims/[id]/record/pdf` | A4 claim record PDF with QR | `buildClaimRecordDocument` + `renderReportPdf` (`src/server/reports/claim.ts`, `pdf.ts`) |
 | `/approvals` | Claim queue alongside leave | `loadClaimQueue` (`src/components/claims/data.ts`) |
 | `/api/export/claims` | Quarterly or custom-range claims register (SpreadsheetML `.xls`) | `buildClaimsExport` (`src/server/actions/exports.ts`) |
@@ -125,18 +129,24 @@ Important policies/guards:
 - `claims_select` / `claims_update_own` / `claim_items_*` and the guide policies from `0007`,
   `0022`, `0024`, `0046`.
 - `claims_stage_one_relationship_only` is restrictive: only the current stage's decider may move
-  a live relationship-stage claim.
+  a live relationship-stage claim. The raiser of a proxy claim is not exempt, and
+  `app.guard_claim_columns` refuses that raiser any stage/status change even during correction.
 - `claim_approvals_insert` names each route's decider; a chair cannot close a guide-stage claim.
-- `claim_items` inserts are limited to the claimant while the claim is `draft`/`submitted`.
+- `app.require_claim_approval_evidence` (trigger, 0055) refuses `approved` without a matching
+  approval row at the closing stage.
+- `claim_items` inserts are limited to the claimant or the raiser while the claim is
+  `draft`/`submitted`; the action further limits corrections to a returned claim.
+- `app.claim_awaiting_correction()` is the single predicate for "returned, not yet resubmitted".
 - `sync_claim_total` keeps the header total equal to the sum of items.
-- `claims_window_insert` / `claims_window_update` / `claim_approvals_window_insert` deny writes
-  during a claims freeze or a closed contingency cycle.
+- A claims freeze denies writes. The yearly cycle gates **inserts** only; a decision or a
+  resubmission on an already-filed claim is not blocked by `closes_on` (0055).
 
 ## 6. Notifications and emails
 
 | Event | Template | Who is told |
 |---|---|---|
 | Claim submitted | `claim-submitted` | Claimant; stage-1 approver(s), excluding the actor. |
+| Claim resubmitted after a return | `claim-resubmitted` | The stage-1 decider (guide/PI/office), with the attempt number in the event key. |
 | Decision | `claim-decision` | Claimant on every outcome, with comments. |
 | Stage advanced | `claim-approval` | Next stage approver(s). |
 
@@ -160,19 +170,20 @@ records this.
 | Self-decision | Refused in the action and by the stage policy. |
 | Another stage | Refused with “This claim is with the office/guide/Chairperson, not with you.” |
 | Duplicate decision | Unique `(claim_id, stage)` → “A decision has already been recorded at this stage.” |
-| Returned but not resubmitted | Reviewer decision refused until `resubmitted_at` is at/after `returned_at`. |
-| Claim freeze | `app.is_frozen('claims', claimant)` denies insert/update, including decisions. |
-| Contingency cycle closed | Bills are unaffected; a contingency needs `claim_window_open` true. No cycle row for the current year means open. A cycle's `frozen_at` closes it even inside the date range; `grace_until` extends it. |
-| Stale page | Updates are guarded on the stage read, so a second reviewer's write matches zero rows and gets a clear refusal. |
+| Returned but not resubmitted | Reviewer decision refused until `resubmitted_at` is at/after `returned_at`; the claimant sees the correction form. |
+| Claim freeze | `app.is_frozen('claims', claimant)` denies insert/update, including decisions and item corrections. |
+| Contingency cycle closed | Bills are unaffected; a *new* contingency needs `claim_window_open` true. No cycle row for the current year means open. A cycle's `frozen_at` still bars new submissions. Decisions and resubmissions on claims already filed are not blocked by `closes_on`. |
+| Approval without a trail row | Refused by the evidence trigger, even for a direct API update. |
+| Stale page | Updates are guarded on the stage read, so a second reviewer's write matches zero rows and gets a clear refusal. A resubmission is guarded on `(status, attempt)`. |
 | MFA | A privileged decider needs AAL2; the action refuses otherwise. |
 
 ## 8. Known limitations and out of scope
 
 - **Not a settlement system.** There is no payment, accounting entry, budget line, sanction letter
   or reimbursement status beyond approve/reject.
-- **Returned claims cannot be edited in place.** The resubmit button records readiness only; the
-  line items and receipts remain as submitted. To change them, the current product gives no
-  action.
+- **Corrections are a full replacement.** A returned claim's line items are replaced as a set; the
+  action inserts the replacements before deleting the originals, so a failure leaves the claim as
+  it was returned. Individual item history is not preserved (the receipt objects are removed).
 - **No withdraw/cancel/delete UI.** Draft and cancellation states and delete policies exist, but no
   action uses them.
 - **No draft-saving flow.** Every create submits.
@@ -207,18 +218,22 @@ records this.
    is shown. As an unrelated professor, open a guide-stage claim: no decision control. Force the
    action; it must return the “not with you” message.
 6. **Return cycle.** Return a claim with a short reason; refused. Use 5+ characters; the claimant
-   sees the returned banner. A reviewer must be unable to approve before **Resubmit claim** is
-   pressed; after it is pressed the decision form returns.
+   sees the returned banner and the correction form. Change one bill and its receipt, remove
+   another, then resubmit: the total follows the items, the attempt becomes 2, the decider receives
+   a new notification, and the decision form returns. A reviewer must be unable to approve before
+   the resubmission.
 7. **Freeze.** As office set a claims freeze for the claimant (Operations). Submission and decisions
    must be refused with the freeze message; clearing it with a reason restores both.
 8. **Yearly cycle.** Set a contingency cycle that closed yesterday for the current year. A new
-   contingency claim must be refused while a bill still succeeds. Freeze the cycle explicitly and
-   confirm it is refused even with a future date range.
+   contingency claim must be refused while a bill still succeeds. A contingency claim submitted
+   before the close must still be decided and resubmitted after it.
 9. **Export.** As office, download “Export bills Qn YYYY”. The file must open as a spreadsheet with
    the claim reference, claimant, title, amount, status and date. Repeat with a custom range that
    crosses a quarter boundary.
-10. **Record PDF.** Download the claim PDF. The total must equal the items, the decision block must
-    name the decider, and the QR must open the authenticated claim page for an authorised user
-    (and not expose data to an anonymous user).
+10. **Record PDF.** Download the claim PDF. The total must equal the items, the approval trail must
+    list every recorded decision, the signature lines must name only the guide/office/chair who
+    actually approved (no blank `—`, no office named as Chairperson), the org name must be the
+    active one, and the QR must open the authenticated claim page for an authorised user (and not
+    expose data to an anonymous user).
 11. **MFA.** As an office account at AAL1, attempt a claim decision from a stale tab or a direct
     action call; it must be refused with the AAL2 message.

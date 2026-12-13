@@ -6,9 +6,11 @@ import { titleCase } from '@/lib/utils'
  * Labels and small pure helpers shared by the committee screens, the public
  * review page and the server actions.
  *
- * The kind of committee follows the scholar's degree: M.Tech (Research) has a
- * Departmental Committee (DC); PhD, iPhD and Joint PhD have an Academic Progress
- * Committee (APC). `kindForScholarRoles` is the single place that mapping lives.
+ * The kind of committee follows the degree, as the case study states it:
+ * PhD, iPhD and Joint PhD are reviewed by the Departmental Committee (DC), the
+ * doctoral body; M.Tech (Research) and course-based degrees by the Academic
+ * Progress Committee (APC). `kindForScholarRoles` and `app.review_kind_for`
+ * (0055) must agree — `tests/unit/review-kind.test.ts` pins both.
  */
 
 export type CommitteeKind = 'dc' | 'apc'
@@ -56,12 +58,12 @@ export function isProgressScholarRole(role: RoleKey): boolean {
   return PROGRESS_SCHOLAR_ROLES.includes(role)
 }
 
-/** M.Tech (R) -> DC; PhD / iPhD / Joint PhD -> APC; everything else -> null. */
+/** PhD / iPhD / Joint PhD -> DC; M.Tech (R) and course-based -> APC; else null. */
 export function kindForScholarRoles(roles: readonly RoleKey[]): CommitteeKind | null {
   if (roles.includes('phd') || roles.includes('iphd') || roles.includes('joint_phd')) {
-    return 'apc'
+    return 'dc'
   }
-  if (roles.includes('mtech')) return 'dc'
+  if (roles.includes('mtech') || roles.includes('mtech_coursework')) return 'apc'
   return null
 }
 
@@ -82,8 +84,8 @@ export function committeeKindShort(kind: CommitteeKind): string {
 
 export function committeeKindDescription(kind: CommitteeKind): string {
   return kind === 'dc'
-    ? 'Reviews the six-monthly progress of an M.Tech (Research) scholar.'
-    : 'Reviews the six-monthly or annual progress of a PhD, iPhD or Joint PhD scholar.'
+    ? 'Reviews the six-monthly or annual progress of a PhD, iPhD or Joint PhD scholar.'
+    : 'Reviews the six-monthly progress of an M.Tech (Research) or course-based scholar.'
 }
 
 export function committeeMemberRoleLabel(role: string): string {

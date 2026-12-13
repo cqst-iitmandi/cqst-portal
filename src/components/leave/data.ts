@@ -4,6 +4,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 
 import { hasAnyRole, isRoleKey, type RoleKey } from '@/lib/rbac'
+import { hasChairAuthority, hasOfficeAuthority } from '@/lib/authority'
 import { createAdminClient } from '@/lib/supabase/server'
 import type { SessionUser } from '@/server/auth/session'
 import {
@@ -15,6 +16,7 @@ import {
   proratedEntitlement,
   todayIST,
   type Balance,
+  type ChainStage,
   type LeaveStatus,
   type LeaveWindow,
   type SanctioningAuthority,
@@ -73,6 +75,7 @@ interface LeaveRequestCompatRow {
   leaving_station: boolean
   ta_duty_held: boolean
   ta_supervisor_name: string | null
+  ta_supervisor_id: string | null
   ta_arrangement: string | null
   apc_dc_note: string | null
   medical_officer_verified: boolean
@@ -81,6 +84,10 @@ interface LeaveRequestCompatRow {
   emergency_reason: string | null
   sanctioning_authority: SanctioningAuthority
   prior_sanction_acknowledged: boolean
+  bridge_exempt_requested: boolean
+  office_exempt_weekends: boolean
+  exempt_days: number
+  integrity_hash: string | null
   public_token: string | null
 }
 
@@ -90,9 +97,11 @@ const LEAVE_COLUMNS =
   'contact_during_leave, status, current_stage, submitted_at, decided_at, ' +
   'cancelled_at, cancellation_reason, attempt, created_at, updated_at, ' +
   'raised_by, on_behalf_of, raised_by_note, leaving_station, ta_duty_held, ' +
-  'ta_supervisor_name, ta_arrangement, apc_dc_note, medical_officer_verified, ' +
-  'fitness_certificate_submitted, emergency_exception, emergency_reason, ' +
-  'sanctioning_authority, prior_sanction_acknowledged, public_token'
+  'ta_supervisor_name, ta_supervisor_id, ta_arrangement, apc_dc_note, ' +
+  'medical_officer_verified, fitness_certificate_submitted, emergency_exception, ' +
+  'emergency_reason, sanctioning_authority, prior_sanction_acknowledged, ' +
+  'bridge_exempt_requested, office_exempt_weekends, exempt_days, integrity_hash, ' +
+  'public_token'
 
 export interface LeaveRecord {
   id: string
@@ -122,6 +131,7 @@ export interface LeaveRecord {
   leavingStation: boolean
   taDutyHeld: boolean
   taSupervisorName: string | null
+  taSupervisorId: string | null
   taArrangement: string | null
   apcDcNote: string | null
   medicalOfficerVerified: boolean
@@ -130,6 +140,10 @@ export interface LeaveRecord {
   emergencyReason: string | null
   sanctioningAuthority: SanctioningAuthority
   priorSanctionAcknowledged: boolean
+  bridgeExemptRequested: boolean
+  officeExemptWeekends: boolean
+  exemptDays: number
+  integrityHash: string | null
   publicToken: string | null
 }
 
@@ -162,6 +176,7 @@ function mapLeaveRow(row: LeaveRequestCompatRow): LeaveRecord {
     leavingStation: Boolean(row.leaving_station),
     taDutyHeld: Boolean(row.ta_duty_held),
     taSupervisorName: row.ta_supervisor_name,
+    taSupervisorId: row.ta_supervisor_id,
     taArrangement: row.ta_arrangement,
     apcDcNote: row.apc_dc_note,
     medicalOfficerVerified: Boolean(row.medical_officer_verified),
@@ -170,7 +185,11 @@ function mapLeaveRow(row: LeaveRequestCompatRow): LeaveRecord {
     emergencyReason: row.emergency_reason,
     sanctioningAuthority:
       row.sanctioning_authority === 'dean_academics' ? 'dean_academics' : 'chair',
-    priorSanctionAcknowledged: row.prior_sanction_acknowledged ?? true,
+    priorSanctionAcknowledged: row.prior_sanction_acknowledged ?? false,
+    bridgeExemptRequested: Boolean(row.bridge_exempt_requested),
+    officeExemptWeekends: Boolean(row.office_exempt_weekends),
+    exemptDays: Number(row.exempt_days ?? 0),
+    integrityHash: row.integrity_hash ?? null,
     publicToken: row.public_token ?? null,
   }
 }
@@ -507,6 +526,7 @@ export async function readApplicantMeta(
       .from('advisor_assignments')
       .select('advisor_id, is_primary, effective_from, effective_to')
       .eq('student_id', applicantId)
+      .eq('status', 'accepted')
       .lte('effective_from', today),
   ])
 
@@ -646,6 +666,49 @@ export async function listApprovals(
   }))
 }
 
+export interface ConcurrenceEntry {
+  kind: string
+  personId: string
+  decision: 'concur' | 'object'
+  comments: string | null
+  source: string
+  recordedAt: string
+}
+
+/** TA supervisor/incharge concurrence records for one request (0058). */
+export async function listConcurrences(
+  client: LeaveClient,
+  requestId: string,
+): Promise<ConcurrenceEntry[]> {
+  const { data, error } = await client.rpc('leave_concurrences_for', {
+    p_request: requestId,
+  })
+  if (error || !Array.isArray(data)) return []
+
+  const rows: ConcurrenceEntry[] = []
+  for (const value of data) {
+    if (value === null || typeof value !== 'object') continue
+    const row = value as Record<string, unknown>
+    if (
+      typeof row.kind !== 'string' ||
+      typeof row.person_id !== 'string' ||
+      (row.decision !== 'concur' && row.decision !== 'object') ||
+      typeof row.recorded_at !== 'string'
+    ) {
+      continue
+    }
+    rows.push({
+      kind: row.kind,
+      personId: row.person_id,
+      decision: row.decision,
+      comments: typeof row.comments === 'string' ? row.comments : null,
+      source: typeof row.source === 'string' ? row.source : 'portal',
+      recordedAt: row.recorded_at,
+    })
+  }
+  return rows
+}
+
 // ── Attachments ─────────────────────────────────────────────────────────────
 
 export interface AttachmentEntry {
@@ -692,8 +755,18 @@ export interface AuthorityFacts {
   isAdvisee: boolean
   isDelegate: boolean
   isChairDelegate: boolean
+  /** True when the caller holds a live office seat in the request org. */
+  isOrgOffice?: boolean
+  /** True when the caller holds a live chair seat in the request org. */
+  isOrgChair?: boolean
   /** True when the caller is the applicant's project PI (0046). */
   isProjectLead?: boolean
+  /** True when the applicant's active project records a resolved lead (P2-3). */
+  hasProjectLead?: boolean
+  /** Chain from `app.leave_authority_route()`; derived when omitted. */
+  route?: LeaveAuthorityRoute
+  /** True when the applicant holds the chair seat (own-leave out-of-scope path). */
+  applicantIsChair?: boolean
   /** True when the request is a time-based / emergency request that office can support. */
   isTimeBased?: boolean
   /** Optional self-approval check (mirrors `v_applicant <> auth.uid()` in `0015`). */
@@ -701,7 +774,7 @@ export interface AuthorityFacts {
 }
 
 /**
- * TypeScript mirror of `app.can_approve_leave()` (migration 0015 + 0043 + 0046).
+ * TypeScript mirror of `app.can_approve_leave()` (migration 0046 + 0054).
  * Postgres is the authority — this only decides what to show and lets an action
  * fail with a clear sentence before the insert.
  *
@@ -711,25 +784,54 @@ export interface AuthorityFacts {
 export function mayDecide(facts: AuthorityFacts): boolean {
   if (facts.isSelf) return false
 
-  const isChair = hasAnyRole(facts.roles, ['chair', 'super_admin'])
-  const isOffice = hasAnyRole(facts.roles, ['office', 'super_admin'])
+  const isChair = hasChairAuthority(facts)
+  const isOffice = hasOfficeAuthority(facts)
+  const isSuper = hasAnyRole(facts.roles, ['super_admin'])
   const isProf = hasAnyRole(facts.roles, ['prof'])
 
+  const route =
+    facts.route ??
+    (facts.isProjectLead
+      ? 'project_lead'
+      : facts.applicantIsFaculty
+        ? 'faculty'
+        : 'guide_chair')
+
+  // Project members: the PI closes in one stage; the chair is not in the chain.
+  // A primary guide is a fallback only when the project records no lead (P2-3).
+  if (route === 'project_lead') {
+    if (facts.stage !== 1) return false
+    if (isSuper || facts.isProjectLead) return true
+    return facts.hasProjectLead === false && facts.isAdvisee
+  }
+
   if (facts.stage === 2) {
+    // The Chair's own leave records the out-of-scope institute sanction, so the
+    // office (or super-admin) may record stage 2 — never the chair themselves.
+    if (facts.applicantIsChair) {
+      return isOffice || isSuper || facts.isChairDelegate
+    }
     // The final decision is the chair's. `emergency_exception` only waives
     // advance notice; it no longer lets the office decide at this stage.
-    return isChair || facts.isChairDelegate
+    return isChair || isSuper || facts.isChairDelegate
   }
   if (facts.stage !== 1) return false
 
-  // Project member: the PI closes the request in one stage.
-  if (facts.isProjectLead) return true
+  if (facts.applicantIsChair) {
+    return isOffice || isSuper
+  }
 
-  if (isChair) return true
-  if (facts.isDelegate) return true
-  if (facts.applicantIsFaculty) return isOffice
-  if (isOffice && facts.isAdvisee) return true
-  return isProf && facts.isAdvisee
+  if (facts.applicantIsFaculty) {
+    return isOffice || isChair || isSuper || facts.isChairDelegate
+  }
+
+  return (
+    isChair ||
+    isSuper ||
+    facts.isChairDelegate ||
+    facts.isDelegate ||
+    (isProf && facts.isAdvisee)
+  )
 }
 
 interface ActiveDelegationRow {
@@ -771,6 +873,9 @@ export interface ApplicantFacts {
   isDelegate: boolean
   isChairDelegate: boolean
   isProjectLead: boolean
+  hasProjectLead: boolean
+  applicantIsChair: boolean
+  route: LeaveAuthorityRoute
 }
 
 export async function applicantFacts(
@@ -782,13 +887,29 @@ export async function applicantFacts(
   const today = todayIST()
   const nowIso = new Date().toISOString()
 
-  const [faculty, delegations, projectLead] = await Promise.all([
+  const [faculty, delegations, projectLead, routeRpc, leadRpc] = await Promise.all([
     isFacultyApplicant(client, applicantId),
     listActiveDelegationsForUser(client, session.id, today),
     isProjectLeadOfApplicant(client, session.id, applicantId),
+    client.rpc('leave_authority_route', { p_user: applicantId }),
+    client.rpc('project_lead_for', { p_member: applicantId }),
   ])
 
+  const route = routeRpc.data === 'project_lead' || routeRpc.data === 'guide_chair'
+    ? routeRpc.data
+    : 'faculty'
+
   const admin = createAdminClient()
+
+  const { data: chairRoleRows } = await admin
+    .from('user_roles')
+    .select('user_id, expires_at')
+    .eq('user_id', applicantId)
+    .eq('role_key', 'chair')
+
+  const applicantIsChair = (chairRoleRows ?? []).some(
+    (row) => row.expires_at === null || row.expires_at > nowIso,
+  )
 
   // Direct advisor check: only the *primary* guide may decide (0046).
   const { data: advisorRows } = await admin
@@ -835,6 +956,9 @@ export async function applicantFacts(
     isDelegate,
     isChairDelegate,
     isProjectLead: projectLead,
+    hasProjectLead: leadRpc.data !== null && leadRpc.data !== undefined,
+    applicantIsChair,
+    route,
   }
 }
 
@@ -897,6 +1021,8 @@ export async function canDecideNow(
     roles: session.roles,
     stage,
     ...facts,
+    isOrgOffice: session.isOrgOffice,
+    isOrgChair: session.isOrgChair,
     isTimeBased,
     isSelf: applicantId === session.id,
   })
@@ -906,7 +1032,33 @@ export interface QueueItem extends LeaveRecord {
   applicantName: string
   applicantTitle: string | null
   applicantIsFaculty: boolean
+  applicantIsChair: boolean
+  authorityRoute: LeaveAuthorityRoute
+  /** True when this approval closes the request (chair stage or single-stage PI). */
+  finalStage: boolean
   decidable: boolean
+}
+
+interface RouteFact {
+  route: LeaveAuthorityRoute
+  chair: boolean
+}
+
+function parseRouteFacts(data: unknown): Map<string, RouteFact> {
+  const result = new Map<string, RouteFact>()
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) return result
+
+  for (const [id, value] of Object.entries(data as Record<string, unknown>)) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) continue
+    const record = value as Record<string, unknown>
+    const route =
+      record.route === 'project_lead' || record.route === 'guide_chair'
+        ? record.route
+        : 'faculty'
+    result.set(id, { route, chair: record.chair === true })
+  }
+
+  return result
 }
 
 export interface LeaveQueue {
@@ -935,28 +1087,32 @@ export async function loadLeaveQueue(
   const today = todayIST()
   const nowIso = new Date().toISOString()
 
-  const [names, facultyRpc, advice, delegations] = await Promise.all([
+  const [names, facultyRpc, routesRpc, advice, delegations] = await Promise.all([
     namesFor(client, applicantIds),
     client.rpc('leave_faculty_ids', { p_users: applicantIds }),
+    client.rpc('leave_routes_for', { p_users: applicantIds }),
     client
       .from('advisor_assignments')
       .select('student_id, effective_to')
       .eq('advisor_id', session.id)
       .eq('is_primary', true)
+      .eq('status', 'accepted')
       .lte('effective_from', today)
       .in('student_id', applicantIds),
     listActiveDelegationsForUser(client, session.id, today),
   ])
 
   const facultyIds = new Set(facultyRpc.data ?? [])
+  const routeFacts = parseRouteFacts(routesRpc.data)
   const adviseeIds = new Set(
     (advice.data ?? [])
       .filter((row) => row.effective_to === null || row.effective_to >= today)
       .map((row) => row.student_id),
   )
 
-  // Project members this caller leads (PI, or sole Co-PI of a PI-less project).
-  const projectLeadIds = await membersLedBy(client, session.id, applicantIds)
+  // Project members this caller leads (PI, or sole Co-PI of a PI-less project)
+  // and those whose project records any lead at all.
+  const projectFacts = await projectFactsFor(client, session.id, applicantIds)
 
   // Resolve any active advisor/chair delegations held by `session.id`.
   const delegatedStudentIds = new Set<string>()
@@ -1000,6 +1156,15 @@ export async function loadLeaveQueue(
 
   for (const record of records) {
     const applicantIsFaculty = facultyIds.has(record.applicantId)
+    const routeFact = routeFacts.get(record.applicantId)
+    const authorityRoute: LeaveAuthorityRoute =
+      routeFact?.route ??
+      (projectFacts.hasLead.has(record.applicantId)
+        ? 'project_lead'
+        : applicantIsFaculty
+          ? 'faculty'
+          : 'guide_chair')
+    const applicantIsChair = routeFact?.chair ?? false
     const isSelf = record.applicantId === session.id
     const allowed = mayDecide({
       roles: session.roles,
@@ -1008,7 +1173,12 @@ export async function loadLeaveQueue(
       isAdvisee: adviseeIds.has(record.applicantId),
       isDelegate: delegatedStudentIds.has(record.applicantId),
       isChairDelegate: callerIsChairDelegate,
-      isProjectLead: projectLeadIds.has(record.applicantId),
+      isOrgOffice: session.isOrgOffice,
+      isOrgChair: session.isOrgChair,
+      isProjectLead: projectFacts.ledBy.has(record.applicantId),
+      hasProjectLead: projectFacts.hasLead.has(record.applicantId),
+      applicantIsChair,
+      route: authorityRoute,
       isTimeBased: record.emergencyException,
       isSelf,
     })
@@ -1019,6 +1189,9 @@ export async function loadLeaveQueue(
       applicantName: person?.fullName ?? 'Unknown applicant',
       applicantTitle: person?.roleTitle ?? null,
       applicantIsFaculty,
+      applicantIsChair,
+      authorityRoute,
+      finalStage: authorityRoute === 'project_lead' || record.currentStage === 2,
       decidable: allowed,
     }
 
@@ -1029,12 +1202,18 @@ export async function loadLeaveQueue(
   return { decidable, readOnly }
 }
 
-/** Stage labels for the chain, given who is applying. */
-export function chainFor(applicantIsFaculty: boolean, projectLead = false) {
-  if (projectLead) {
-    return [{ stage: 1 as const, role: 'advisor' as const, label: 'Project PI' }]
+/** Stage labels for the chain, derived from the applicant's authority route. */
+export function chainFor(route: LeaveAuthorityRoute): ChainStage[] {
+  if (route === 'project_lead') {
+    return [{ stage: 1, role: 'project', label: 'Project PI — final decision' }]
   }
-  return approvalChainFor(applicantIsFaculty ? 'faculty' : 'scholar')
+  if (route === 'faculty') {
+    return [
+      { stage: 1, role: 'office', label: 'Office verification' },
+      { stage: 2, role: 'chair', label: 'Chairperson' },
+    ]
+  }
+  return approvalChainFor('scholar')
 }
 
 // ── Authority route (mirror of `app.leave_authority_route`, 0046) ───────────
@@ -1068,16 +1247,17 @@ export function leaveAuthorityRoute(roles: readonly RoleKey[]): LeaveAuthorityRo
 }
 
 /**
- * Ids among `applicantIds` whose active project is led by `leadId`. Used by the
- * approvals queue so a PI sees the project member's request without holding an
- * advisor assignment.
+ * Project facts for a set of applicants: which of them the caller leads, and
+ * which have a resolved lead at all. Used by the approvals queue so a PI sees
+ * the project member's request and a primary guide is not offered a request the
+ * PI must decide (P2-3).
  */
-async function membersLedBy(
+async function projectFactsFor(
   client: LeaveClient,
   leadId: string,
   applicantIds: readonly string[],
-): Promise<Set<string>> {
-  if (applicantIds.length === 0) return new Set()
+): Promise<{ ledBy: Set<string>; hasLead: Set<string> }> {
+  if (applicantIds.length === 0) return { ledBy: new Set(), hasLead: new Set() }
 
   const { data: memberships } = await client
     .from('project_members')
@@ -1086,7 +1266,7 @@ async function membersLedBy(
     .eq('status', 'active')
 
   const projectIds = [...new Set((memberships ?? []).map((row) => row.project_id))]
-  if (projectIds.length === 0) return new Set()
+  if (projectIds.length === 0) return { ledBy: new Set(), hasLead: new Set() }
 
   const { data: projects } = await client
     .from('projects')
@@ -1114,9 +1294,14 @@ async function membersLedBy(
     }
   }
 
-  return new Set(
-    (memberships ?? [])
-      .filter((row) => leadOfProject.get(row.project_id) === leadId)
-      .map((row) => row.user_id),
-  )
+  const ledBy = new Set<string>()
+  const hasLead = new Set<string>()
+
+  for (const row of memberships ?? []) {
+    const lead = leadOfProject.get(row.project_id) ?? null
+    if (lead !== null) hasLead.add(row.user_id)
+    if (lead === leadId) ledBy.add(row.user_id)
+  }
+
+  return { ledBy, hasLead }
 }

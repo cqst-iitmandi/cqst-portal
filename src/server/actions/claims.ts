@@ -10,13 +10,18 @@ import { canRaiseFor, canSubmitClaims } from '@/lib/access'
 import type { RoleKey } from '@/lib/rbac'
 import { claimRouteFor, isFinalStage, awaitingLabel } from '@/components/claims/routing'
 import { canDecideClaim } from '@/components/claims/data'
+import {
+  canCorrectReturnedClaim,
+  isAwaitingCorrection,
+  proxyRaiserCannotDecide,
+} from '@/components/claims/lifecycle'
 import { canManageOrg, isAuthorityDenial } from '@/server/auth/authority'
 import { getSession } from '@/server/auth/session'
 import {
-  claimStageRecipients,
   profileRecipient,
   sendPortalEmail,
 } from '@/server/email/notify'
+import { claimDeciderRecipients } from '@/server/claims/deciders'
 import type { ClaimStatus, TablesUpdate } from '@/types/database'
 
 /**
@@ -88,23 +93,39 @@ function isLiveGrant(expiresAt: string | null): boolean {
 }
 
 const CLAIM_WINDOW_CLOSED_MESSAGE =
-  'The claim window is closed or frozen for this person. The CQST office must reopen it before a claim can be submitted, corrected or decided.'
+  'The yearly claim window is closed for this person. A new contingency claim can be submitted once the CQST office opens the window.'
+
+const CLAIM_FROZEN_MESSAGE =
+  'Claims are frozen for this person. The CQST office must clear the freeze before a claim can be submitted, corrected or decided.'
 
 /**
- * Postgres is the authority for both the freeze and the yearly cycle. The
- * action asks for the same answer so the user gets a sentence instead of an RLS
- * failure; the restrictive policies in 0046 deny the write regardless.
+ * A freeze stops every write, including a decision (0046/0055). The yearly
+ * window only stops *new* submissions: a claim already in the record must still
+ * be decided after `closes_on`, otherwise a claim filed a day before the
+ * deadline is stranded mid-chain (audit H3).
+ */
+async function claimFrozen(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+): Promise<boolean> {
+  const frozen = await supabase.rpc('is_frozen', { p_module: 'claims', p_user: userId })
+  return frozen.data === true
+}
+
+/**
+ * Submission gate for a new claim. Postgres is the authority for both the
+ * freeze and the yearly cycle; the action asks for the same answer so the user
+ * gets a sentence instead of an RLS failure.
  *
  * The yearly window only governs contingency claims. A bill is blocked only by
  * an explicit `claims` freeze.
  */
-async function claimWindowClosed(
+async function claimSubmissionClosed(
   supabase: Awaited<ReturnType<typeof createClient>>,
   userId: string,
   kind: 'bill' | 'contingency',
 ): Promise<boolean> {
-  const frozen = await supabase.rpc('is_frozen', { p_module: 'claims', p_user: userId })
-  if (frozen.data === true) return true
+  if (await claimFrozen(supabase, userId)) return true
   if (kind !== 'contingency') return false
   const open = await supabase.rpc('claim_window_open', { p_user: userId })
   return open.data === false
@@ -226,7 +247,7 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
     return { ok: false, message: header.error.issues[0]?.message ?? 'Check the form.' }
   }
 
-  if (await claimWindowClosed(supabase, claimantId, header.data.kind)) {
+  if (await claimSubmissionClosed(supabase, claimantId, header.data.kind)) {
     return { ok: false, message: CLAIM_WINDOW_CLOSED_MESSAGE }
   }
 
@@ -278,6 +299,24 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
     items.push(parsed.data)
   }
 
+  // A relationship claim must have a decider before it is written. A
+  // `project_staff` member with no active project, or a scholar with no primary
+  // guide, used to produce a claim the office was mailed about and nobody could
+  // move (audit M7). Fail closed with a sentence instead.
+  const route = claimRouteFor(header.data.kind, claimantRoles)
+  if (route === 'guide' || route === 'guide_chair') {
+    const deciders = await claimDeciderRecipients(route, 1, claimantId)
+    if (deciders.length === 0) {
+      return {
+        ok: false,
+        message:
+          route === 'guide'
+            ? 'No project PI is recorded for this member, so the claim could not be decided. Ask the office to update the project record first.'
+            : 'No primary guide is recorded for this member, so the claim could not be decided. Ask the office to record the guide first.',
+      }
+    }
+  }
+
   const { data: claim, error: claimError } = await supabase
     .from('claims')
     .insert({
@@ -293,7 +332,7 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
         header.data.kind === 'contingency' ? (header.data.scheme ?? null) : null,
       // Routing (migration 0022) is derived from the claimant's primary role, not
       // the raiser's, so a proxy claim follows the person it belongs to.
-      route: claimRouteFor(header.data.kind, claimantRoles),
+      route,
       stage: 1,
       status: 'submitted',
       submitted_at: new Date().toISOString(),
@@ -364,7 +403,7 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
   try {
     const claimant = await profileRecipient(claimantId)
     const refLabel = claim.ref ?? claim.id
-    const approvers = await claimStageRecipients(
+    const approvers = await claimDeciderRecipients(
       claimRouteFor(header.data.kind, claimantRoles),
       1,
       claimantId,
@@ -465,7 +504,9 @@ export async function decideClaim(
 
   const { data: claim } = await supabase
     .from('claims')
-    .select('id, ref, title, claimant_id, status, stage, route, kind, returned_at, resubmitted_at')
+    .select(
+      'id, ref, title, claimant_id, raised_by, org_id, status, stage, route, kind, returned_at, resubmitted_at',
+    )
     .eq('id', input.claimId)
     .maybeSingle()
 
@@ -476,8 +517,23 @@ export async function decideClaim(
     return { ok: false, message: 'You cannot decide your own claim.' }
   }
 
-  if (await claimWindowClosed(supabase, claim.claimant_id, claim.kind)) {
-    return { ok: false, message: CLAIM_WINDOW_CLOSED_MESSAGE }
+  if (
+    proxyRaiserCannotDecide(session.id, {
+      route: claim.route,
+      stage: claim.stage,
+      claimantId: claim.claimant_id,
+      raisedBy: claim.raised_by,
+    })
+  ) {
+    return {
+      ok: false,
+      message:
+        'You raised this claim on the claimant’s behalf, so its guide stage must be decided by the guide or project PI.',
+    }
+  }
+
+  if (await claimFrozen(supabase, claim.claimant_id)) {
+    return { ok: false, message: CLAIM_FROZEN_MESSAGE }
   }
 
   if (claim.status !== 'submitted' && claim.status !== 'under_review') {
@@ -499,6 +555,8 @@ export async function decideClaim(
     route: claim.route,
     stage,
     claimantId: claim.claimant_id,
+    raisedBy: claim.raised_by,
+    orgId: claim.org_id,
   })
 
   if (!allowed) {
@@ -624,7 +682,7 @@ export async function decideClaim(
     })
 
     if (input.decision === 'approve' && updated.status !== 'approved') {
-      const nextApprovers = await claimStageRecipients(
+      const nextApprovers = await claimDeciderRecipients(
         claim.route,
         stage + 1,
         claim.claimant_id,
@@ -658,15 +716,106 @@ export async function decideClaim(
 }
 
 /**
- * The claimant confirms that a returned claim is ready for another look.
+ * Correction and resubmission of a returned claim (0055).
  *
- * This is deliberately separate from editing the line items: a reviewer may
- * only decide again after this timestamp, so a return can no longer be
- * immediately re-approved unchanged.
+ * The claimant — or the office that raised a proxy claim — may replace the line
+ * items and receipts in place, then resubmit. The replacement is ordered so a
+ * failure never leaves a half-written claim:
+ *
+ *   1. validate the payload against the current rows;
+ *   2. upload every new receipt to a fresh path;
+ *   3. insert the replacement rows (the originals are still intact);
+ *   4. only then delete the originals, and remove only the receipt objects that
+ *      are no longer referenced.
+ *
+ * A failure in step 3 deletes what was inserted and removes the uploaded files,
+ * leaving the claim exactly as the reviewer returned it. `claims.attempt` is
+ * bumped only after the items are settled, and the marker is part of the
+ * resubmission notification's event key so the decider is told about round 2,
+ * 3, … instead of the bell swallowing it as a duplicate (audit H2).
  */
+export type ClaimResubmitResult =
+  | { ok: true; attempt: number }
+  | { ok: false; message: string }
+
+interface CorrectionEntry {
+  id: string | null
+  description: string
+  category: string
+  amount: number
+  file: File | null
+}
+
+interface ExistingItem {
+  id: string
+  receipt_path: string | null
+  receipt_mime: string | null
+  receipt_size: number | null
+  receipt_sha256: string | null
+}
+
+const correctionEntrySchema = z.object({
+  id: z.string().regex(UUID).nullish(),
+  description: z.string().trim().min(2).max(300),
+  category: z
+    .enum(['travel', 'accommodation', 'registration', 'food', 'local_transport', 'materials', 'other'])
+    .default('other'),
+  amount: z.coerce.number().positive().max(500_000),
+})
+
+function readCorrectionEntries(
+  formData: FormData,
+): { ok: true; entries: CorrectionEntry[] } | { ok: false; message: string } {
+  let rawItems: unknown
+  try {
+    rawItems = JSON.parse(String(formData.get('items') ?? '[]'))
+  } catch {
+    return { ok: false, message: 'The line items could not be read.' }
+  }
+
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    return { ok: false, message: 'Keep at least one bill on the claim.' }
+  }
+  if (rawItems.length > MAX_ITEMS) {
+    return { ok: false, message: `A claim can hold at most ${MAX_ITEMS} bills.` }
+  }
+
+  const entries: CorrectionEntry[] = []
+  const seen = new Set<string>()
+
+  for (const [index, candidate] of rawItems.entries()) {
+    const parsed = correctionEntrySchema.safeParse(candidate)
+    if (!parsed.success) {
+      return {
+        ok: false,
+        message: `Bill ${index + 1}: ${parsed.error.issues[0]?.message ?? 'invalid entry'}`,
+      }
+    }
+
+    const id = parsed.data.id ?? null
+    if (id) {
+      if (seen.has(id)) {
+        return { ok: false, message: `Bill ${index + 1} is listed twice.` }
+      }
+      seen.add(id)
+    }
+
+    const rawFile = formData.get(`receipt_${index}`)
+    const file = rawFile instanceof File && rawFile.size > 0 ? rawFile : null
+    if (file && file.size > MAX_FILE_BYTES) {
+      return { ok: false, message: `Bill ${index + 1}: the receipt is over 10 MB.` }
+    }
+
+    entries.push({ ...parsed.data, id, file })
+  }
+
+  return { ok: true, entries }
+}
+
 export async function resubmitClaimAction(
   claimId: string,
-): Promise<{ ok: true } | { ok: false; message: string }> {
+  formData?: FormData,
+): Promise<ClaimResubmitResult> {
   const session = await getSession()
   if (!session || session.status !== 'active') {
     return { ok: false, message: 'Active session required.' }
@@ -678,57 +827,262 @@ export async function resubmitClaimAction(
   const supabase = await createClient()
   const { data: claim } = await supabase
     .from('claims')
-    .select('id, claimant_id, status, kind, returned_at, resubmitted_at, ref, title')
+    .select(
+      'id, claimant_id, raised_by, status, stage, route, kind, returned_at, resubmitted_at, attempt, ref, title',
+    )
     .eq('id', claimId)
     .maybeSingle()
 
-  if (!claim || claim.claimant_id !== session.id) {
+  if (!claim) {
     return { ok: false, message: 'That claim could not be found.' }
   }
 
-  if (await claimWindowClosed(supabase, claim.claimant_id, claim.kind)) {
-    return { ok: false, message: CLAIM_WINDOW_CLOSED_MESSAGE }
+  const lifecycleClaim = {
+    status: claim.status,
+    route: claim.route,
+    stage: claim.stage,
+    claimantId: claim.claimant_id,
+    raisedBy: claim.raised_by,
+    returnedAt: claim.returned_at,
+    resubmittedAt: claim.resubmitted_at,
+    attempt: claim.attempt,
   }
 
-  if (claim.status !== 'submitted' || !claim.returned_at) {
-    return { ok: false, message: 'Only a returned claim can be resubmitted.' }
+  if (!canCorrectReturnedClaim(session, lifecycleClaim)) {
+    return {
+      ok: false,
+      message: 'Only the claimant or the office that raised this claim can correct it.',
+    }
   }
-  if (claim.resubmitted_at && Date.parse(claim.resubmitted_at) >= Date.parse(claim.returned_at)) {
-    return { ok: true }
+  if (!isAwaitingCorrection(lifecycleClaim)) {
+    return { ok: false, message: 'Only a returned claim can be corrected and resubmitted.' }
+  }
+  if (await claimFrozen(supabase, claim.claimant_id)) {
+    return { ok: false, message: CLAIM_FROZEN_MESSAGE }
+  }
+
+  const actorIsClaimant = claim.claimant_id === session.id
+  const storage = actorIsClaimant ? supabase : createAdminClient()
+  const admin = createAdminClient()
+
+  const { data: currentRows } = await supabase
+    .from('claim_items')
+    .select('id, receipt_path, receipt_mime, receipt_size, receipt_sha256')
+    .eq('claim_id', claim.id)
+
+  const current = new Map<string, ExistingItem>(
+    (currentRows ?? []).map((row) => [row.id, row as ExistingItem]),
+  )
+
+  const uploaded: string[] = []
+  const insertedIds: string[] = []
+  let replacedPaths: string[] = []
+
+  if (formData) {
+    const read = readCorrectionEntries(formData)
+    if (!read.ok) return read
+
+    for (const entry of read.entries) {
+      if (entry.id && !current.has(entry.id)) {
+        return { ok: false, message: 'A bill on this claim no longer exists. Reload it.' }
+      }
+      if (!entry.id && !entry.file) {
+        return { ok: false, message: 'Every new bill needs a receipt.' }
+      }
+    }
+
+    const prepared: Array<{
+      entry: CorrectionEntry
+      path: string
+      mime: string
+      size: number
+      sha: string
+    }> = []
+
+    try {
+      for (const entry of read.entries) {
+        const existing = entry.id ? current.get(entry.id) : null
+
+        if (!entry.file) {
+          if (!existing?.receipt_path || !existing.receipt_mime) {
+            throw new Error('A bill on this claim has no receipt. Attach one before resubmitting.')
+          }
+          prepared.push({
+            entry,
+            path: existing.receipt_path,
+            mime: existing.receipt_mime,
+            size: existing.receipt_size ?? 0,
+            sha: existing.receipt_sha256 ?? '',
+          })
+          continue
+        }
+
+        const buffer = Buffer.from(await entry.file.arrayBuffer())
+        const mime = sniffMime(buffer)
+        if (!mime) {
+          throw new Error('A receipt must be a JPEG, PNG or PDF.')
+        }
+
+        const path = `${claim.claimant_id}/${claim.id}/${randomUUID()}.${MIME_EXTENSION[mime]}`
+        const { error: uploadError } = await storage.storage
+          .from('receipts')
+          .upload(path, buffer, { contentType: mime, upsert: false })
+        if (uploadError) throw new Error('A receipt could not be uploaded. Try again.')
+        uploaded.push(path)
+
+        prepared.push({ entry, path, mime, size: buffer.byteLength, sha: sha256Hex(buffer) })
+      }
+
+      // Step 3: insert replacements while the originals still exist.
+      for (const row of prepared) {
+        const { data: created, error: itemError } = await supabase
+          .from('claim_items')
+          .insert({
+            claim_id: claim.id,
+            description: row.entry.description,
+            category: row.entry.category,
+            amount: row.entry.amount,
+            receipt_path: row.path,
+            receipt_mime: row.mime,
+            receipt_size: row.size,
+            receipt_sha256: row.sha,
+          })
+          .select('id')
+          .single()
+
+        if (itemError || !created) {
+          throw new Error('A corrected bill could not be saved.')
+        }
+        insertedIds.push(created.id)
+      }
+
+      // Step 4: drop the originals only once every replacement is in place.
+      const oldIds = [...current.keys()]
+      if (oldIds.length > 0) {
+        const { error: deleteError } = await supabase
+          .from('claim_items')
+          .delete()
+          .eq('claim_id', claim.id)
+          .in('id', oldIds)
+
+        if (deleteError) {
+          throw new Error('The original bills could not be replaced. Try again.')
+        }
+      }
+
+      // A retained receipt is still referenced by its replacement row; only the
+      // objects nobody points at any more are removed.
+      const reused = new Set(
+        prepared
+          .filter((row) => row.entry.id !== null && row.entry.file === null)
+          .map((row) => row.path),
+      )
+      replacedPaths = (currentRows ?? [])
+        .map((row) => row.receipt_path)
+        .filter(
+          (path): path is string =>
+            typeof path === 'string' && path.length > 0 && !reused.has(path),
+        )
+    } catch (error) {
+      // Leave the claim as the reviewer returned it.
+      if (insertedIds.length > 0) {
+        await admin.from('claim_items').delete().in('id', insertedIds)
+      }
+      if (uploaded.length > 0) {
+        await storage.storage.from('receipts').remove(uploaded)
+      }
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : 'The corrections could not be saved.',
+      }
+    }
   }
 
   const now = new Date().toISOString()
+  const nextAttempt = (claim.attempt ?? 1) + 1
+
   const { data: updated, error } = await supabase
     .from('claims')
-    .update({ resubmitted_at: now, updated_at: now })
+    .update({ resubmitted_at: now, attempt: nextAttempt, updated_at: now })
     .eq('id', claim.id)
-    .eq('claimant_id', session.id)
     .eq('status', 'submitted')
+    .eq('attempt', claim.attempt ?? 1)
     .select('id')
 
-  if (error) return { ok: false, message: error.message }
-  if (!updated || updated.length === 0) {
-    return { ok: false, message: 'The claim changed while resubmitting. Reload.' }
+  if (error || !updated || updated.length === 0) {
+    // The replacement rows are already committed if `formData` was supplied;
+    // their receipts must stay, or the claim would point at deleted objects.
+    return {
+      ok: false,
+      message: 'The corrections were saved but the resubmission did not record. Press resubmit again.',
+    }
+  }
+
+  if (replacedPaths.length > 0) {
+    try {
+      await storage.storage.from('receipts').remove(replacedPaths)
+    } catch {
+      // An orphan object is harmless; the claim no longer references it.
+    }
   }
 
   try {
-    const admin = createAdminClient()
     await admin.from('audit_log').insert({
       actor_id: session.id,
       actor_role: session.primaryRole,
       action: 'claim.resubmit',
       entity_type: 'claim',
       entity_id: claim.id,
-      before: { resubmitted_at: claim.resubmitted_at },
-      after: { resubmitted_at: now },
+      before: { resubmitted_at: claim.resubmitted_at, attempt: claim.attempt },
+      after: { resubmitted_at: now, attempt: nextAttempt },
     })
   } catch {
     // The resubmission itself succeeded; audit failure is logged elsewhere.
   }
 
+  // The correct decider hears that a corrected claim is waiting. The event key
+  // carries the attempt so the same claim's second correction is not folded
+  // into the first by the five-minute coalescer (audit H2).
+  try {
+    const recipients = await claimDeciderRecipients(claim.route, 1, claim.claimant_id)
+    const claimant = await profileRecipient(claim.claimant_id)
+    const refLabel = claim.ref ?? claim.id
+
+    await sendPortalEmail({
+      to: recipients
+        .filter(
+          (recipient) =>
+            recipient.id !== session.id && recipient.id !== claim.claimant_id,
+        )
+        .map((recipient) => ({ email: recipient.email, name: recipient.name })),
+      subject: `[CQST/${refLabel}] Corrected claim, attempt ${nextAttempt}, awaiting your decision`,
+      eyebrow: 'Claim resubmitted',
+      reference: refLabel,
+      paragraphs: [
+        `${claimant?.name ?? 'A CQST member'} corrected and resubmitted the claim "${claim.title}".`,
+        `This is attempt ${nextAttempt} after the claim was returned for correction.`,
+        'It is waiting for a fresh decision.',
+      ],
+      action: { label: 'Open the claim', path: `/claims/${claim.id}` },
+      orgCode: session.orgCode,
+      template: 'claim-resubmitted',
+      // The registry key is the submission workflow event; the template name
+      // keeps the resubmission distinct in the mail ledger.
+      eventKey: 'claim.submitted',
+      entityType: 'claim',
+      entityId: claim.id,
+      // The attempt is part of the event identity, so correction 2 is a new
+      // bell/email rather than a duplicate of correction 1.
+      eventInstance: `attempt-${nextAttempt}`,
+    })
+  } catch {
+    // Notifications are best-effort.
+  }
+
   revalidatePath(`/claims/${claim.id}`)
+  revalidatePath('/claims')
   revalidatePath('/approvals')
-  return { ok: true }
+  return { ok: true, attempt: nextAttempt }
 }
 
 // =============================================================================

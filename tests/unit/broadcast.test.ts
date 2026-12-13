@@ -76,6 +76,27 @@ describe('buildBroadcastMessages', () => {
     expect(recipientCount(messages)).toBe(200)
   })
 
+  it('never exposes a bulk audience in To', () => {
+    const recipients = Array.from({ length: 120 }, (_, i) =>
+      person(`user${i}@x.ac.in`),
+    )
+    const messages = buildBroadcastMessages({
+      ...base,
+      privacy: 'bcc',
+      fixedTo: person('cqst.internal@gmail.com'),
+      maxRecipientsPerMessage: 40,
+      recipients,
+    })
+
+    expect(messages).toHaveLength(3)
+    for (const message of messages) {
+      expect(message.to.map((r) => r.email)).toEqual(['cqst.internal@gmail.com'])
+      expect(message.cc).toBeUndefined()
+      expect(message.bcc?.length).toBeLessThanOrEqual(40)
+    }
+    expect(recipientCount(messages)).toBe(123)
+  })
+
   it('marks bulk mail so auto-responders ignore it', () => {
     const messages = buildBroadcastMessages({
       ...base,

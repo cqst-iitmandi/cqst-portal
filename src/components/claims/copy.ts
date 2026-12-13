@@ -15,6 +15,8 @@ export const CLAIM_COPY = {
   decideReject: 'Reject',
   trailHeading: 'Approval trail',
   trailEmpty: 'No decision has been recorded at any stage yet.',
+  resubmit: 'Resubmit claim',
+  resubmitHeading: 'Returned for correction',
   awaitingHeading: 'Awaiting a decision',
   routingHeading: 'Route',
   claimsSection: 'Claims',

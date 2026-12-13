@@ -37,4 +37,12 @@ export const progressCopy = {
   statusReturned: 'Returned',
   forScholar: 'Viewing',
   backToOwn: 'Back to my reports',
+  correct: 'Correct and resubmit',
+  resubmit: 'Resubmit report',
+  replaceDocument: 'Replace PDF (optional)',
+  replaceDocumentHint: 'Leave empty to keep the PDF already filed. One PDF, up to 10 MB.',
+  returnedHint:
+    'The guide returned this report. Correct the summary or attachment, then resubmit it.',
+  decidedBy: 'Decided by',
+  attempt: 'Attempt',
 } as const

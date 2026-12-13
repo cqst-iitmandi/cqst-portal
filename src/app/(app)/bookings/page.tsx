@@ -32,6 +32,7 @@ interface PendingRow {
   title: string
   roomId: string
   startsAt: string
+  occurrences: number
 }
 
 export default async function BookingsPage({
@@ -68,8 +69,9 @@ export default async function BookingsPage({
 
   const pendingQuery = supabase
     .from('hall_bookings')
-    .select('id, room_id, title, starts_at')
+    .select('id, room_id, title, starts_at, recurrence_count')
     .eq('status', 'requested')
+    .is('parent_booking_id', null)
     .gte('ends_at', nowIso)
     .order('starts_at', { ascending: true })
     .limit(12)
@@ -78,6 +80,7 @@ export default async function BookingsPage({
     .from('hall_bookings')
     .select('id', { count: 'exact', head: true })
     .eq('status', 'requested')
+    .is('parent_booking_id', null)
     .gte('ends_at', nowIso)
 
   if (!isDecider && adviseeIds.length > 0) {
@@ -97,6 +100,7 @@ export default async function BookingsPage({
       title: row.title,
       roomId: row.room_id,
       startsAt: row.starts_at,
+      occurrences: row.recurrence_count ?? 1,
     }))
     pendingCount = counted.count ?? 0
   }
@@ -111,7 +115,7 @@ export default async function BookingsPage({
       supabase
         .from('hall_booking_directory')
         .select('id, room_id, requested_by, title, starts_at, ends_at, status')
-        .in('status', ['requested', 'confirmed', 'completed'])
+        .in('status', ['requested', 'confirmed'])
         .lt('starts_at', dayEndIso)
         .gt('ends_at', dayStartIso)
         .order('starts_at', { ascending: true }),
@@ -136,6 +140,17 @@ export default async function BookingsPage({
   )
   const roomNameById = new Map(rooms.map((room) => [room.id, room.name]))
 
+  // The grid is drawn from the definer directory, but the detail page reads
+  // `hall_bookings` through RLS. A block therefore links to its record only
+  // when the caller may actually open it; the rest stay plain labels instead of
+  // dead links to notFound().
+  const bookingIds = [...new Set(bookings.map((row) => row.id))]
+  const { data: readableRows } = bookingIds.length
+    ? await supabase.from('hall_bookings').select('id').in('id', bookingIds)
+    : { data: [] as Array<{ id: string }> }
+
+  const openableIds = new Set((readableRows ?? []).map((row) => row.id))
+
   const confirmedToday = bookings.filter((row) => row.status === 'confirmed').length
 
   return (
@@ -151,13 +166,24 @@ export default async function BookingsPage({
           </p>
         </div>
 
-        <Link
-          href={`/bookings/new?start=${encodeURIComponent(istInstant(dateKey, 9 * 60))}`}
-          className={buttonVariants({ variant: 'primary', size: 'md' })}
-        >
-          <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
-          {BOOKING_COPY.bookAction}
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href={`/bookings/new?start=${encodeURIComponent(istInstant(dateKey, 9 * 60))}`}
+            className={buttonVariants({ variant: 'primary', size: 'md' })}
+          >
+            <Plus aria-hidden="true" strokeWidth={1.75} className="size-4" />
+            {BOOKING_COPY.bookAction}
+          </Link>
+          {isDecider ? (
+            <Link
+              href="/admin/rooms"
+              className={buttonVariants({ variant: 'outline', size: 'md' })}
+            >
+              <DoorOpen aria-hidden="true" strokeWidth={1.75} className="size-4" />
+              Rooms &amp; maintenance
+            </Link>
+          ) : null}
+        </div>
       </header>
 
       <dl className="grid grid-cols-3 gap-3">
@@ -203,6 +229,11 @@ export default async function BookingsPage({
                   </span>
                   <span className="min-w-0 flex-1 truncate text-[12px] text-ink">
                     {row.title}
+                    {row.occurrences > 1 ? (
+                      <span className="ml-1.5 font-mono text-[10px] text-ink-400">
+                        ×{row.occurrences}
+                      </span>
+                    ) : null}
                   </span>
                   <span className="text-[11px] text-ink-400">
                     {roomNameById.get(row.roomId) ?? 'Room'}
@@ -296,6 +327,7 @@ export default async function BookingsPage({
             endsAt: row.ends_at,
             status: row.status,
             requesterName: nameById.get(row.requested_by) ?? 'A member',
+            canOpen: openableIds.has(row.id),
           }))}
           blocks={blocks.map((row) => ({
             id: row.id,
@@ -308,8 +340,8 @@ export default async function BookingsPage({
       )}
 
       <p className="text-[11px] leading-relaxed text-ink-400">
-        A request already holds the slot while it waits. Staff bookings are confirmed on
-        submission; a scholar&apos;s request is approved by the office or their guide,
+        A request already holds the slot while it waits. The office and the chair book
+        directly; everyone else&apos;s request is approved by the office or their guide,
         whichever acts first.
       </p>
     </div>

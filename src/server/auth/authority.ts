@@ -34,8 +34,14 @@ export function canActAsOrgOffice(session: SessionUser): boolean {
 }
 
 /**
- * The database's authority denial, re-exported so an action imports one module
- * (`@/server/auth/authority`) for both the gate and the RLS answer. The rule
- * itself lives in the pure module so a unit test can pin it.
+ * The MFA/authority rules live in the pure module so a unit test can pin them
+ * without the `server-only` boundary. An action imports one module for the
+ * gate, the AAL check and the database's denial.
  */
-export { isAuthorityDenial, RLS_DENIED } from '@/lib/authority'
+export {
+  AAL2_DENIAL,
+  hasRequiredAal,
+  hasStrictAal2,
+  isAuthorityDenial,
+  RLS_DENIED,
+} from '@/lib/authority'

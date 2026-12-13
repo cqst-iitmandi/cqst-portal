@@ -24,7 +24,8 @@ export const metadata: Metadata = {
 
 export default async function NewLeavePage() {
   const session = await requirePageAccess('/leave/new')
-  const canRaise = canRaiseFor(session.roles)
+  const canRaise =
+    canRaiseFor(session.roles) || session.isOrgOffice || session.isSuperAdmin
   const supabase = await createClient()
   const year = academicYearFor()
   const today = todayIST()
@@ -91,6 +92,7 @@ export default async function NewLeavePage() {
           initialJoinedOn={meta.joinedOn}
           initialFundingSource={meta.fundingSource}
           initialHasPrimaryAdvisor={meta.hasActivePrimaryAdvisor}
+          initialHasProjectLead={meta.hasActiveProjectLead}
           people={people}
           canRaiseFor={canRaise}
           academicYear={year}

@@ -30,6 +30,7 @@ export interface ApplicantContext {
   joinedOn?: string | null
   fundingSource?: string | null
   hasActivePrimaryAdvisor?: boolean
+  hasActiveProjectLead?: boolean
 }
 
 export type PreviewLeaveResult =

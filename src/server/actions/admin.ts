@@ -12,8 +12,9 @@ import {
   type AdminOrgAuthority,
 } from '@/components/admin/permissions'
 import type { AccountStatus, AdminActionResult } from '@/components/admin/types'
-import { isPrivileged, isRoleKey, type RoleKey } from '@/lib/rbac'
+import { isRoleKey, type RoleKey } from '@/lib/rbac'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { hasRequiredAal } from '@/server/auth/authority'
 import { getSession, type SessionUser } from '@/server/auth/session'
 import { loadOrgsForUsers } from '@/server/queries/org-context'
 import type { Json, ProfileStatus } from '@/types/database'
@@ -82,7 +83,10 @@ function sortedRoles(roles: readonly RoleKey[]): RoleKey[] {
 
 /** The console only grants global roles; scoped grants are left to their module. */
 function isEmptyScope(scope: Json): boolean {
-  if (scope === null || typeof scope !== 'object' || Array.isArray(scope)) return false
+  // `coalesce(scope, '{}')` is the unique-index key, so a NULL scope is the
+  // global grant too.
+  if (scope === null) return true
+  if (typeof scope !== 'object' || Array.isArray(scope)) return false
   return Object.keys(scope).length === 0
 }
 
@@ -91,21 +95,6 @@ function databaseMessage(error: { message: string }): string {
     return 'The last active super administrator cannot be demoted, held or blocked.'
   }
   return adminCopy.common.actionFailed
-}
-
-type SessionWithMfa = SessionUser & {
-  aal?: 'aal1' | 'aal2' | null
-  mfaRequired?: boolean
-}
-
-async function hasRequiredAal(session: SessionWithMfa): Promise<boolean> {
-  if (session.mfaRequired !== undefined) {
-    return !(session.mfaRequired && session.aal !== 'aal2')
-  }
-  if (!isPrivileged(session.roles)) return true
-  const supabase = await createClient()
-  const { data } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
-  return data?.currentLevel === 'aal2'
 }
 
 type ActorLoadResult =
@@ -133,7 +122,7 @@ async function loadActor(): Promise<ActorLoadResult> {
     return { ok: false, message: 'Your session is not allowed to change accounts.' }
   }
 
-  if (!(await hasRequiredAal(session))) {
+  if (!hasRequiredAal(session)) {
     return {
       ok: false,
       message:
@@ -208,7 +197,16 @@ function orgAuthority(actor: SessionUser): AdminOrgAuthority | undefined {
 }
 
 function actorShape(actor: SessionUser) {
-  return { id: actor.id, roles: actor.roles, orgs: orgAuthority(actor) }
+  const orgs = orgAuthority(actor)
+  // Only pass the seat flags when the org layer is resolvable. An empty org
+  // plane keeps the pre-0045 global-role fallback (a platform super_admin is
+  // handled before these flags are read).
+  return {
+    id: actor.id,
+    roles: actor.roles,
+    ...(orgs ? { isOrgOffice: actor.isOrgOffice, isOrgChair: actor.isOrgChair } : {}),
+    orgs,
+  }
 }
 
 function targetShape(target: TargetAccount) {
@@ -221,7 +219,10 @@ function targetShape(target: TargetAccount) {
 }
 
 async function writableClient(actor: SessionUser) {
-  if (actor.roles.includes('super_admin') || actor.roles.includes('chair')) {
+  // The office writes `profiles.status` through the service role because
+  // `profiles_update_admin` excludes it; everybody else stays under RLS. The
+  // decision is made from the live seat, never the stale global grant.
+  if (actor.isSuperAdmin || actor.isOrgChair) {
     return createClient()
   }
   return createAdminClient()
@@ -347,23 +348,37 @@ export async function setAccountStatus(
 
   const supabase = await writableClient(actor)
 
+  // Compare-and-set: two staff members acting at once must not overwrite each
+  // other or record an audit `before` that never existed.
   const { data: updated, error } = await supabase
     .from('profiles')
     .update({ status: parsed.data.status })
     .eq('id', target.id)
+    .eq('status', target.status)
     .select('id')
 
   if (error) return fail(databaseMessage(error))
   if (!updated || updated.length === 0) {
-    return fail('The account could not be updated. Check your permission.')
+    return fail('This account changed while you were editing it. Reload and try again.')
   }
 
-  if (parsed.data.status === 'blocked') {
-    try {
-      await createAdminClient().auth.admin.signOut(target.id, 'global')
-    } catch (signOutError) {
-      console.error('global signOut after block failed:', signOutError)
+  // Session revocation uses the ban flag: `auth.admin.signOut` takes a JWT, not
+  // a user id, and silently returned `{error}` for every account id.
+  const admin = createAdminClient()
+  try {
+    if (parsed.data.status === 'blocked') {
+      const { error: banError } = await admin.auth.admin.updateUserById(target.id, {
+        ban_duration: '876000h',
+      })
+      if (banError) console.error('ban after block failed:', banError.message)
+    } else if (parsed.data.status === 'active') {
+      const { error: unbanError } = await admin.auth.admin.updateUserById(target.id, {
+        ban_duration: 'none',
+      })
+      if (unbanError) console.error('unban on activation failed:', unbanError.message)
     }
+  } catch (authError) {
+    console.error('auth ban update failed:', authError)
   }
 
   const audited = await writeAudit({
@@ -507,13 +522,36 @@ export async function revokeRole(
   }
 
   // Role revokes are restricted to chair and super_admin; always enforce via RLS.
+  // The console manages global grants only. A scoped grant of the same role
+  // (e.g. a project-scoped `prof`) is a distinct row and must survive.
   const supabase = await createClient()
+
+  const { data: grantRows, error: readError } = await supabase
+    .from('user_roles')
+    .select('id, scope, expires_at')
+    .eq('user_id', target.id)
+    .eq('role_key', role)
+
+  if (readError) return fail(databaseMessage(readError))
+
+  const rows = grantRows ?? []
+  const globalRows = rows.filter((row) => isEmptyScope(row.scope))
+  const scopedRemaining = rows.length - globalRows.length
+
+  if (globalRows.length === 0) {
+    return {
+      ok: true,
+      message: 'This role exists only as a scoped grant; the console left it in place.',
+    }
+  }
 
   const { data: deleted, error } = await supabase
     .from('user_roles')
     .delete()
-    .eq('user_id', target.id)
-    .eq('role_key', role)
+    .in(
+      'id',
+      globalRows.map((row) => row.id),
+    )
     .select('id')
 
   if (error) return fail(databaseMessage(error))
@@ -530,10 +568,25 @@ export async function revokeRole(
       roles: sortedRoles(target.roles.filter((held) => held !== role)),
       role_key: role,
       target_email: target.email,
+      scoped_grants_left: scopedRemaining,
     },
   })
 
   revalidateAccount(target.id)
+
+  if (scopedRemaining > 0) {
+    const warning = audited ? null : adminCopy.actions.auditWarning
+    return {
+      ok: true,
+      message: [
+        warning,
+        `${scopedRemaining} scoped grant${scopedRemaining === 1 ? '' : 's'} of this role were left in place.`,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    }
+  }
+
   return saved(audited)
 }
 
@@ -626,12 +679,11 @@ export async function transferChair(
     return fail(rpcError.message || databaseMessage(rpcError))
   }
 
-  // Force session refresh for both outgoing and incoming chairs.
+  // Seat authority is re-evaluated by RLS on every request, so the transfer
+  // takes effect immediately without editing auth sessions. `admin.signOut`
+  // requires a JWT, not a user id; calling it with an id was a silent no-op
+  // (audit M1). Revalidate so the affected consoles re-read the seat.
   const affectedUsers = [...new Set([...previousHolders, target.id])]
-  await Promise.allSettled(
-    affectedUsers.map((uid) => admin.auth.admin.signOut(uid, 'global')),
-  )
-
   for (const uid of affectedUsers) {
     revalidateAccount(uid)
   }

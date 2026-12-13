@@ -5,7 +5,7 @@ import { z } from 'zod'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { createClient } from '@/lib/supabase/server'
-import { canManageOrg } from '@/server/auth/authority'
+import { AAL2_DENIAL, canManageOrg, hasStrictAal2 } from '@/server/auth/authority'
 import { getSession } from '@/server/auth/session'
 import type { Database } from '@/types/database'
 
@@ -68,6 +68,12 @@ export async function transferOrgSeatAction(input: unknown): Promise<OrgSeatResu
   if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
   if (session.status !== 'active') {
     return { ok: false, message: 'Only an active account can transfer a seat.' }
+  }
+
+  // A Server Action is a POST to any URL, so the proxy's path-based AAL gate is
+  // not enough (audit H3). Moving office/chair authority always needs AAL2.
+  if (!hasStrictAal2(session)) {
+    return { ok: false, message: AAL2_DENIAL }
   }
 
   const parsed = transferSchema.safeParse(input)

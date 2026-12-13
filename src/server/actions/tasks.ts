@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 
+import { istStamp, parseIstLocalInput } from '@/lib/datetime'
 import { hasAnyRole } from '@/lib/rbac'
 import { createClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
@@ -20,13 +21,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const createTaskSchema = z.object({
   title: z.string().trim().min(2).max(200),
   description: z.string().trim().max(4000).optional(),
-  category: z.enum(['task', 'deadline', 'submission', 'reading', 'assignment']).default('task'),
+  category: z
+    .enum(['task', 'deadline', 'submission', 'reading', 'assignment'])
+    .default('task'),
   priority: z.enum(['low', 'normal', 'high', 'urgent']).default('normal'),
-  // Accept any HTML datetime input, but reject a value the Date parser cannot read.
+  // A `datetime-local` value is the centre's wall clock: read it as IST, never
+  // in the server's zone (audit 05 P1-1 / audit 08 §4).
   dueAt: z
     .string()
     .trim()
-    .refine((value) => Number.isFinite(Date.parse(value)), 'Enter a valid due date.')
+    .refine((value) => parseIstLocalInput(value) !== null, 'Enter a valid due date.')
     .optional(),
   groupId: z.string().regex(UUID).optional(),
   projectId: z.string().regex(UUID).optional(),
@@ -69,7 +73,7 @@ export async function createWorkspaceTaskAction(
     }
   }
 
-  const dueIso = parsed.data.dueAt ? new Date(parsed.data.dueAt).toISOString() : null
+  const dueIso = parsed.data.dueAt ? parseIstLocalInput(parsed.data.dueAt) : null
 
   const supabase = await createClient()
   const { data, error } = await supabase
@@ -98,9 +102,7 @@ export async function createWorkspaceTaskAction(
   if (parsed.data.assignedTo || parsed.data.groupId || parsed.data.projectId) {
     try {
       const [direct, group, project] = await Promise.all([
-        profileRecipients(
-          parsed.data.assignedTo ? [parsed.data.assignedTo] : [],
-        ),
+        profileRecipients(parsed.data.assignedTo ? [parsed.data.assignedTo] : []),
         parsed.data.groupId
           ? groupMemberRecipients(parsed.data.groupId)
           : Promise.resolve<PortalRecipient[]>([]),
@@ -123,9 +125,7 @@ export async function createWorkspaceTaskAction(
         paragraphs: [
           `${session.fullName} posted a ${parsed.data.category}: "${parsed.data.title}".`,
           `Priority: ${parsed.data.priority}.`,
-          ...(dueIso
-            ? [`Due: ${new Date(dueIso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })} IST.`]
-            : []),
+          ...(dueIso ? [`Due: ${istStamp(dueIso)} IST.`] : []),
           ...(parsed.data.description ? [`Details: ${parsed.data.description}`] : []),
         ],
         action: { label: 'Open task board', path: '/tasks' },
@@ -191,7 +191,8 @@ export async function updateWorkspaceTaskAction(
 
   // The person who set the task hears a status change or a submission.
   try {
-    const statusChanged = parsed.data.status !== undefined && parsed.data.status !== task.status
+    const statusChanged =
+      parsed.data.status !== undefined && parsed.data.status !== task.status
     if ((statusChanged || submitted) && task.created_by !== session.id) {
       const creator = await profileRecipient(task.created_by)
       await sendPortalEmail({

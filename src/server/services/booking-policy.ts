@@ -229,3 +229,45 @@ function describe(booking: BookingWindow) {
     ? `“${label}” (${time(start)}–${time(end)})`
     : `Another booking (${time(start)}–${time(end)})`
 }
+
+// -----------------------------------------------------------------------------
+//  Cancellation policy
+// -----------------------------------------------------------------------------
+
+/** Hours before a confirmed booking that its own requester may release it. */
+export const REQUESTER_CANCEL_LEAD_MINUTES = 120
+
+export type CancelVerdict = { ok: true } | { ok: false; message: string }
+
+/**
+ * Whether the person who raised a booking may cancel it.
+ *
+ * A pending request can always be withdrawn. A confirmed booking can be
+ * released by its requester until the lead time before it starts; closer than
+ * that the office cancels, so a room is not freed at short notice with nobody
+ * watching the door. Staff bypass this helper entirely.
+ */
+export function requesterCancelVerdict(
+  booking: { status: BookingStatus; startsAt: string },
+  nowMs: number,
+  leadMinutes: number = REQUESTER_CANCEL_LEAD_MINUTES,
+): CancelVerdict {
+  if (booking.status === 'requested') return { ok: true }
+
+  if (booking.status !== 'confirmed') {
+    return { ok: false, message: 'Only a pending or confirmed booking can be cancelled.' }
+  }
+
+  const start = parseInstant(booking.startsAt)
+  if (start === null) {
+    return { ok: false, message: 'That booking could not be read.' }
+  }
+
+  if (start - nowMs >= leadMinutes * 60_000) return { ok: true }
+
+  const hours = Math.round((leadMinutes / 60) * 10) / 10
+  return {
+    ok: false,
+    message: `A confirmed booking can be released up to ${hours} hours before it starts. Ask the office to cancel this one.`,
+  }
+}

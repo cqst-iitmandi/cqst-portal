@@ -29,6 +29,7 @@ export const CALENDAR_COPY = {
 /** Legend order: centre-wide first, personal last. */
 export const CALENDAR_SOURCE_ORDER: readonly CalendarSource[] = [
   'event',
+  'event-draft',
   'meeting',
   'holiday',
   'academic',
@@ -47,6 +48,7 @@ export const CALENDAR_SOURCE_LABELS: Record<
   { legend: string; tag: string | null }
 > = {
   event: { legend: 'Event', tag: null },
+  'event-draft': { legend: 'Your event draft', tag: 'Draft' },
   meeting: { legend: 'Meeting', tag: 'Meeting' },
   holiday: { legend: 'Holiday', tag: 'Holiday' },
   academic: { legend: 'Academic deadline', tag: 'Academic' },

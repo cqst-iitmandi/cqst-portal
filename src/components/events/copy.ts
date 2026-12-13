@@ -4,6 +4,8 @@
  * `supabase/migrations/0001_schema.sql` and the UI can never disagree.
  */
 
+import type { RoleKey } from '@/lib/rbac'
+
 export const EVENT_KIND_VALUES = [
   'talk',
   'seminar',
@@ -70,6 +72,47 @@ export function audienceColumn(preset: AudiencePreset): string {
 /** Audiences that are visible outside the centre membership. */
 export function isWideAudience(audience: string): boolean {
   return audience === 'all' || audience === 'public'
+}
+
+/**
+ * The exact role a single-role preset targets.
+ *
+ * `events.audience` stores only `role`, so the role itself is kept in
+ * `events.audience_role` (0059). Without it a role-targeted draft published
+ * from the detail page had no audience left to mail.
+ */
+const AUDIENCE_ROLE: Partial<Record<AudiencePreset, RoleKey>> = {
+  phd: 'phd',
+  prof: 'prof',
+  office: 'office',
+  project_staff: 'project_staff',
+}
+
+export function audienceRoleFor(preset: AudiencePreset): RoleKey | null {
+  return AUDIENCE_ROLE[preset] ?? null
+}
+
+/** The preset a stored role maps back to, for an edit form. */
+export function presetForAudienceRole(role: string | null): AudiencePreset | null {
+  if (!role) return null
+  const match = AUDIENCE_VALUES.find(
+    (preset) => preset !== 'all' && preset !== 'public' && AUDIENCE_ROLE[preset] === role,
+  )
+  return match ?? null
+}
+
+/** Audience label for a published event when only the columns survive. */
+export function audienceSummary(audience: string, audienceRole: string | null): string {
+  if (audience === 'public') return 'Public — anyone with the link'
+  if (audience === 'all') return 'Everyone at the centre'
+  if (audience === 'project') return 'Project staff'
+  if (audience === 'role') {
+    const preset = presetForAudienceRole(audienceRole)
+    return (
+      AUDIENCES.find((entry) => entry.value === preset)?.label ?? 'A selected role'
+    )
+  }
+  return 'A targeted audience'
 }
 
 export const EVENT_STATUS_LABELS: Record<string, string> = {

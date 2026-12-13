@@ -61,11 +61,26 @@ export interface ClaimReportProxy {
   note?: string | null
 }
 
+/** One recorded decision, as printed in the trail and the signature block. */
+export interface ClaimRecordApproval {
+  stage: number
+  role: 'guide' | 'chair' | 'office' | 'approver'
+  decision: 'approve' | 'return' | 'reject'
+  actorName: string
+  actorTitle?: string | null
+  decidedAt: string
+  comments?: string | null
+}
+
 export interface ClaimRecordInput {
   claim: ClaimReportClaim
   claimant: ClaimReportClaimant
   account?: ClaimReportAccount | null
   items: ClaimReportItem[]
+  /** Every decision recorded against the claim, oldest first (0055). */
+  approvals?: readonly ClaimRecordApproval[]
+  /** Correction round; printed only when it is greater than one. */
+  attempt?: number | null
   /** Amount approved by the office, when a decision exists. */
   sanctionedAmount?: number | null
   verifyUrl: string
@@ -168,12 +183,18 @@ function underThousand(value: number): string {
 export function amountInWords(amount: number): string {
   if (!Number.isFinite(amount) || amount < 0) return ''
   const rupees = Math.floor(amount)
-  const paise = Math.round((amount - rupees) * 100)
+  let paise = Math.round((amount - rupees) * 100)
+  let whole = rupees
+  // Rounding can carry 99.995 → 100 paise; do not print "and  Paise" (audit L3).
+  if (paise >= 100) {
+    whole += 1
+    paise = 0
+  }
 
-  if (rupees === 0 && paise === 0) return 'Zero Rupees Only'
+  if (whole === 0 && paise === 0) return 'Zero Rupees Only'
 
   const parts: string[] = []
-  let remaining = rupees
+  let remaining = whole
 
   const crore = Math.floor(remaining / 10_000_000)
   remaining %= 10_000_000
@@ -198,6 +219,94 @@ function tone(status: ClaimReportStatus): ReportDocument['status']['tone'] {
   if (status === 'rejected' || status === 'cancelled') return 'rejected'
   if (status === 'draft') return 'neutral'
   return 'pending'
+}
+
+const APPROVAL_DECISION_LABEL: Record<ClaimRecordApproval['decision'], string> = {
+  approve: 'Approved',
+  return: 'Returned',
+  reject: 'Rejected',
+}
+
+/** The printed name of an acting role; the office is never "the Chairperson". */
+export function approvalRoleLabel(role: ClaimRecordApproval['role']): string {
+  if (role === 'guide') return 'Guide'
+  if (role === 'office') return 'Office'
+  if (role === 'chair') return 'Chairperson'
+  return 'Approver'
+}
+
+/** The acting role of a stage, for the printed trail and signature block. */
+export function claimApprovalRole(
+  route: 'office' | 'guide' | 'guide_chair',
+  stage: number,
+): ClaimRecordApproval['role'] {
+  if (route === 'office') return 'office'
+  if (route === 'guide') return 'guide'
+  return stage >= 2 ? 'chair' : 'guide'
+}
+
+function signatureTitle(role: ClaimRecordApproval['role'], orgShortName: string): string {
+  if (role === 'guide') return 'Guide / Supervisor'
+  if (role === 'office') return 'Dealing Assistant / Office'
+  if (role === 'chair') return `Chairperson, ${orgShortName}`
+  return 'Approved by'
+}
+
+/**
+ * The signature block is the evidence, so it names only people who actually
+ * recorded an approve at their stage. The 0043–0054 builder printed the decider
+ * on the `Chairperson` line whatever their role, left the guide blank, and
+ * pre-signed "Bills verified with receipts" for the office even when no office
+ * member had acted (audit H6).
+ */
+export function buildClaimSignatures(input: {
+  claimantName: string
+  approvals?: readonly ClaimRecordApproval[]
+  decidedBy?: string | null
+  decidedAt?: string | null
+  orgShortName: string
+  chainHead?: string | null
+}): ReportSignature[] {
+  const latest = new Map<ClaimRecordApproval['role'], ClaimRecordApproval>()
+  for (const approval of input.approvals ?? []) {
+    if (approval.decision === 'approve') latest.set(approval.role, approval)
+  }
+
+  const signatures: ReportSignature[] = [
+    { title: 'Claimant', name: input.claimantName, detail: 'Signature & date' },
+  ]
+
+  for (const role of ['guide', 'office', 'chair', 'approver'] as const) {
+    const approval = latest.get(role)
+    if (!approval) continue
+    signatures.push({
+      title: signatureTitle(role, input.orgShortName),
+      name: approval.actorName,
+      detail: `${APPROVAL_DECISION_LABEL.approve} · ${approval.decidedAt}`,
+    })
+  }
+
+  // A legacy row may name a decider without a trail row; print that one person
+  // plainly rather than guessing a role.
+  if (signatures.length === 1 && input.decidedBy) {
+    signatures.push({
+      title: 'Approved by',
+      name: input.decidedBy,
+      detail: input.decidedAt ?? 'Approved',
+    })
+  }
+
+  if (input.chainHead && signatures.length > 1) {
+    const last = signatures[signatures.length - 1]
+    if (last) {
+      signatures[signatures.length - 1] = {
+        ...last,
+        signature: input.chainHead.slice(0, 12),
+      }
+    }
+  }
+
+  return signatures
 }
 
 export function buildClaimRecordDocument(input: ClaimRecordInput): ReportDocument {
@@ -242,25 +351,42 @@ export function buildClaimRecordDocument(input: ClaimRecordInput): ReportDocumen
   const total = claim.totalAmount > 0 ? claim.totalAmount : claimedTotal
   const effectiveSanctioned = sanctioned ?? (claim.status === 'approved' ? total : null)
 
-  const signatures: ReportSignature[] = [
-    { title: 'Claimant', name: claimant.name, detail: 'Signature & date' },
-    {
-      title: 'Guide / Supervisor',
-      name: present(claimant.advisorName),
-      detail: 'Recommended for reimbursement',
-    },
-    {
-      title: 'Dealing Assistant',
-      name: `${org.shortName} Office`,
-      detail: 'Bills verified with receipts',
-    },
-    {
-      title: 'Chairperson',
-      name: present(claim.decidedBy),
-      detail: claim.decidedAt ?? 'Pending sanction',
-      ...(input.chainHead ? { signature: input.chainHead.slice(0, 12) } : {}),
-    },
-  ]
+  const approvals = [...(input.approvals ?? [])]
+  const finalApproval = [...approvals]
+    .reverse()
+    .find((approval) => approval.decision === 'approve')
+  const decidedBy = finalApproval?.actorName ?? claim.decidedBy?.trim() ?? null
+  const decidedByLine =
+    decidedBy === null
+      ? DASH
+      : finalApproval !== undefined
+        ? `${decidedBy} (${approvalRoleLabel(finalApproval.role)})`
+        : decidedBy
+
+  const signatures = buildClaimSignatures({
+    claimantName: claimant.name,
+    approvals,
+    decidedBy: claim.decidedBy ?? null,
+    decidedAt: claim.decidedAt ?? null,
+    orgShortName: org.shortName,
+    chainHead: input.chainHead ?? null,
+  })
+
+  const officeSignatures = signatures.filter(
+    (signature) =>
+      signature.title.startsWith('Dealing Assistant') ||
+      signature.title.startsWith('Chairperson') ||
+      signature.title === 'Approved by',
+  )
+
+  const trailRows = approvals.map((approval) => [
+    String(approval.stage),
+    approvalRoleLabel(approval.role),
+    APPROVAL_DECISION_LABEL[approval.decision],
+    approval.actorName,
+    approval.decidedAt,
+    present(approval.comments ?? null),
+  ])
 
   const certification: string[] = [
     `Certified that the bills listed above have been verified against the receipts held in the ${org.shortName} Portal and that the expenditure was incurred for the stated purpose.`,
@@ -292,6 +418,9 @@ export function buildClaimRecordDocument(input: ClaimRecordInput): ReportDocumen
       { label: 'Claim', value: claim.kind === 'contingency' ? 'Contingency' : 'Bill' },
       { label: 'Incurred on', value: claim.incurredOn },
       { label: 'Submitted', value: claim.submittedAt },
+      ...((input.attempt ?? 1) > 1
+        ? [{ label: 'Attempt', value: String(input.attempt) }]
+        : []),
       { label: 'Items', value: String(items.length) },
       { label: 'Claimed', value: formatAmount(total) },
       {
@@ -320,7 +449,7 @@ export function buildClaimRecordDocument(input: ClaimRecordInput): ReportDocumen
           { label: 'Date of expenditure', value: claim.incurredOn },
           { label: 'Status', value: claim.statusLabel },
           { label: 'Decision', value: claim.decidedAt ?? 'Pending' },
-          { label: 'Decided by', value: present(claim.decidedBy) },
+          { label: 'Decided by', value: decidedByLine },
         ],
       },
       {
@@ -347,6 +476,25 @@ export function buildClaimRecordDocument(input: ClaimRecordInput): ReportDocumen
           emptyText: 'No bill has been recorded.',
         },
       },
+      ...(trailRows.length > 0
+        ? [
+            {
+              title: 'Approval Trail',
+              table: {
+                columns: [
+                  { label: 'Stage' },
+                  { label: 'Role' },
+                  { label: 'Decision' },
+                  { label: 'Decided by' },
+                  { label: 'Date' },
+                  { label: 'Remarks' },
+                ],
+                rows: trailRows,
+                emptyText: 'No decision has been recorded.',
+              },
+            },
+          ]
+        : []),
       {
         title: 'Totals',
         fields: [
@@ -389,19 +537,17 @@ export function buildClaimRecordDocument(input: ClaimRecordInput): ReportDocumen
           ],
         ],
       },
-      signatures: [
-        {
-          title: 'Dealing Assistant / Accounts',
-          name: `${org.shortName} Office`,
-          detail: 'Signature & date',
-        },
-        {
-          title: `Chairperson, ${org.shortName}`,
-          name: present(claim.decidedBy),
-          detail: claim.decidedAt ?? 'Pending sanction',
-        },
-      ],
-      note: 'Reimbursement is released only after the sanctioned line is signed by the Chairperson and matched against the portal ledger.',
+      signatures:
+        officeSignatures.length > 0
+          ? officeSignatures
+          : [
+              {
+                title: `${org.shortName} Office`,
+                name: 'Pending verification',
+                detail: 'No office member has acted on this claim',
+              },
+            ],
+      note: `Reimbursement is released only after the sanction recorded above is signed by the ${org.shortName} authority named on this form and matched against the portal ledger.`,
     },
     certification,
     footer: {

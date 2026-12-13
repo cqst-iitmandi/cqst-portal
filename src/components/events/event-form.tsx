@@ -8,7 +8,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Field } from '@/components/ui/field'
 import { Input, Textarea } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
-import { createEvent } from '@/server/actions/events'
+import { createEvent, updateEvent } from '@/server/actions/events'
 
 import { AUDIENCES, EVENT_KINDS, type AudiencePreset, type EventKind } from './copy'
 
@@ -47,9 +47,16 @@ function normalise(value: string, allDay: boolean): string {
   return value.length === 10 ? `${value}T09:00` : value
 }
 
-export function EventForm() {
+export function EventForm({
+  eventId,
+  initial,
+}: {
+  /** When set the form updates that event instead of creating a new one. */
+  eventId?: string
+  initial?: Partial<Draft>
+} = {}) {
   const router = useRouter()
-  const [draft, setDraft] = useState<Draft>(INITIAL)
+  const [draft, setDraft] = useState<Draft>({ ...INITIAL, ...initial })
   const [fields, setFields] = useState<Record<string, string>>({})
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -103,7 +110,9 @@ export function EventForm() {
       formData.set('allDay', draft.allDay ? 'on' : 'off')
       formData.set('state', draft.state)
 
-      const result = await createEvent(formData)
+      const result = await (
+        eventId ? updateEvent(eventId, formData) : createEvent(formData)
+      )
       if (!result.ok) {
         setError(result.message)
         setFields(result.fields ?? {})
@@ -266,18 +275,29 @@ export function EventForm() {
           </Select>
         </Field>
 
-        <Field id="state" label="Save as">
-          <Select
-            id="state"
-            value={draft.state}
-            onChange={(event) =>
-              set('state', event.target.value === 'published' ? 'published' : 'draft')
-            }
-          >
-            <option value="draft">Draft — staff only</option>
-            <option value="published">Published — visible to the centre</option>
-          </Select>
-        </Field>
+        {!eventId || draft.state === 'draft' ? (
+          <Field id="state" label="Save as">
+            <Select
+              id="state"
+              value={draft.state}
+              onChange={(event) =>
+                set('state', event.target.value === 'published' ? 'published' : 'draft')
+              }
+            >
+              <option value="draft">Draft — staff only</option>
+              <option value="published">Published — visible to the centre</option>
+            </Select>
+          </Field>
+        ) : (
+          <div className="flex flex-col justify-end">
+            <input type="hidden" name="state" value="published" />
+            <p className="text-[12px] leading-relaxed text-ink-500">
+              This event is published. Editing it keeps it live and mails the people who
+              registered when the time or venue changes; use Cancel on the event page to
+              withdraw it.
+            </p>
+          </div>
+        )}
       </div>
 
       {error ? (
@@ -291,7 +311,11 @@ export function EventForm() {
 
       <div className="flex items-center gap-3 border-t border-line pt-5">
         <Button type="submit" variant="primary" size="lg" loading={busy}>
-          {draft.state === 'published' ? 'Publish event' : 'Save draft'}
+          {eventId
+            ? 'Save changes'
+            : draft.state === 'published'
+              ? 'Publish event'
+              : 'Save draft'}
         </Button>
         <p className="text-[12px] text-ink-400">
           Times are recorded in IST (Asia/Kolkata).

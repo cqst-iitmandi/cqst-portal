@@ -12,9 +12,11 @@ import {
   AUDIENCE_VALUES,
   EVENT_KIND_VALUES,
   audienceColumn,
+  audienceRoleFor,
   isWideAudience,
   type AudiencePreset,
 } from '@/components/events/copy'
+import { whenLabel } from '@/components/events/format'
 import { getSession } from '@/server/auth/session'
 import {
   allActiveRecipients,
@@ -86,6 +88,8 @@ interface EventRecord {
   audience: string
   /** Form preset, kept so a publish can be mailed to the right audience. */
   audiencePreset: AudiencePreset
+  /** Exact role for a `role` audience, stored in `events.audience_role`. */
+  audienceRole: RoleKey | null
   location: string | null
   join_url: string | null
   starts_at: string
@@ -222,6 +226,8 @@ function parseEvent(
 
   const resolvedEnd = data.allDay && endsAt === null ? endOfIstDay(startsAt) : endsAt
 
+  const audience = audienceColumn(data.audience)
+
   return {
     ok: true,
     value: {
@@ -229,8 +235,9 @@ function parseEvent(
       summary: data.summary.length > 0 ? data.summary : null,
       description_md: data.description.length > 0 ? data.description : null,
       kind: data.kind,
-      audience: audienceColumn(data.audience),
+      audience,
       audiencePreset: data.audience,
+      audienceRole: audience === 'role' ? audienceRoleFor(data.audience) : null,
       location: data.location.length > 0 ? data.location : null,
       join_url: data.joinUrl.length > 0 ? data.joinUrl : null,
       starts_at: startsAt,
@@ -250,14 +257,6 @@ function canOversee(roles: readonly RoleKey[]): boolean {
   return roles.some((role) => OVERSEERS.includes(role))
 }
 
-/** The role a single-role event preset maps to (events store only `role`). */
-const AUDIENCE_ROLE: Partial<Record<AudiencePreset, RoleKey>> = {
-  phd: 'phd',
-  prof: 'prof',
-  office: 'office',
-  project_staff: 'project_staff',
-}
-
 interface PublishedEvent {
   id: string
   slug: string
@@ -267,6 +266,8 @@ interface PublishedEvent {
   ends_at: string | null
   location: string | null
   audience: string
+  /** Exact stored role for a `role` audience (0059). */
+  audienceRole: string | null
   /** Form preset when known; `null` once only the coarse column survives. */
   preset: AudiencePreset | null
   actorId: string
@@ -277,21 +278,31 @@ interface PublishedEvent {
  * not mailed: it is discovered on `/events` and reaches people through the
  * opt-in and invite flows.
  *
- * `events.audience` keeps only the coarse column (`role`), so a role-targeted
- * event published later from the detail page can no longer be resolved. Rather
- * than guess and mail everybody, an unresolvable audience sends nothing.
+ * The audience is resolved from `events.audience` and the exact
+ * `events.audience_role` written on create/update (0059), so a role-targeted
+ * draft published from the detail page reaches the role it names. The form
+ * preset is a fallback for rows created before the column existed.
  */
 async function notifyEventPublished(event: PublishedEvent): Promise<void> {
   try {
     let recipients: PortalRecipient[] = []
 
-    if (event.preset === 'all' || (event.preset === null && event.audience === 'all')) {
+    if (event.audience === 'public') {
+      recipients = []
+    } else if (event.audience === 'all') {
       recipients = await allActiveRecipients()
-    } else if (event.preset && AUDIENCE_ROLE[event.preset]) {
-      const role = AUDIENCE_ROLE[event.preset]
-      if (role) recipients = await roleRecipients([role])
-    } else if (event.preset === null && event.audience === 'project') {
+    } else if (event.audience === 'project') {
       recipients = await roleRecipients(['project_staff'])
+    } else if (event.audience === 'role') {
+      const role =
+        (event.audienceRole as RoleKey | null) ??
+        (event.preset ? audienceRoleFor(event.preset) : null)
+      if (role) recipients = await roleRecipients([role])
+    } else if (event.preset === 'all') {
+      recipients = await allActiveRecipients()
+    } else if (event.preset && audienceRoleFor(event.preset)) {
+      const role = audienceRoleFor(event.preset)
+      if (role) recipients = await roleRecipients([role])
     }
 
     recipients = recipients.filter((recipient) => recipient.id !== event.actorId)
@@ -325,6 +336,49 @@ async function notifyEventPublished(event: PublishedEvent): Promise<void> {
   }
 }
 
+/**
+ * Internal registrants plus external guests, paged so a large audience is not
+ * silently cut off. Shared by the cancellation and the reschedule mail.
+ */
+async function eventRegistrationRecipients(
+  eventId: string,
+): Promise<{ email: string; name?: string }[]> {
+  const admin = createAdminClient()
+  const rows: { user_id: string | null; guest_email: string | null; guest_name: string | null }[] = []
+
+  for (let from = 0; from < 10_000; from += 500) {
+    const { data } = await admin
+      .from('event_registrations')
+      .select('user_id, guest_email, guest_name')
+      .eq('event_id', eventId)
+      .order('id', { ascending: true })
+      .range(from, from + 499)
+    if (!data || data.length === 0) break
+    rows.push(...data)
+    if (data.length < 500) break
+  }
+
+  const users = await profileRecipients([
+    ...new Set(
+      rows
+        .map((row) => row.user_id)
+        .filter((id): id is string => typeof id === 'string'),
+    ),
+  ])
+
+  const guests = rows
+    .filter((row) => typeof row.guest_email === 'string' && row.guest_email.length > 0)
+    .map((row) => ({
+      email: row.guest_email as string,
+      ...(row.guest_name ? { name: row.guest_name } : {}),
+    }))
+
+  return [
+    ...users.map((recipient) => ({ email: recipient.email, name: recipient.name })),
+    ...guests,
+  ]
+}
+
 /** A cancelled event must reach the people who registered for it. */
 async function notifyEventCancelled(event: {
   id: string
@@ -333,35 +387,7 @@ async function notifyEventCancelled(event: {
   starts_at: string
 }): Promise<void> {
   try {
-    const admin = createAdminClient()
-    // Paginate: a single `.limit(200)` left every later registrant uninformed.
-    const rows: { user_id: string | null; guest_email: string | null; guest_name: string | null }[] = []
-    for (let from = 0; from < 10_000; from += 500) {
-      const { data } = await admin
-        .from('event_registrations')
-        .select('user_id, guest_email, guest_name')
-        .eq('event_id', event.id)
-        .order('id', { ascending: true })
-        .range(from, from + 499)
-      if (!data || data.length === 0) break
-      rows.push(...data)
-      if (data.length < 500) break
-    }
-
-    const users = await profileRecipients([
-      ...new Set(
-        rows
-          .map((row) => row.user_id)
-          .filter((id): id is string => typeof id === 'string'),
-      ),
-    ])
-
-    const guests = rows
-      .filter((row) => typeof row.guest_email === 'string' && row.guest_email.length > 0)
-      .map((row) => ({
-        email: row.guest_email as string,
-        ...(row.guest_name ? { name: row.guest_name } : {}),
-      }))
+    const recipients = await eventRegistrationRecipients(event.id)
 
     const when = new Date(event.starts_at).toLocaleString('en-IN', {
       timeZone: 'Asia/Kolkata',
@@ -370,19 +396,57 @@ async function notifyEventCancelled(event: {
     })
 
     await sendPortalEmail({
-      to: [
-        ...users.map((recipient) => ({
-          email: recipient.email,
-          name: recipient.name,
-        })),
-        ...guests,
-      ],
+      to: recipients,
       subject: `[CQST/${event.slug}] Event cancelled: ${event.title}`,
       eyebrow: 'Event cancelled',
       reference: event.slug,
       paragraphs: [`"${event.title}" scheduled for ${when} IST has been cancelled.`],
       action: { label: 'Open calendar', path: '/calendar' },
       template: 'event-cancelled',
+      entityType: 'event',
+      entityId: event.id,
+    })
+  } catch {
+    // Notifications are best-effort.
+  }
+}
+
+/**
+ * A published event that moved or changed venue must reach its registrants:
+ * cancelling already mailed them, but a quietly moved event left people at the
+ * old room.
+ */
+async function notifyEventUpdated(event: {
+  id: string
+  slug: string
+  title: string
+  starts_at: string
+  changes: readonly string[]
+}): Promise<void> {
+  try {
+    const recipients = await eventRegistrationRecipients(event.id)
+    if (recipients.length === 0) return
+
+    const when = new Date(event.starts_at).toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    })
+
+    await sendPortalEmail({
+      to: recipients,
+      subject: `[CQST/${event.slug}] Event updated: ${event.title}`,
+      eyebrow: 'Event updated',
+      reference: event.slug,
+      paragraphs: [
+        `"${event.title}" has been updated.`,
+        ...event.changes,
+        `It is now scheduled for ${when} IST.`,
+        'Open the event page for the current details.',
+      ],
+      action: { label: 'View event', path: `/calendar/${event.slug}` },
+      eventKey: 'announcement.event',
+      template: 'event-updated',
       entityType: 'event',
       entityId: event.id,
     })
@@ -406,7 +470,7 @@ export async function createEvent(formData: FormData): Promise<EventActionResult
   const parsed = parseEvent(formData)
   if (!parsed.ok) return parsed
 
-  const { state, audiencePreset, ...fields } = parsed.value
+  const { state, audiencePreset, audienceRole, ...fields } = parsed.value
   const published = state === 'published'
   if (published && isWideAudience(fields.audience) && !canOversee(session.roles)) {
     return {
@@ -425,6 +489,7 @@ export async function createEvent(formData: FormData): Promise<EventActionResult
       .from('events')
       .insert({
         ...fields,
+        audience_role: audienceRole,
         slug,
         status: published ? 'published' : 'draft',
         published_at: published ? new Date().toISOString() : null,
@@ -444,6 +509,7 @@ export async function createEvent(formData: FormData): Promise<EventActionResult
           ends_at: fields.ends_at,
           location: fields.location,
           audience: fields.audience,
+          audienceRole,
           preset: audiencePreset,
           actorId: session.id,
         })
@@ -493,7 +559,7 @@ export async function updateEvent(
   const supabase = await createClient()
   const { data: existing } = await supabase
     .from('events')
-    .select('id, slug, status, created_by')
+    .select('id, slug, status, created_by, starts_at, ends_at, location, join_url')
     .eq('id', id)
     .maybeSingle()
 
@@ -505,7 +571,7 @@ export async function updateEvent(
     return { ok: false, message: 'You cannot edit this event.' }
   }
 
-  const { state, audiencePreset, ...fields } = parsed.value
+  const { state, audiencePreset, audienceRole, ...fields } = parsed.value
   const publishNow = existing.status === 'draft' && state === 'published'
   if (
     (publishNow || existing.status === 'published') &&
@@ -523,6 +589,7 @@ export async function updateEvent(
     .from('events')
     .update({
       ...fields,
+      audience_role: audienceRole,
       ...(publishNow
         ? { status: 'published', published_at: new Date().toISOString() }
         : {}),
@@ -537,7 +604,8 @@ export async function updateEvent(
           'That audience is not enabled in this deployment yet. Choose another audience or ask the office to apply the latest migration.',
       }
     }
-    return { ok: false, message: error.message }
+    console.error('updateEvent failed', error.message)
+    return { ok: false, message: 'That change could not be saved. Try again.' }
   }
 
   revalidatePath('/calendar')
@@ -553,9 +621,52 @@ export async function updateEvent(
       ends_at: fields.ends_at,
       location: fields.location,
       audience: fields.audience,
+      audienceRole,
       preset: audiencePreset,
       actorId: session.id,
     })
+  } else if (existing.status === 'published') {
+    // A published event that moved or changed venue must reach the people who
+    // registered; otherwise they turn up at the old room. Instants and text are
+    // compared by value, not by the exact ISO spelling Postgres returns.
+    const changes: string[] = []
+    const startChanged =
+      Date.parse(existing.starts_at) !== Date.parse(fields.starts_at)
+    const endChanged =
+      (existing.ends_at ? Date.parse(existing.ends_at) : null) !==
+      (fields.ends_at ? Date.parse(fields.ends_at) : null)
+
+    if (startChanged) {
+      changes.push(
+        `The date or time changed (was ${whenLabel(existing.starts_at, existing.ends_at, fields.all_day)}).`,
+      )
+    } else if (endChanged) {
+      changes.push('The end time changed.')
+    }
+    if ((existing.location ?? null) !== (fields.location ?? null)) {
+      changes.push(
+        fields.location
+          ? `The venue is now ${fields.location}.`
+          : 'The venue has been removed from the listing.',
+      )
+    }
+    if ((existing.join_url ?? null) !== (fields.join_url ?? null)) {
+      changes.push(
+        fields.join_url
+          ? 'The join link has changed; use the one on the event page.'
+          : 'The join link has been removed.',
+      )
+    }
+
+    if (changes.length > 0) {
+      await notifyEventUpdated({
+        id: existing.id,
+        slug: existing.slug,
+        title: fields.title,
+        starts_at: fields.starts_at,
+        changes,
+      })
+    }
   }
 
   return { ok: true, slug: existing.slug }
@@ -577,7 +688,7 @@ export async function publishEvent(formData: FormData): Promise<void> {
   const { data: event } = await supabase
     .from('events')
     .select(
-      'id, slug, title, summary, starts_at, ends_at, location, status, audience, created_by',
+      'id, slug, title, summary, starts_at, ends_at, location, status, audience, audience_role, created_by',
     )
     .eq('id', id)
     .maybeSingle()
@@ -613,6 +724,7 @@ export async function publishEvent(formData: FormData): Promise<void> {
       ends_at: event.ends_at,
       location: event.location,
       audience: event.audience,
+      audienceRole: event.audience_role,
       preset: null,
       actorId: session.id,
     })

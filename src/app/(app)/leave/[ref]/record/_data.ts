@@ -17,6 +17,7 @@ import {
   academicYearFor,
   getLeaveByRef,
   isProxyRequest,
+  leaveAuthorityRoute,
   listApprovals,
   namesFor,
   readApplicantMeta,
@@ -40,6 +41,52 @@ import type { ReportDocument } from '@/server/reports/types'
  * cannot drift. Authorisation stays with the caller (`requirePageAccess`), which
  * is the same guard the request page uses.
  */
+
+interface ConcurrenceRow {
+  kind: string
+  person_id: string
+  decision: string
+  comments: string | null
+  source: string
+  recorded_at: string
+}
+
+function parseConcurrences(data: unknown): ConcurrenceRow[] {
+  if (!Array.isArray(data)) return []
+  const rows: ConcurrenceRow[] = []
+  for (const value of data) {
+    if (value === null || typeof value !== 'object') continue
+    const row = value as Record<string, unknown>
+    if (
+      typeof row.kind !== 'string' ||
+      typeof row.person_id !== 'string' ||
+      typeof row.decision !== 'string' ||
+      typeof row.recorded_at !== 'string'
+    ) {
+      continue
+    }
+    rows.push({
+      kind: row.kind,
+      person_id: row.person_id,
+      decision: row.decision,
+      comments: typeof row.comments === 'string' ? row.comments : null,
+      source: typeof row.source === 'string' ? row.source : 'portal',
+      recorded_at: row.recorded_at,
+    })
+  }
+  return rows
+}
+
+function applicantKindFor(
+  roles: readonly string[],
+  route: 'faculty' | 'guide_chair' | 'project_lead',
+): 'scholar' | 'project_staff' | 'faculty' | 'office' | 'chair' {
+  if (roles.includes('chair')) return 'chair'
+  if (roles.includes('office')) return 'office'
+  if (roles.includes('prof')) return 'faculty'
+  if (route === 'project_lead') return 'project_staff'
+  return 'scholar'
+}
 
 export interface LeaveRecordReportBundle {
   doc: ReportDocument
@@ -69,7 +116,7 @@ export async function loadLeaveRecordReport(
   const half = academicHalfFor(record.startsOn)
   const tail = record.ref?.split('/').pop() ?? record.id
 
-  const [names, approvalsAll, balance, applicantMeta, chainResult, directoryRow] =
+  const [names, approvalsAll, balance, applicantMeta, chainResult, directoryRow, concurrenceRpc] =
     await Promise.all([
       namesFor(
         supabase,
@@ -86,7 +133,15 @@ export async function loadLeaveRecordReport(
         .select('department, role_title, email')
         .eq('id', record.applicantId)
         .maybeSingle(),
+      supabase.rpc('leave_concurrences_for', { p_request: record.id }),
     ])
+
+  const concurrenceRows = parseConcurrences(concurrenceRpc.data)
+  const concurrenceNames = await namesFor(
+    supabase,
+    concurrenceRows.map((row) => row.person_id),
+  )
+  const taConcurrence = concurrenceRows.find((row) => row.kind === 'ta_supervisor') ?? null
 
   const approverNames = await namesFor(
     supabase,
@@ -106,6 +161,9 @@ export async function loadLeaveRecordReport(
     record.leaveType in LEAVE_TYPE_CONFIG
       ? LEAVE_TYPE_CONFIG[record.leaveType as LeaveTypeKey]
       : null
+
+  const route = leaveAuthorityRoute(applicantMeta.roles)
+  const applicantKind = applicantKindFor(applicantMeta.roles, route)
 
   const verifyToken = record.publicToken ?? tail
   const verifyUrl = headApproval
@@ -138,6 +196,8 @@ export async function loadLeaveRecordReport(
       emergencyException: record.emergencyException,
       emergencyReason: record.emergencyReason,
       priorSanctionAcknowledged: record.priorSanctionAcknowledged,
+      exemptDays: record.exemptDays,
+      integrityHash: record.integrityHash,
       submittedAt: formatMoment(record.submittedAt),
       decidedAt: record.decidedAt ? formatMoment(record.decidedAt) : null,
       sanctioningAuthority: sanctioningAuthorityLabel(record.sanctioningAuthority),
@@ -149,6 +209,7 @@ export async function loadLeaveRecordReport(
       programme: applicant?.roleTitle ?? directoryRow.data?.role_title ?? null,
       department: directoryRow.data?.department ?? null,
       advisorName: applicantMeta.primaryAdvisorName,
+      projectLeadName: applicantMeta.projectLeadName,
       fundingSource: applicantMeta.fundingSource,
       joinedOn: applicantMeta.joinedOn,
       email: applicant?.email ?? directoryRow.data?.email ?? null,
@@ -173,6 +234,17 @@ export async function loadLeaveRecordReport(
     orgName: org?.name ?? null,
     statusLabel: STATUS_LABELS[record.status],
     sanctioningAuthorityKind: record.sanctioningAuthority,
+    chainKind: route,
+    applicantKind,
+    taConcurrence: taConcurrence
+      ? {
+          personName:
+            concurrenceNames.get(taConcurrence.person_id)?.fullName ?? 'TA Supervisor',
+          decision: taConcurrence.decision,
+          recordedAt: formatMoment(taConcurrence.recorded_at),
+          comments: taConcurrence.comments,
+        }
+      : null,
     verifyUrl,
     chainHead: headApproval?.signatureHash ?? null,
     chainValid,

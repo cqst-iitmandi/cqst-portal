@@ -5,9 +5,10 @@ import { randomUUID } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 
-import { isPrivileged } from '@/lib/rbac'
-import { createClient } from '@/lib/supabase/server'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { hasRequiredAal } from '@/server/auth/authority'
 import { getSession, type SessionUser } from '@/server/auth/session'
+import type { Json } from '@/types/database'
 import {
   changelogBody,
   changelogSlugBase,
@@ -78,18 +79,7 @@ const changelogSchema = z.object({
 
 type AdminGate = { ok: true; session: SessionUser } | { ok: false; message: string }
 
-/** Mirrors `hasRequiredAal` in the accounts and onboarding actions. */
-async function hasRequiredAal(session: SessionUser): Promise<boolean> {
-  if (session.mfaRequired !== undefined) {
-    return !(session.mfaRequired && session.aal !== 'aal2')
-  }
-  if (!isPrivileged(session.roles)) return true
-
-  const supabase = await createClient()
-  const { data } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
-  return data?.currentLevel === 'aal2'
-}
-
+/** The platform super_admin, at the MFA level the session policy requires. */
 async function requirePlatformAdmin(): Promise<AdminGate> {
   const session = await getSession()
 
@@ -105,11 +95,54 @@ async function requirePlatformAdmin(): Promise<AdminGate> {
     return { ok: false, message: PLATFORM_DENIAL }
   }
 
-  if (!(await hasRequiredAal(session))) {
+  if (!hasRequiredAal(session)) {
     return { ok: false, message: PLATFORM_AAL_DENIAL }
   }
 
   return { ok: true, session }
+}
+
+type PlatformAuditInput = {
+  action: string
+  entityType: string
+  entityId: string | null
+  before?: Json
+  after: Json
+}
+
+/**
+ * Append the console's own audit row.
+ *
+ * A platform super_admin has no membership, so the row is explicitly
+ * `org_id: null`; the 0054 policy accepts that for the platform role. The user
+ * client is tried first so the hash chain records the real actor; the service
+ * role is a fallback for an audit write the caller cannot forge.
+ */
+async function writePlatformAudit(
+  session: SessionUser,
+  row: PlatformAuditInput,
+): Promise<boolean> {
+  const insert = {
+    actor_id: session.id,
+    actor_role: session.primaryRole,
+    action: row.action,
+    entity_type: row.entityType,
+    entity_id: row.entityId,
+    before: row.before ?? null,
+    after: row.after,
+    org_id: null,
+  }
+
+  const supabase = await createClient()
+  const { error } = await supabase.from('audit_log').insert(insert)
+  if (!error) return true
+
+  const admin = createAdminClient()
+  const { error: adminError } = await admin.from('audit_log').insert(insert)
+  if (!adminError) return true
+
+  console.error('platform audit write failed:', error.message, adminError.message)
+  return false
 }
 
 function revalidatePlatform() {
@@ -214,24 +247,33 @@ export async function setFeatureFlagAction(input: unknown): Promise<PlatformActi
       { onConflict: 'key' },
     )
 
-  if (error) return { ok: false, message: error.message }
+  if (error) return { ok: false, message: 'The flag could not be saved.' }
 
-  const audit = await supabase.from('audit_log').insert({
-    actor_id: gate.session.id,
-    actor_role: gate.session.primaryRole,
+  const audited = await writePlatformAudit(gate.session, {
     action: 'platform.flag.update',
-    entity_type: 'feature_flag',
-    entity_id: key,
+    entityType: 'feature_flag',
+    entityId: key,
     before: { enabled: current?.enabled ?? null },
     after: { enabled },
   })
 
-  if (audit.error) {
-    // The flag is written; a missing audit row is reported, not hidden.
+  if (!audited) {
+    // The audit is a precondition, not a courtesy: put the flag back rather
+    // than leaving an untraceable half-applied change.
+    const rollback = current
+      ? await supabase.from('feature_flags').update({ enabled: current.enabled }).eq('key', key)
+      : await supabase.from('feature_flags').delete().eq('key', key)
+
+    if (rollback.error) {
+      console.error('feature flag rollback failed:', rollback.error.message)
+    }
+
     revalidatePlatform()
     return {
       ok: false,
-      message: `The flag was saved, but the audit row failed: ${audit.error.message}`,
+      message: rollback.error
+        ? 'The flag was changed but could not be audited or reverted. Review the console before retrying.'
+        : 'The flag was not changed: its audit row could not be written.',
     }
   }
 
@@ -362,12 +404,10 @@ export async function publishPlatformChangelogAction(
       .single()
 
     if (!error && created) {
-      const audit = await supabase.from('audit_log').insert({
-        actor_id: gate.session.id,
-        actor_role: gate.session.primaryRole,
+      const audited = await writePlatformAudit(gate.session, {
         action: 'platform.changelog.publish',
-        entity_type: 'announcement',
-        entity_id: created.id,
+        entityType: 'announcement',
+        entityId: created.id,
         after: {
           slug: created.slug,
           title,
@@ -378,10 +418,22 @@ export async function publishPlatformChangelogAction(
         },
       })
 
-      if (audit.error) {
+      if (!audited) {
+        // Roll the announcement back so a retry cannot mint a second live one.
+        const { error: rollbackError } = await supabase
+          .from('announcements')
+          .delete()
+          .eq('id', created.id)
+
+        if (rollbackError) {
+          console.error('changelog rollback failed:', rollbackError.message)
+        }
+
         return {
           ok: false,
-          message: `The changelog was published, but the audit row failed: ${audit.error.message}`,
+          message: rollbackError
+            ? 'The changelog was published but could not be audited or reverted. Review /announcements before retrying.'
+            : 'The changelog was not published: its audit row could not be written.',
         }
       }
 

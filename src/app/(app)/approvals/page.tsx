@@ -59,8 +59,10 @@ export default async function ApprovalsPage() {
   const { decidable, readOnly } = await loadLeaveQueue(supabase, session)
   const claimQueue = await loadClaimQueue(supabase, session)
 
-  const isChair = hasAnyRole(session.roles, ['chair', 'super_admin'])
-  const isOffice = hasAnyRole(session.roles, ['office', 'super_admin'])
+  const isChair =
+    session.isOrgChair || session.isSuperAdmin || hasAnyRole(session.roles, ['chair'])
+  const isOffice =
+    session.isOrgOffice || session.isSuperAdmin || hasAnyRole(session.roles, ['office'])
   const isActive = session.status === 'active'
   const mfaBlocked = requiresMfaStepUp(session)
 
@@ -141,15 +143,27 @@ export default async function ApprovalsPage() {
                   dates={formatRange(item.startsOn, item.endsOn)}
                   days={item.totalDays}
                   submitted={relative(item.submittedAt)}
-                  status={item.currentStage === 2 ? 'pending' : 'info'}
-                  statusLabel={item.currentStage === 2 ? 'Chair stage' : 'Your stage'}
+                  status={item.finalStage ? 'pending' : 'info'}
+                  statusLabel={
+                    item.finalStage
+                      ? item.authorityRoute === 'project_lead'
+                        ? 'Project PI — final'
+                        : 'Chair stage'
+                      : 'Your stage'
+                  }
                   href={`/leave/${tailOf(item)}`}
                 />
 
                 {isActive && !mfaBlocked ? (
                   <div className="mt-2 rounded-sm border border-line bg-paper px-4 py-3">
                     <p className="mb-2 text-[11px] text-ink-400">
-                      Authority: {sanctioningAuthorityLabel(item.sanctioningAuthority)}
+                      Authority:{' '}
+                      {item.authorityRoute === 'project_lead'
+                        ? 'Project PI — final decision'
+                        : sanctioningAuthorityLabel(
+                            item.sanctioningAuthority,
+                            item.applicantIsChair,
+                          )}
                       {item.leavingStation ? ' · Leaving station' : ''}
                       {item.taDutyHeld ? ' · TA duty held' : ''}
                       {item.emergencyException ? ' · Emergency notice exception' : ''}
@@ -157,13 +171,17 @@ export default async function ApprovalsPage() {
                     <DecisionForm
                       requestId={item.id}
                       reference={item.ref ?? item.id}
-                      finalStage={item.currentStage === 2}
+                      finalStage={item.finalStage}
                       approveLabel={
-                        item.currentStage === 2
-                          ? item.sanctioningAuthority === 'dean_academics'
-                            ? 'Endorse & forward'
-                            : undefined
-                          : item.applicantIsFaculty
+                        item.finalStage
+                          ? item.authorityRoute === 'project_lead'
+                            ? 'Approve — final'
+                            : item.sanctioningAuthority === 'dean_academics'
+                              ? item.applicantIsChair
+                                ? 'Record institute sanction'
+                                : 'Endorse & forward'
+                              : undefined
+                          : item.applicantIsFaculty || item.applicantIsChair
                             ? 'Verify for the chair'
                             : 'Recommend'
                       }
@@ -208,11 +226,15 @@ export default async function ApprovalsPage() {
                 submitted={relative(item.submittedAt)}
                 status="neutral"
                 statusLabel={
-                  item.currentStage === 2
-                    ? 'With the chair'
-                    : item.applicantIsFaculty
-                      ? 'With the office'
-                      : 'With the advisor'
+                  item.finalStage
+                    ? item.authorityRoute === 'project_lead'
+                      ? 'With the project PI'
+                      : 'With the chair'
+                    : item.authorityRoute === 'project_lead'
+                      ? 'With the project PI'
+                      : item.applicantIsFaculty
+                        ? 'With the office'
+                        : 'With the advisor'
                 }
                 href={`/leave/${tailOf(item)}`}
               />

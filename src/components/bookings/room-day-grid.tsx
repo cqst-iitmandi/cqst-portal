@@ -30,6 +30,8 @@ export interface RoomDayBooking {
   endsAt: string
   status: HallBookingStatus
   requesterName: string
+  /** False when the viewer may not read this record through RLS. */
+  canOpen: boolean
 }
 
 export interface RoomDayBlock {
@@ -176,17 +178,14 @@ export function RoomDayGrid({ rooms, dateKey, bookings, blocks }: RoomDayGridPro
                 {roomBookings.map((booking) => {
                   const position = positionOf(booking.startsAt, booking.endsAt, dateKey)
                   if (!position) return null
-                  return (
-                    <Link
-                      key={booking.id}
-                      href={`/bookings/${booking.id}`}
-                      title={`${booking.title} · ${bookingTimeRange(booking.startsAt, booking.endsAt)}`}
-                      className={cn(
-                        'absolute inset-x-0.5 z-20 overflow-hidden rounded-xs border px-1 py-0.5 text-[9px] leading-tight transition-opacity duration-150 hover:opacity-90',
-                        bookingClass(booking.status),
-                      )}
-                      style={{ top: position.top, height: position.height }}
-                    >
+
+                  const className = cn(
+                    'absolute inset-x-0.5 z-20 overflow-hidden rounded-xs border px-1 py-0.5 text-[9px] leading-tight transition-opacity duration-150 hover:opacity-90',
+                    bookingClass(booking.status),
+                  )
+                  const title = `${booking.title} · ${bookingTimeRange(booking.startsAt, booking.endsAt)}`
+                  const body = (
+                    <>
                       <span className="tnum block truncate font-mono text-[8px] opacity-85">
                         {bookingTime(booking.startsAt)}–{bookingTime(booking.endsAt)}
                         {booking.status === 'requested' ? ' · requested' : ''}
@@ -197,6 +196,33 @@ export function RoomDayGrid({ rooms, dateKey, bookings, blocks }: RoomDayGridPro
                           {booking.requesterName}
                         </span>
                       ) : null}
+                    </>
+                  )
+
+                  // A block the viewer cannot read through RLS gets no link: a
+                  // dead link to notFound() looks like a broken calendar.
+                  if (!booking.canOpen) {
+                    return (
+                      <div
+                        key={booking.id}
+                        title={title}
+                        className={className}
+                        style={{ top: position.top, height: position.height }}
+                      >
+                        {body}
+                      </div>
+                    )
+                  }
+
+                  return (
+                    <Link
+                      key={booking.id}
+                      href={`/bookings/${booking.id}`}
+                      title={title}
+                      className={className}
+                      style={{ top: position.top, height: position.height }}
+                    >
+                      {body}
                     </Link>
                   )
                 })}

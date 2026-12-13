@@ -883,6 +883,105 @@ try {
     assert.equal(offDecide.rowCount, 1)
   })
 
+  // Seat authority inside the claim domain (0054 + 0055).
+  //
+  // A seat-only office/chair must pass the guard and the RLS policies; a stale
+  // global `office` grant must fail once a live seat exists for that org/role
+  // (the 0045 bridge). Fixtures live in the rolled-back test transaction.
+  await test('claims: a seat-only office/chair can update; a stale global office cannot', async () => {
+    const { rows: orgRows } = await client.query(
+      `select id from public.org_units where code = 'CQST'`,
+    )
+    if (orgRows.length === 0) return
+    const orgId = orgRows[0].id
+
+    const seatOffice = await seedUser('rls-seat-office@local.test', 'RLS Seat Office', 'active', [])
+    const seatChair = await seedUser('rls-seat-chair@local.test', 'RLS Seat Chair', 'active', [])
+    const staleOffice = await seedUser('rls-stale-office@local.test', 'RLS Stale Office', 'active', [
+      'office',
+    ])
+
+    for (const holder of [seatOffice, seatChair, staleOffice]) {
+      await client.query(
+        `insert into public.org_memberships (org_id, user_id, member_type, status, effective_from)
+         values ($1, $2, 'faculty', 'active', current_date)`,
+        [orgId, holder],
+      )
+    }
+
+    await client.query(
+      `insert into public.org_role_seats (org_id, role_key, holder_id, starts_on)
+       values ($1, 'office', $2, current_date), ($1, 'chair', $3, current_date)`,
+      [orgId, seatOffice, seatChair],
+    )
+
+    const { rows: claimRows } = await asUser(u.mtech, () =>
+      client.query(
+        `insert into public.claims (claimant_id, title, incurred_on, status, raised_by, on_behalf_of)
+         values ($1, 'Seat authority bill', '2026-12-03', 'submitted', $1, $1) returning id`,
+        [u.mtech],
+      ),
+    )
+    const seatClaimId = claimRows[0].id
+
+    const seatOfficeUpdate = await asUser(seatOffice, () =>
+      client.query(`update public.claims set purpose = 'seat office' where id = $1 returning id`, [
+        seatClaimId,
+      ]),
+    )
+    assert.equal(seatOfficeUpdate.rowCount, 1, 'a live office seat must update a claim')
+
+    const seatChairUpdate = await asUser(seatChair, () =>
+      client.query(`update public.claims set purpose = 'seat chair' where id = $1 returning id`, [
+        seatClaimId,
+      ]),
+    )
+    assert.equal(seatChairUpdate.rowCount, 1, 'a live chair seat must update a claim')
+
+    const staleUpdate = await asUser(staleOffice, () =>
+      client.query(`update public.claims set purpose = 'stale global' where id = $1 returning id`, [
+        seatClaimId,
+      ]),
+    )
+    assert.equal(
+      staleUpdate.rowCount,
+      0,
+      'a global office grant must not survive a transferred seat',
+    )
+
+    // The decision itself: the seat holder records the trail row and closes the
+    // claim; the evidence trigger requires exactly this row.
+    const seatApproval = await asUser(seatOffice, () =>
+      client.query(
+        `insert into public.claim_approvals (claim_id, stage, approver_id, decision)
+         values ($1, 1, $2, 'approve') returning id`,
+        [seatClaimId, seatOffice],
+      ),
+    )
+    assert.equal(seatApproval.rowCount, 1, 'a live office seat must record the approval')
+
+    const seatApprove = await asUser(seatOffice, () =>
+      client.query(
+        `update public.claims
+            set status = 'approved', decided_by = $2, decided_at = now()
+          where id = $1 returning id`,
+        [seatClaimId, seatOffice],
+      ),
+    )
+    assert.equal(seatApprove.rowCount, 1, 'a live office seat must close the claim')
+
+    // The stale global marker cannot record a decision once the seat exists.
+    await expectDeny(() =>
+      asUser(staleOffice, () =>
+        client.query(
+          `insert into public.claim_approvals (claim_id, stage, approver_id, decision)
+           values ($1, 1, $2, 'approve')`,
+          [seatClaimId, staleOffice],
+        ),
+      ),
+    )
+  })
+
   // ── 7. hall_bookings, room_blocks, meetings, meeting_invitees ───────────────
   await test('hall_bookings & room_blocks: chair and office can decide; room_blocks stops overlapping booking', async () => {
     const { rows: hbRows } = await asUser(u.mtech, () =>
@@ -980,6 +1079,189 @@ try {
       ),
     )
     assert.equal(rsvpHold.rowCount, 0)
+  })
+
+  await test('0059: a professor cannot self-confirm; a meeting hold follows real authority', async () => {
+    // A professor may request a hold, but may not insert a confirmed one.
+    await expectDeny(() =>
+      asUser(u.profAdvisor, () =>
+        client.query(
+          `insert into public.hall_bookings (room_id, requested_by, title, starts_at, ends_at, status, decided_by)
+           values ($1, $2, 'Prof self-confirm', '2027-07-01 10:00+05:30', '2027-07-01 11:00+05:30', 'confirmed', $2)`,
+          [roomId, u.profAdvisor],
+        ),
+      ),
+    )
+
+    // The meeting RPC writes the hold the caller is actually allowed to hold.
+    const { rows: profMeeting } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `select app.create_meeting('Prof room meeting', null,
+           '2027-07-02 10:00+05:30', '2027-07-02 11:00+05:30',
+           $1, null, array[]::uuid[]) as payload`,
+        [roomId],
+      ),
+    )
+    assert.equal(profMeeting[0].payload.room_hold_status, 'requested')
+
+    const { rows: profHold } = await client.query(
+      `select status from public.hall_bookings where id = $1`,
+      [profMeeting[0].payload.room_booking_id],
+    )
+    assert.equal(profHold[0].status, 'requested')
+
+    const { rows: officeMeeting } = await asUser(u.office, () =>
+      client.query(
+        `select app.create_meeting('Office room meeting', null,
+           '2027-07-03 10:00+05:30', '2027-07-03 11:00+05:30',
+           $1, null, array[]::uuid[]) as payload`,
+        [roomId],
+      ),
+    )
+    assert.equal(officeMeeting[0].payload.room_hold_status, 'confirmed')
+  })
+
+  await test('0059: a hold backing a scheduled meeting cannot be cancelled out from under it', async () => {
+    const { rows } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `select app.create_meeting('Hold guard meeting', null,
+           '2027-07-05 10:00+05:30', '2027-07-05 11:00+05:30',
+           $1, null, array[]::uuid[]) as payload`,
+        [roomId],
+      ),
+    )
+    const payload = rows[0].payload
+
+    await expectDeny(
+      () =>
+        asUser(u.office, () =>
+          client.query(`update public.hall_bookings set status = 'cancelled' where id = $1`, [
+            payload.room_booking_id,
+          ]),
+        ),
+      ['23P01'],
+    )
+
+    // Cancelling the meeting releases the hold in the same transaction.
+    await asUser(u.profAdvisor, () =>
+      client.query(`select app.cancel_meeting($1)`, [payload.id]),
+    )
+
+    const { rows: hold } = await client.query(
+      `select status from public.hall_bookings where id = $1`,
+      [payload.room_booking_id],
+    )
+    assert.equal(hold[0].status, 'cancelled')
+  })
+
+  await test('0059: the hall directory hides another member detail and dead rows', async () => {
+    const { rows } = await asUser(u.mtech, () =>
+      client.query(
+        `insert into public.hall_bookings (room_id, requested_by, title, starts_at, ends_at, status)
+         values ($1, $2, 'Thesis chapter review', '2027-07-08 10:00+05:30', '2027-07-08 11:00+05:30', 'requested')
+         returning id`,
+        [roomId, u.mtech],
+      ),
+    )
+    const otherBookingId = rows[0].id
+
+    const { rows: asPeer } = await asUser(u.phd, () =>
+      client.query(
+        `select title, ref from public.hall_booking_directory where id = $1`,
+        [otherBookingId],
+      ),
+    )
+    assert.equal(asPeer.length, 1)
+    assert.equal(asPeer[0].title, 'Booked')
+    assert.equal(asPeer[0].ref, null)
+
+    const { rows: asOffice } = await asUser(u.office, () =>
+      client.query(
+        `select title from public.hall_booking_directory where id = $1`,
+        [otherBookingId],
+      ),
+    )
+    assert.equal(asOffice[0].title, 'Thesis chapter review')
+
+    await client.query(`update public.hall_bookings set status = 'rejected' where id = $1`, [
+      otherBookingId,
+    ])
+    const { rows: after } = await asUser(u.phd, () =>
+      client.query(`select id from public.hall_booking_directory where id = $1`, [
+        otherBookingId,
+      ]),
+    )
+    assert.equal(after.length, 0)
+  })
+
+  await test('0059: a requester may cancel their own confirmed booking before the lead time', async () => {
+    const { rows } = await asUser(u.mtech, () =>
+      client.query(
+        `insert into public.hall_bookings (room_id, requested_by, title, starts_at, ends_at, status)
+         values ($1, $2, 'Own confirmed hold', '2027-08-01 10:00+05:30', '2027-08-01 11:00+05:30', 'requested')
+         returning id`,
+        [roomId, u.mtech],
+      ),
+    )
+    const ownId = rows[0].id
+
+    await asUser(u.office, () =>
+      client.query(
+        `update public.hall_bookings set status = 'confirmed', decided_by = $2 where id = $1`,
+        [ownId, u.office],
+      ),
+    )
+
+    const cancelled = await asUser(u.mtech, () =>
+      client.query(`update public.hall_bookings set status = 'cancelled' where id = $1`, [
+        ownId,
+      ]),
+    )
+    assert.equal(cancelled.rowCount, 1)
+  })
+
+  await test('0059: minutes are refused for a meeting that has not happened', async () => {
+    const { rows } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.meetings (title, starts_at, ends_at, status, called_by)
+         values ('Future minutes meeting', '2027-09-10 15:00+05:30', '2027-09-10 16:00+05:30', 'scheduled', $1)
+         returning id`,
+        [u.profAdvisor],
+      ),
+    )
+    const futureMeetingId = rows[0].id
+
+    await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.meeting_invitees (meeting_id, user_id) values ($1, $2)`,
+        [futureMeetingId, u.mtech],
+      ),
+    )
+
+    await expectDeny(() =>
+      asUser(u.mtech, () =>
+        client.query(
+          `insert into public.meeting_minutes (meeting_id, submitted_by, summary)
+           values ($1, $2, 'Minutes filed before the meeting happened.')`,
+          [futureMeetingId, u.mtech],
+        ),
+      ),
+    )
+  })
+
+  await test('0059: rooms are administered by the office only', async () => {
+    await expectDeny(() =>
+      asUser(u.profAdvisor, () =>
+        client.query(`insert into public.rooms (name, capacity) values ('RLS 0059 Room', 10)`),
+      ),
+    )
+
+    const { rowCount } = await asUser(u.office, () =>
+      client.query(`insert into public.rooms (name, capacity) values ('RLS 0059 Room', 10)`),
+    )
+    assert.equal(rowCount, 1)
+
+    await client.query(`delete from public.rooms where name = 'RLS 0059 Room'`)
   })
 
   // ── 8. announcements & announcement_targets ─────────────────────────────────

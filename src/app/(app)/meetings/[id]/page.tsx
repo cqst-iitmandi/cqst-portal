@@ -48,7 +48,7 @@ export default async function MeetingDetailPage({
   const { data: meeting } = await supabase
     .from('meetings')
     .select(
-      'id, ref, title, agenda, room_id, join_url, starts_at, ends_at, status, called_by, created_at',
+      'id, ref, title, agenda, room_id, join_url, starts_at, ends_at, status, called_by, room_booking_id, created_at',
     )
     .eq('id', id)
     .maybeSingle()
@@ -64,6 +64,21 @@ export default async function MeetingDetailPage({
       .maybeSingle()
     room = data
   }
+
+  // A room is only "booked" when the linked hall hold is confirmed. A
+  // professor's meeting hold starts as a request, and a rejected hold has left
+  // the meeting without a room at all (0059): the page must say so instead of
+  // claiming a room the record does not hold.
+  const { data: hold } = meeting.room_booking_id
+    ? await supabase
+        .from('hall_booking_directory')
+        .select('id, status')
+        .eq('id', meeting.room_booking_id)
+        .maybeSingle()
+    : { data: null }
+
+  const roomConfirmed = hold?.status === 'confirmed'
+  const roomRequested = hold?.status === 'requested'
 
   const { data: inviteeRows } = await supabase
     .from('meeting_invitees')
@@ -142,7 +157,7 @@ export default async function MeetingDetailPage({
             <div>
               <dt className="text-stamp text-ink-400">Place</dt>
               <dd className="mt-1 flex items-center gap-1.5 text-[13px] text-ink">
-                {room ? (
+                {room && roomConfirmed ? (
                   <>
                     <MapPin
                       aria-hidden="true"
@@ -156,6 +171,18 @@ export default async function MeetingDetailPage({
                       </span>
                     ) : null}
                   </>
+                ) : room && roomRequested ? (
+                  <>
+                    <MapPin
+                      aria-hidden="true"
+                      className="size-3.5 text-gold-700"
+                      strokeWidth={1.75}
+                    />
+                    {room.name}
+                    <span className="text-[11px] text-gold-700">
+                      · room requested, awaiting the office
+                    </span>
+                  </>
                 ) : joinHref ? (
                   <>
                     <Video
@@ -166,9 +193,17 @@ export default async function MeetingDetailPage({
                     Online
                   </>
                 ) : (
-                  <span className="text-ink-500">Venue to be confirmed</span>
+                  <span className="text-ink-500">
+                    {meeting.room_booking_id ? 'Room withdrawn' : 'Venue to be confirmed'}
+                  </span>
                 )}
               </dd>
+              {room && !roomConfirmed ? (
+                <p className="mt-1 text-[11px] leading-relaxed text-ink-400">
+                  The meeting is scheduled, but the room is not confirmed yet. The office
+                  decides the request; cancelling the hold clears this room.
+                </p>
+              ) : null}
             </div>
 
             <div>
@@ -327,22 +362,34 @@ export default async function MeetingDetailPage({
 
       <MinutesPanel
         meetingId={meeting.id}
+        viewerId={session.id}
         canSubmit={
-          Boolean(myInvite) ||
-          meeting.called_by === session.id ||
-          hasAnyRole(session.roles, ['prof', 'chair', 'office', 'super_admin'])
+          meeting.status === 'scheduled' &&
+          Date.parse(meeting.ends_at) <= new Date().getTime() &&
+          (Boolean(myInvite) ||
+            meeting.called_by === session.id ||
+            hasAnyRole(session.roles, ['prof', 'chair', 'office', 'super_admin']))
+        }
+        submitHint={
+          meeting.status !== 'scheduled'
+            ? 'This meeting was cancelled; there are no minutes to file.'
+            : Date.parse(meeting.ends_at) > new Date().getTime()
+              ? 'Minutes can be filed once the meeting has taken place.'
+              : 'Only participants of this meeting can file its minutes.'
         }
         canApprove={
           meeting.called_by === session.id ||
-          hasAnyRole(session.roles, ['chair', 'super_admin'])
+          hasAnyRole(session.roles, ['chair', 'office', 'super_admin'])
         }
         entries={
           (
             await supabase
               .from('meeting_minutes')
-              .select('id, summary, decisions, action_items, status, created_at')
+              .select(
+                'id, summary, decisions, action_items, status, approval_note, submitted_by, version, created_at',
+              )
               .eq('meeting_id', meeting.id)
-              .order('created_at', { ascending: false })
+              .order('version', { ascending: false })
           ).data ?? []
         }
       />

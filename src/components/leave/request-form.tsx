@@ -61,6 +61,7 @@ export interface RequestFormProps {
   initialJoinedOn?: string | null
   initialFundingSource?: string | null
   initialHasPrimaryAdvisor?: boolean
+  initialHasProjectLead?: boolean
   /** Everyone the caller may raise for. One entry for self-only applicants. */
   people: readonly PersonOption[]
   canRaiseFor: boolean
@@ -77,6 +78,7 @@ interface FormState {
   destination: string
   contactDuringLeave: string
   taDutyHeld: boolean
+  taSupervisorId: string
   taSupervisorName: string
   taArrangement: string
   apcDcNote: string
@@ -95,6 +97,7 @@ interface Context {
   joinedOn: string | null
   fundingSource: string | null
   hasActivePrimaryAdvisor: boolean
+  hasActiveProjectLead: boolean
 }
 
 interface Preview extends Context {
@@ -121,6 +124,7 @@ function makeInitialState(roles: readonly RoleKey[]): FormState {
     destination: '',
     contactDuringLeave: '',
     taDutyHeld: false,
+    taSupervisorId: '',
     taSupervisorName: '',
     taArrangement: '',
     apcDcNote: '',
@@ -150,6 +154,7 @@ export function RequestForm({
   initialJoinedOn = null,
   initialFundingSource = null,
   initialHasPrimaryAdvisor = true,
+  initialHasProjectLead = false,
   people,
   canRaiseFor,
   academicYear,
@@ -183,6 +188,8 @@ export function RequestForm({
   const fundingSource = activePreview?.fundingSource ?? initialFundingSource
   const hasActivePrimaryAdvisor =
     activePreview?.hasActivePrimaryAdvisor ?? initialHasPrimaryAdvisor
+  const hasActiveProjectLead =
+    activePreview?.hasActiveProjectLead ?? initialHasProjectLead
 
   const availableTypes = useMemo(() => {
     if (applicantRoles.length === 0) return Object.values(LEAVE_TYPE_CONFIG)
@@ -200,8 +207,29 @@ export function RequestForm({
   const crossYear = startYear !== null && startYear !== academicYear
   const proRataDays = proratedEntitlement(joinedOn, effectiveYear, balance.entitled)
   const isScholar = applicantRoles.some((r) =>
-    r === 'phd' || r === 'mtech' || r === 'postdoc' || r === 'project_staff',
+    r === 'phd' ||
+    r === 'iphd' ||
+    r === 'joint_phd' ||
+    r === 'mtech' ||
+    r === 'mtech_coursework' ||
+    r === 'postdoc' ||
+    r === 'project_staff',
   )
+  const isDepartmentScholar = applicantRoles.some((r) =>
+    r === 'phd' ||
+    r === 'iphd' ||
+    r === 'joint_phd' ||
+    r === 'mtech' ||
+    r === 'mtech_coursework' ||
+    r === 'postdoc',
+  )
+  const isProjectMember = applicantRoles.includes('project_staff') && !isDepartmentScholar
+  const isSupervised = hasActivePrimaryAdvisor || (isProjectMember && hasActiveProjectLead)
+  const stageOneLabel = isProjectMember
+    ? 'Project PI — final decision'
+    : isScholar
+      ? 'Faculty Advisor'
+      : 'Office'
   const isProjectFunded =
     applicantRoles.includes('project_staff') ||
     (fundingSource !== null && fundingSource.toLowerCase().includes('project'))
@@ -301,6 +329,7 @@ export function RequestForm({
           joinedOn: result.joinedOn ?? null,
           fundingSource: result.fundingSource ?? null,
           hasActivePrimaryAdvisor: result.hasActivePrimaryAdvisor ?? true,
+          hasActiveProjectLead: result.hasActiveProjectLead ?? false,
         })
         if (nextRoles.length > 0) {
           const eligibleKeys = new Set(leaveTypesForRoles(nextRoles).map((t) => t.key))
@@ -341,7 +370,7 @@ export function RequestForm({
       return
     }
 
-    if (isScholar && !hasActivePrimaryAdvisor) {
+    if (isScholar && !isSupervised) {
       setError(
         'No active primary Faculty Advisor is assigned to this scholar. Contact the CQST office.',
       )
@@ -357,6 +386,7 @@ export function RequestForm({
       destination: values.destination || undefined,
       contactDuringLeave: values.contactDuringLeave || undefined,
       taDutyHeld: values.taDutyHeld,
+      taSupervisorId: values.taSupervisorId || undefined,
       taSupervisorName: values.taSupervisorName || undefined,
       taArrangement: values.taArrangement || undefined,
       apcDcNote: values.apcDcNote || undefined,
@@ -427,6 +457,7 @@ export function RequestForm({
       formData.set('destination', values.destination)
       formData.set('contactDuringLeave', values.contactDuringLeave)
       formData.set('taDutyHeld', String(values.taDutyHeld))
+      formData.set('taSupervisorId', values.taSupervisorId)
       formData.set('taSupervisorName', values.taSupervisorName)
       formData.set('taArrangement', values.taArrangement)
       formData.set('apcDcNote', values.apcDcNote)
@@ -472,7 +503,7 @@ export function RequestForm({
               {submitted.ref}
             </p>
             <p className="mt-2 max-w-prose text-[13px] leading-relaxed text-ink-600">
-              The request now sits at Stage 1 ({isScholar ? 'Faculty Advisor' : 'Office'}).
+              The request now sits at Stage 1 ({stageOneLabel}).
               Do not leave campus until official sanction is recorded.
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
@@ -560,7 +591,7 @@ export function RequestForm({
           </div>
         ) : null}
 
-        {isScholar && !hasActivePrimaryAdvisor ? (
+        {isScholar && !isSupervised ? (
           <Notice tone="danger">
             No active primary Faculty Advisor is assigned to this scholar. Leave cannot be
             submitted until the CQST office assigns an advisor.
@@ -745,17 +776,38 @@ export function RequestForm({
           {values.taDutyHeld ? (
             <div className="grid gap-4 sm:grid-cols-2">
               <Field
-                id="taSupervisorName"
+                id="taSupervisorId"
                 label="TA Supervisor / Course Instructor"
                 error={issueFor('ta')}
+                hint="Chosen from the directory so their concurrence can be recorded."
                 required
               >
-                <Input
-                  id="taSupervisorName"
-                  value={values.taSupervisorName}
-                  onChange={(event) => set('taSupervisorName', event.target.value)}
+                <Select
+                  id="taSupervisorId"
+                  value={values.taSupervisorId}
                   invalid={Boolean(issueFor('ta'))}
-                />
+                  onChange={(event) => {
+                    const id = event.target.value
+                    const person = people.find((entry) => entry.id === id)
+                    setValues((curr) => ({
+                      ...curr,
+                      taSupervisorId: id,
+                      taSupervisorName: person?.fullName ?? '',
+                    }))
+                    setIssues((curr) => curr.filter((issue) => issue.field !== 'ta'))
+                  }}
+                  required
+                >
+                  <option value="">—</option>
+                  {people
+                    .filter((person) => person.id !== applicantId)
+                    .map((person) => (
+                      <option key={person.id} value={person.id}>
+                        {person.fullName}
+                        {person.roleTitle ? ` — ${person.roleTitle}` : ''}
+                      </option>
+                    ))}
+                </Select>
               </Field>
               <Field
                 id="taArrangement"
@@ -1033,15 +1085,25 @@ export function RequestForm({
             </p>
             <ol className="space-y-1 text-[12px] leading-relaxed text-ink-500">
               <li>
-                1. {isScholar ? 'Faculty Advisor recommends' : 'CQST Office verifies'}.
+                1.{' '}
+                {isProjectMember
+                  ? 'Project PI decides in one stage (final).'
+                  : isScholar
+                    ? 'Faculty Advisor recommends.'
+                    : 'CQST Office verifies.'}
               </li>
+              {!isProjectMember ? (
+                <li>
+                  2.{' '}
+                  {sanctioningAuthority === 'dean_academics'
+                    ? 'Chairperson endorses and forwards for Dean (Academics) sanction.'
+                    : 'Chairperson, CQST sanctions.'}
+                </li>
+              ) : null}
               <li>
-                2.{' '}
-                {sanctioningAuthority === 'dean_academics'
-                  ? 'Chairperson endorses and forwards for Dean (Academics) sanction.'
-                  : 'Chairperson, CQST sanctions.'}
+                {isProjectMember ? '2.' : '3.'} Official decision record &amp; QR seal
+                are generated immediately.
               </li>
-              <li>3. Official decision record &amp; QR seal are generated immediately.</li>
             </ol>
           </div>
         </div>

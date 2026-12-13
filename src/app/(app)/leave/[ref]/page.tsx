@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp } from '@/components/ui/stamp'
 import { CancelLeaveForm } from '@/components/leave/cancel-leave-form'
+import { ConcurrenceForm } from '@/components/leave/concurrence-form'
 import { OfficeLeaveControls } from '@/components/leave/office-controls'
 import { ResubmitForm } from '@/components/leave/resubmit-form'
 import { computeBridgeExemption } from '@/server/services/leave-policy'
@@ -30,14 +31,15 @@ import {
   getLeaveByRef,
   isFacultyApplicant,
   isProxyRequest,
+  leaveAuthorityRoute,
   listApprovals,
   listAttachments,
+  listConcurrences,
   namesFor,
   readApplicantMeta,
   readBalance,
 } from '@/components/leave/data'
 import { TimelineRail, type TimelineStep } from '@/components/leave/timeline-rail'
-import { hasAnyRole } from '@/lib/rbac'
 import { createClient } from '@/lib/supabase/server'
 import { pluralise } from '@/lib/utils'
 import { requirePageAccess } from '@/server/auth/guard'
@@ -77,11 +79,11 @@ export default async function LeaveDetailPage({
   const year =
     record.academicYear ?? academicYearFor(new Date(`${record.startsOn}T00:00:00Z`))
 
-  const [names, faculty, approvals, attachments, balance, applicantMeta] =
+  const [names, faculty, approvals, attachments, balance, applicantMeta, concurrences, taInchargeRpc] =
     await Promise.all([
       namesFor(
         supabase,
-        [record.applicantId, record.raisedBy, record.onBehalfOf].filter(
+        [record.applicantId, record.raisedBy, record.onBehalfOf, record.taSupervisorId].filter(
           (id): id is string => id !== null,
         ),
       ),
@@ -90,6 +92,8 @@ export default async function LeaveDetailPage({
       listAttachments(supabase, record.id),
       readBalance(supabase, record.applicantId, year),
       readApplicantMeta(record.applicantId),
+      listConcurrences(supabase, record.id),
+      supabase.rpc('is_ta_incharge', { p_user: session.id }),
     ])
 
   const approverNames = await namesFor(
@@ -108,7 +112,9 @@ export default async function LeaveDetailPage({
       : null
   const countsAgainstQuota = typeConfig ? typeConfig.countsAgainstQuota : true
 
-  const chain = chainFor(faculty)
+  const chain = chainFor(leaveAuthorityRoute(applicantMeta.roles))
+  const singleStage = leaveAuthorityRoute(applicantMeta.roles) === 'project_lead'
+  const applicantIsChair = applicantMeta.roles.includes('chair')
   const currentAttempt = approvals.filter(
     (approval) => approval.attempt === record.attempt,
   )
@@ -135,11 +141,15 @@ export default async function LeaveDetailPage({
     const decision = byStage.get(stage.stage)
     const label =
       stage.stage === 1
-        ? faculty
-          ? 'Office verification'
-          : 'Advisor recommendation'
+        ? stage.role === 'project'
+          ? 'Project PI — final decision'
+          : stage.role === 'office'
+            ? 'Office verification'
+            : 'Advisor recommendation'
         : record.sanctioningAuthority === 'dean_academics'
-          ? 'Chairperson endorsement (for Dean Academics)'
+          ? applicantIsChair
+            ? 'Institute sanction recorded (out of scope)'
+            : 'Chairperson endorsement (for Dean Academics)'
           : 'Chairperson sanction'
 
     if (decision) {
@@ -211,7 +221,28 @@ export default async function LeaveDetailPage({
   const mfaBlocked = canDecide && requiresMfaStepUp(session)
 
   const canManageLeave =
-    hasAnyRole(session.roles, ['office', 'chair', 'super_admin']) && !isApplicant
+    (session.isOrgOffice || session.isOrgChair || session.isSuperAdmin) && !isApplicant
+
+  // A returned proxy request may be corrected by the office that raised it
+  // (P1-4); the applicant still sees the same card for their own requests.
+  const canCorrectReturned =
+    record.status === 'returned' &&
+    session.status === 'active' &&
+    (isApplicant || (proxy && canManageLeave))
+
+  const taConcurrence =
+    concurrences.find((entry) => entry.kind === 'ta_supervisor') ?? null
+  const taSupervisorName = record.taSupervisorId
+    ? (names.get(record.taSupervisorId)?.fullName ?? record.taSupervisorName)
+    : record.taSupervisorName
+  const canRecordConcurrence =
+    record.taDutyHeld &&
+    !isApplicant &&
+    !taConcurrence &&
+    session.status === 'active' &&
+    (record.taSupervisorId === session.id ||
+      taInchargeRpc.data === true ||
+      canManageLeave)
 
   // The office may accept a bridge exemption that hinges on an academic
   // holiday rather than a weekend; the action loads the same calendar, so the
@@ -236,13 +267,15 @@ export default async function LeaveDetailPage({
   }
 
   const awaitingLabel =
-    record.currentStage === 1
-      ? record.status === 'advisor_review'
-        ? faculty
-          ? 'the office'
-          : 'the faculty advisor'
-        : 'the first approver'
-      : 'the Chairperson'
+    singleStage
+      ? 'the project PI'
+      : record.currentStage === 1
+        ? record.status === 'advisor_review'
+          ? faculty
+            ? 'the office'
+            : 'the faculty advisor'
+          : 'the first approver'
+        : 'the Chairperson'
 
   return (
     <div className="space-y-7">
@@ -348,13 +381,17 @@ export default async function LeaveDetailPage({
               <CardHeader>
                 <CardTitle className="text-base">Your decision</CardTitle>
                 <p className="text-[12px] text-ink-500">
-                  {record.currentStage === 2
-                    ? record.sanctioningAuthority === 'dean_academics'
-                      ? 'Chair endorsement for Dean (Academics) sanction.'
-                      : 'Final decision at the chair stage.'
-                    : faculty
-                      ? 'Verify your colleague’s leave for the Chairperson.'
-                      : 'Recommend or return it to your advisee.'}
+                  {singleStage
+                    ? 'Final decision by the project PI. This decision closes the request.'
+                    : record.currentStage === 2
+                      ? record.sanctioningAuthority === 'dean_academics'
+                        ? applicantIsChair
+                          ? 'Record the out-of-scope institute sanction; the Dean (Academics) is outside the platform.'
+                          : 'Chair endorsement for Dean (Academics) sanction.'
+                        : 'Final decision at the chair stage.'
+                      : faculty
+                        ? 'Verify your colleague’s leave for the Chairperson.'
+                        : 'Recommend or return it to your advisee.'}
                 </p>
               </CardHeader>
               <CardContent>
@@ -371,15 +408,19 @@ export default async function LeaveDetailPage({
                   <DecisionForm
                     requestId={record.id}
                     reference={record.ref ?? record.id}
-                    finalStage={record.currentStage === 2}
+                    finalStage={record.currentStage === 2 || singleStage}
                     approveLabel={
-                      record.currentStage === 2
-                        ? record.sanctioningAuthority === 'dean_academics'
-                          ? 'Endorse & forward'
-                          : undefined
-                        : faculty
-                          ? 'Verify for the chair'
-                          : 'Recommend'
+                      singleStage
+                        ? 'Approve — final'
+                        : record.currentStage === 2
+                          ? record.sanctioningAuthority === 'dean_academics'
+                            ? applicantIsChair
+                              ? 'Record institute sanction'
+                              : 'Endorse & forward'
+                            : undefined
+                          : faculty
+                            ? 'Verify for the chair'
+                            : 'Recommend'
                     }
                   />
                 )}
@@ -387,11 +428,15 @@ export default async function LeaveDetailPage({
             </Card>
           ) : null}
 
-          {isApplicant && session.status === 'active' && record.status === 'returned' ? (
+          {canCorrectReturned ? (
             <Card>
               <CardHeader>
                 <CardTitle className="text-base">{LEAVE_COPY.resubmitTitle}</CardTitle>
-                <p className="text-[12px] text-ink-500">{LEAVE_COPY.resubmitHint}</p>
+                <p className="text-[12px] text-ink-500">
+                  {isApplicant
+                    ? LEAVE_COPY.resubmitHint
+                    : 'The office raised this request. Correct it here and send it back to the first approver.'}
+                </p>
               </CardHeader>
               <CardContent>
                 <ResubmitForm
@@ -477,12 +522,22 @@ export default async function LeaveDetailPage({
                   value={applicantMeta.primaryAdvisorName}
                 />
               ) : null}
+              {applicantMeta.projectLeadName ? (
+                <DetailRow label="Project PI" value={applicantMeta.projectLeadName} />
+              ) : null}
               {applicantMeta.fundingSource ? (
                 <DetailRow label="Funding source" value={applicantMeta.fundingSource} />
               ) : null}
               <DetailRow
                 label="Sanctioning authority"
-                value={sanctioningAuthorityLabel(record.sanctioningAuthority)}
+                value={
+                  singleStage
+                    ? 'Project PI — final decision'
+                    : sanctioningAuthorityLabel(
+                        record.sanctioningAuthority,
+                        applicantIsChair,
+                      )
+                }
               />
               <DetailRow label="Raised" value={formatMoment(record.createdAt)} />
               <DetailRow label="Submitted" value={formatMoment(record.submittedAt)} />
@@ -552,6 +607,12 @@ export default async function LeaveDetailPage({
                 strong={!pendingHold && !usedHold}
               />
               <DetailRow label="This request" value={daysLabel(record.totalDays)} />
+              {record.exemptDays > 0 ? (
+                <DetailRow
+                  label="Weekend/holiday exemption"
+                  value={`${record.exemptDays} d`}
+                />
+              ) : null}
               {pendingHold ? (
                 <DetailRow
                   label="If withdrawn or refused"
@@ -577,6 +638,37 @@ export default async function LeaveDetailPage({
               </p>
             </CardContent>
           </Card>
+
+          {record.taDutyHeld ? (
+            <Card>
+              <CardHeader className="flex-row items-center justify-between">
+                <CardTitle className="text-base">TA concurrence</CardTitle>
+                <StatusStamp variant={taConcurrence ? 'neutral' : 'pending'}>
+                  {taConcurrence ? 'Recorded' : 'Pending'}
+                </StatusStamp>
+              </CardHeader>
+              <CardContent className="space-y-3 text-[12px] text-ink-600">
+                <p>
+                  {taSupervisorName
+                    ? `TA supervisor / incharge: ${taSupervisorName}.`
+                    : 'No named TA supervisor was resolved from the directory.'}
+                </p>
+                {taConcurrence ? (
+                  <p>
+                    {taConcurrence.decision === 'concur' ? 'Concurred' : 'Objected'} on{' '}
+                    {formatMoment(taConcurrence.recordedAt)}
+                    {taConcurrence.comments ? ` — “${taConcurrence.comments}”` : '.'}
+                  </p>
+                ) : (
+                  <p className="text-ink-500">
+                    Concurrence is recorded against the request; it is not a third approval
+                    stage and does not move the request.
+                  </p>
+                )}
+                {canRecordConcurrence ? <ConcurrenceForm requestId={record.id} /> : null}
+              </CardContent>
+            </Card>
+          ) : null}
 
           <Card>
             <CardHeader className="flex-row items-center justify-between">
@@ -630,6 +722,10 @@ export default async function LeaveDetailPage({
             <OfficeLeaveControls
               requestId={record.id}
               canGrantBridge={
+                (record.status === 'submitted' ||
+                  record.status === 'advisor_review' ||
+                  record.status === 'chair_review') &&
+                !record.officeExemptWeekends &&
                 computeBridgeExemption(
                   record.startsOn,
                   record.endsOn,

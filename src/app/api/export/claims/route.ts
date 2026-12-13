@@ -1,23 +1,45 @@
 import { z } from 'zod'
 
-import { hasAnyRole } from '@/lib/rbac'
-import { getSession } from '@/server/auth/session'
 import {
   buildClaimsExport,
   type ClaimExportResult,
   type ClaimExportRow,
 } from '@/server/actions/exports'
+import { exportErrorResponse, exportMetaHeaders } from '@/server/reports/export-guard'
+import {
+  currentQuarter,
+  ExportError,
+  exportTotalLabel,
+  quarterRange,
+  validateExportRange,
+  type ExportRange,
+} from '@/server/reports/export-safety'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/
+/**
+ * Claims and bills register export.
+ *
+ * The gate is inside `buildClaimsExport` (AAL2, seat/super-admin, org scope,
+ * range rules) because the builder is a `'use server'` endpoint in its own
+ * right. This handler only decides quarter-versus-custom range and lays out the
+ * SpreadsheetML.
+ */
 
 const paramsSchema = z.object({
-  quarter: z.string().regex(/^[1-4]$/, 'Quarter must be 1–4.').optional(),
-  year: z.string().regex(/^\d{4}$/, 'Year must be four digits.').optional(),
+  quarter: z
+    .string()
+    .regex(/^[1-4]$/, 'Quarter must be 1–4.')
+    .optional(),
+  year: z
+    .string()
+    .regex(/^\d{4}$/, 'Year must be four digits.')
+    .optional(),
   from: z.string().optional(),
   to: z.string().optional(),
+  /** Org code or id; only needed by a platform admin naming a tenant. */
+  org: z.string().trim().max(64).optional(),
 })
 
 const COLUMNS = [
@@ -34,12 +56,6 @@ const COLUMNS = [
   { header: 'Submitted', width: 125 },
   { header: 'Decided', width: 125 },
 ] as const
-
-function isIsoDate(value: string): boolean {
-  if (!DATE.test(value)) return false
-  const date = new Date(`${value}T00:00:00Z`)
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
-}
 
 function escapeXml(value: string): string {
   return value
@@ -80,16 +96,10 @@ function rowCells(row: ClaimExportRow): string {
   ].join('')
 }
 
-function workbookXml(args: {
-  rows: readonly ClaimExportRow[]
-  totalAmount: number
-  from: string
-  to: string
-}): string {
+function workbookXml(args: ClaimExportResult): string {
   const headerRow = COLUMNS.map((column) => textCell(column.header)).join('')
-  const totalLabel = `Total (${args.rows.length} record${args.rows.length === 1 ? '' : 's'})`
   const totalRow = [
-    textCell(totalLabel),
+    textCell(exportTotalLabel(args.meta)),
     ...Array.from({ length: 6 }, emptyCell),
     numberCell(args.totalAmount),
     ...Array.from({ length: 4 }, emptyCell),
@@ -105,8 +115,8 @@ function workbookXml(args: {
   xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
   xmlns:html="http://www.w3.org/TR/REC-html40">
   <DocumentProperties xmlns="urn:schemas-microsoft-com:office:office">
-    <Title>CQST Claims Register ${escapeXml(args.from)} to ${escapeXml(args.to)}</Title>
-    <Author>CQST Portal, IIT Mandi</Author>
+    <Title>${escapeXml(`${args.meta.orgCode} Claims Register ${args.from} to ${args.to}`)}</Title>
+    <Author>${escapeXml(`${args.meta.orgCode} Portal, IIT Mandi`)}</Author>
     <Created>${new Date().toISOString()}</Created>
   </DocumentProperties>
   <Styles>
@@ -138,49 +148,34 @@ function workbookXml(args: {
 </Workbook>`
 }
 
-function currentQuarter(): { quarter: number; year: number } {
-  const now = new Date()
-  return {
-    quarter: Math.floor(now.getUTCMonth() / 3) + 1,
-    year: now.getUTCFullYear(),
-  }
-}
+function requestedRange(params: z.infer<typeof paramsSchema>): {
+  range: ExportRange
+  fileLabel: string
+} {
+  const explicit = params.from !== undefined || params.to !== undefined
 
-function quarterRange(quarter: number, year: number): { from: string; to: string } {
-  const start = new Date(Date.UTC(year, (quarter - 1) * 3, 1))
-  const end = new Date(Date.UTC(year, quarter * 3, 0))
-  return {
-    from: start.toISOString().slice(0, 10),
-    to: end.toISOString().slice(0, 10),
+  if (explicit) {
+    if (!params.from || !params.to) {
+      throw new ExportError('Supply both "from" and "to" as YYYY-MM-DD dates.', 400)
+    }
+    const range = validateExportRange(params.from, params.to)
+    return { range, fileLabel: `${range.from}-to-${range.to}` }
   }
+
+  const fallback = currentQuarter()
+  const quarter = params.quarter ? Number(params.quarter) : fallback.quarter
+  const year = params.year ? Number(params.year) : fallback.year
+  return { range: quarterRange(quarter, year), fileLabel: `${year}-Q${quarter}` }
 }
 
 export async function GET(request: Request): Promise<Response> {
-  const session = await getSession()
-
-  if (!session) {
-    return new Response('Sign in to export the claims register.', { status: 401 })
-  }
-  if (session.status === 'blocked' || session.status === 'suspended') {
-    return new Response('This account cannot export records.', { status: 403 })
-  }
-  if (session.mfaRequired && session.aal !== 'aal2') {
-    return new Response('Complete two-factor authentication before exporting.', {
-      status: 403,
-    })
-  }
-  if (!hasAnyRole(session.roles, ['super_admin', 'chair', 'office'])) {
-    return new Response('Only the office, chair or a super admin may export bills.', {
-      status: 403,
-    })
-  }
-
   const url = new URL(request.url)
   const parsed = paramsSchema.safeParse({
     quarter: url.searchParams.get('quarter') ?? undefined,
     year: url.searchParams.get('year') ?? undefined,
     from: url.searchParams.get('from') ?? undefined,
     to: url.searchParams.get('to') ?? undefined,
+    org: url.searchParams.get('org') ?? undefined,
   })
 
   if (!parsed.success) {
@@ -189,46 +184,32 @@ export async function GET(request: Request): Promise<Response> {
     })
   }
 
-  const { quarter, year, from, to } = parsed.data
-  let range: { from: string; to: string }
-  let filename: string
-
-  if (from || to) {
-    if (!from || !to || !isIsoDate(from) || !isIsoDate(to)) {
-      return new Response('Supply both "from" and "to" as YYYY-MM-DD dates.', {
-        status: 400,
-      })
-    }
-    if (to < from) {
-      return new Response('"to" must be on or after "from".', { status: 400 })
-    }
-    range = { from, to }
-    filename = `cqst-claims-${from}-to-${to}.xls`
-  } else {
-    const defaults = currentQuarter()
-    const q = quarter ? Number(quarter) : defaults.quarter
-    const y = year ? Number(year) : defaults.year
-    range = quarterRange(q, y)
-    filename = `cqst-claims-${y}-Q${q}.xls`
+  let range: ExportRange
+  let fileLabel: string
+  try {
+    const resolved = requestedRange(parsed.data)
+    range = resolved.range
+    fileLabel = resolved.fileLabel
+  } catch (error) {
+    return exportErrorResponse(error, 'Invalid export range.')
   }
 
   let data: ClaimExportResult
   try {
-    data = await buildClaimsExport(range)
+    data = await buildClaimsExport({ ...range, org: parsed.data.org })
   } catch (error) {
-    console.error('claims export failed:', error instanceof Error ? error.message : error)
-    return new Response('The export could not be generated.', { status: 500 })
+    return exportErrorResponse(error, 'The claims register could not be generated.')
   }
 
-  const xml = workbookXml(data)
-
-  return new Response(xml, {
+  return new Response(workbookXml(data), {
     status: 200,
     headers: {
       'content-type': 'application/vnd.ms-excel; charset=utf-8',
-      'content-disposition': `attachment; filename="${filename}"`,
+      'content-disposition': `attachment; filename="cqst-claims-${fileLabel}.xls"`,
       'cache-control': 'private, no-store',
+      'x-content-type-options': 'nosniff',
       'x-robots-tag': 'noindex, nofollow',
+      ...exportMetaHeaders(data.meta),
     },
   })
 }

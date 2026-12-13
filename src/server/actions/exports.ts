@@ -1,24 +1,42 @@
 'use server'
 
-import { hasAnyRole, ROLES, roleLabel, type RoleKey } from '@/lib/rbac'
+import { ROLES, roleLabel, type RoleKey } from '@/lib/rbac'
 import { createAdminClient } from '@/lib/supabase/server'
 import { getSession } from '@/server/auth/session'
+import { auditExport, resolveExportScope } from '@/server/reports/export-guard'
+import {
+  buildExportMeta,
+  EXPORT_ROW_LIMIT,
+  ExportError,
+  validateExportRange,
+  type ExportMeta,
+} from '@/server/reports/export-safety'
 import type { LeaveStatus } from '@/types/database'
 
 /**
- * Data assembly for the quarterly leave register export.
+ * Data assembly for the register exports.
  *
- * The route that serves this (`/api/export/leave`) owns authentication and role
- * checks. This module only reads the rows and maps them into flat, Excel-friendly
- * shapes, using the service-role client because the export is already gated to
- * office/chair/super-admin at the route boundary.
+ * These are the only reads in the portal that leave the building as a file, so
+ * each builder owns its whole authority chain rather than trusting the route:
+ * this module is `'use server'`, which makes every exported async function a
+ * callable endpoint. A `POST` to the action id therefore meets the same AAL2,
+ * seat and org gate plus the same range validation the route applies.
+ *
+ * Every query is service role (the registers span other people's rows, which no
+ * policy shows the office as a whole) and therefore carries an explicit
+ * `org_id = <actor's org>` predicate. RLS cannot be the backstop here.
  */
 
-export interface LeaveExportRange {
+export interface ExportRequest {
   /** Inclusive ISO `YYYY-MM-DD`. */
-  from: string
+  from?: string | null
   /** Inclusive ISO `YYYY-MM-DD`. */
-  to: string
+  to?: string | null
+  /**
+   * Org code or id. Optional for a member (the active org is used); required
+   * only when a platform administrator with no membership names a tenant.
+   */
+  org?: string | null
 }
 
 export interface LeaveExportRow {
@@ -41,6 +59,30 @@ export interface LeaveExportResult {
   totalDays: number
   from: string
   to: string
+  meta: ExportMeta
+}
+
+export interface ClaimExportRow {
+  ref: string
+  claimant: string
+  roll: string
+  kind: string
+  scheme: string
+  title: string
+  incurredOn: string
+  amount: number
+  status: string
+  route: string
+  submitted: string
+  decided: string
+}
+
+export interface ClaimExportResult {
+  rows: ClaimExportRow[]
+  totalAmount: number
+  from: string
+  to: string
+  meta: ExportMeta
 }
 
 const STATUS_LABEL: Record<LeaveStatus, string> = {
@@ -126,44 +168,84 @@ function bestRole(rows: readonly RoleRow[]): RoleKey | null {
  * register for both quarters instead of silently falling outside both.
  */
 export async function buildLeaveExport(
-  range: LeaveExportRange,
+  input: ExportRequest | null,
 ): Promise<LeaveExportResult> {
-  // This is a `'use server'` module, so re-derive the caller rather than trust
-  // the route's check alone. Postgres is not involved (the query is service
-  // role), which makes the identity check here the authority for this read.
+  const request = input ?? {}
   const session = await getSession()
-  if (!session) {
-    throw new Error('Sign in to export the leave register.')
-  }
-  if (session.status === 'blocked' || session.status === 'suspended') {
-    throw new Error('This account cannot export records.')
-  }
-  if (!hasAnyRole(session.roles, ['super_admin', 'chair', 'office'])) {
-    throw new Error('Only the office, chair or a super admin may export leave records.')
-  }
+  const scope = await resolveExportScope(session, request.org)
+  const range = validateExportRange(request.from, request.to)
 
   const admin = createAdminClient()
 
-  const { data: requestRows, error } = await admin
+  const {
+    data: requestRows,
+    error,
+    count,
+  } = await admin
     .from('leave_requests')
     .select(
       'id, applicant_id, leave_type, starts_on, ends_on, total_days, status, submitted_at, decided_at',
+      { count: 'exact' },
     )
+    // 0045 added `org_id` after these curated row types were written, so the
+    // typed `.eq()` cannot name it yet. The predicate is the tenant boundary
+    // and must exist; `filter` takes the column as a string.
+    .filter('org_id', 'eq', scope.orgId)
     .lte('starts_on', range.to)
     .gte('ends_on', range.from)
     .order('starts_on', { ascending: true })
     .order('id', { ascending: true })
-    .limit(5000)
+    .limit(EXPORT_ROW_LIMIT)
     .overrideTypes<RequestRow[], { merge: false }>()
 
   if (error) {
-    throw new Error(error.message)
+    // Never return the database's own message: it names columns and constraints.
+    console.error('leave export query failed:', error.code ?? 'unknown', error.message)
+    throw new ExportError('The leave register could not be read.', 500)
   }
 
   const requests = requestRows ?? []
-  if (requests.length === 0) {
-    return { rows: [], totalDays: 0, from: range.from, to: range.to }
+  const meta = buildExportMeta({
+    orgId: scope.orgId,
+    orgCode: scope.orgCode,
+    from: range.from,
+    to: range.to,
+    rows: requests.length,
+    totalRows: count,
+  })
+
+  const rows = await mapLeaveRows(admin, requests, scope.orgId)
+
+  await auditExport(scope, {
+    action: 'export.leave',
+    format: 'spreadsheetml',
+    from: range.from,
+    to: range.to,
+    rows: rows.length,
+    totalRows: meta.totalRows,
+    truncated: meta.truncated,
+    limit: meta.limit,
+  })
+
+  const totalDays = rows.reduce((sum, row) => sum + row.days, 0)
+
+  return {
+    rows,
+    totalDays: Math.round(totalDays * 100) / 100,
+    from: range.from,
+    to: range.to,
+    meta,
   }
+}
+
+type AdminClient = ReturnType<typeof createAdminClient>
+
+async function mapLeaveRows(
+  admin: AdminClient,
+  requests: readonly RequestRow[],
+  orgId: string,
+): Promise<LeaveExportRow[]> {
+  if (requests.length === 0) return []
 
   const applicantIds = [...new Set(requests.map((row) => row.applicant_id))]
   const today = new Date().toISOString().slice(0, 10)
@@ -173,6 +255,7 @@ export async function buildLeaveExport(
       .from('profiles')
       .select('id, full_name, roll_number, role_title, department')
       .in('id', applicantIds)
+      .eq('org_id', orgId)
       .overrideTypes<ProfileRow[], { merge: false }>(),
     admin
       .from('user_roles')
@@ -223,6 +306,7 @@ export async function buildLeaveExport(
           .from('profiles')
           .select('id, full_name, roll_number, role_title, department')
           .in('id', advisorIds)
+          .eq('org_id', orgId)
           .overrideTypes<ProfileRow[], { merge: false }>()
       : { data: [] as ProfileRow[] }
 
@@ -240,9 +324,7 @@ export async function buildLeaveExport(
     const profile = profiles.get(request.applicant_id)
     const role = bestRole(rolesByUser.get(request.applicant_id) ?? [])
     const advisor = advisorsByStudent.get(request.applicant_id)
-    const programme =
-      profile?.role_title?.trim() ||
-      (role ? roleLabel(role) : '—')
+    const programme = profile?.role_title?.trim() || (role ? roleLabel(role) : '—')
 
     return {
       roll: profile?.roll_number ?? '—',
@@ -267,107 +349,129 @@ export async function buildLeaveExport(
       left.from.localeCompare(right.from),
   )
 
-  const totalDays = rows.reduce((sum, row) => sum + row.days, 0)
-
-  return {
-    rows,
-    totalDays: Math.round(totalDays * 100) / 100,
-    from: range.from,
-    to: range.to,
-  }
-}
-
-export interface ClaimExportRow {
-  ref: string
-  claimant: string
-  roll: string
-  kind: string
-  scheme: string
-  title: string
-  incurredOn: string
-  amount: number
-  status: string
-  route: string
-  submitted: string
-  decided: string
-}
-
-export interface ClaimExportResult {
-  rows: ClaimExportRow[]
-  totalAmount: number
-  from: string
-  to: string
+  return rows
 }
 
 export async function buildClaimsExport(
-  range: LeaveExportRange,
+  input: ExportRequest | null,
 ): Promise<ClaimExportResult> {
+  const request = input ?? {}
   const session = await getSession()
-  if (!session) {
-    throw new Error('Sign in to export the claims register.')
-  }
-  if (session.status === 'blocked' || session.status === 'suspended') {
-    throw new Error('This account cannot export records.')
-  }
-  if (!hasAnyRole(session.roles, ['super_admin', 'chair', 'office'])) {
-    throw new Error('Only the office, chair or a super admin may export bills and claims.')
-  }
+  const scope = await resolveExportScope(session, request.org)
+  const range = validateExportRange(request.from, request.to)
 
   const admin = createAdminClient()
 
-  const { data: claimRows, error } = await admin
+  const {
+    data: claimRows,
+    error,
+    count,
+  } = await admin
     .from('claims')
     .select(
       'id, ref, claimant_id, kind, scheme, title, incurred_on, total_amount, status, route, submitted_at, decided_at',
+      { count: 'exact' },
     )
+    // Same escape hatch as the leave register: `claims.org_id` is a 0045 column
+    // the curated row type does not carry yet.
+    .filter('org_id', 'eq', scope.orgId)
     .gte('incurred_on', range.from)
     .lte('incurred_on', range.to)
     .order('incurred_on', { ascending: true })
-    .limit(5000)
+    .order('id', { ascending: true })
+    .limit(EXPORT_ROW_LIMIT)
 
   if (error) {
-    throw new Error(error.message)
+    console.error('claims export query failed:', error.code ?? 'unknown', error.message)
+    throw new ExportError('The claims register could not be read.', 500)
   }
 
   const claims = claimRows ?? []
-  if (claims.length === 0) {
-    return { rows: [], totalAmount: 0, from: range.from, to: range.to }
-  }
-
-  const claimantIds = [...new Set(claims.map((c) => c.claimant_id))]
-  const { data: profileRows } = await admin
-    .from('profiles')
-    .select('id, full_name, roll_number')
-    .in('id', claimantIds)
-
-  const profiles = new Map<string, { full_name: string; roll_number: string | null }>()
-  for (const p of profileRows ?? []) {
-    profiles.set(p.id, { full_name: p.full_name, roll_number: p.roll_number })
-  }
-
-  const rows: ClaimExportRow[] = claims.map((c) => {
-    const person = profiles.get(c.claimant_id)
-    return {
-      ref: c.ref ?? c.id.slice(0, 8),
-      claimant: person?.full_name ?? '—',
-      roll: person?.roll_number ?? '—',
-      kind: c.kind === 'contingency' ? 'Contingency' : 'Bill',
-      scheme: c.scheme ?? '—',
-      title: c.title,
-      incurredOn: c.incurred_on,
-      amount: Number(c.total_amount),
-      status: c.status,
-      route: c.route,
-      submitted: timestampLabel(c.submitted_at),
-      decided: timestampLabel(c.decided_at),
-    }
+  const meta = buildExportMeta({
+    orgId: scope.orgId,
+    orgCode: scope.orgCode,
+    from: range.from,
+    to: range.to,
+    rows: claims.length,
+    totalRows: count,
   })
 
-  const totalAmount = rows.reduce((sum, r) => sum + r.amount, 0)
+  const rows = await mapClaimRows(admin, claims, scope.orgId)
+
+  await auditExport(scope, {
+    action: 'export.claims',
+    format: 'spreadsheetml',
+    from: range.from,
+    to: range.to,
+    rows: rows.length,
+    totalRows: meta.totalRows,
+    truncated: meta.truncated,
+    limit: meta.limit,
+  })
+
+  const totalAmount = rows.reduce((sum, row) => sum + row.amount, 0)
+
   return {
     rows,
     totalAmount: Math.round(totalAmount * 100) / 100,
     from: range.from,
     to: range.to,
+    meta,
   }
+}
+
+interface ClaimRow {
+  id: string
+  ref: string | null
+  claimant_id: string
+  kind: string
+  scheme: string | null
+  title: string
+  incurred_on: string
+  total_amount: number
+  status: string
+  route: string
+  submitted_at: string | null
+  decided_at: string | null
+}
+
+async function mapClaimRows(
+  admin: AdminClient,
+  claims: readonly ClaimRow[],
+  orgId: string,
+): Promise<ClaimExportRow[]> {
+  if (claims.length === 0) return []
+
+  const claimantIds = [...new Set(claims.map((claim) => claim.claimant_id))]
+  const { data: profileRows } = await admin
+    .from('profiles')
+    .select('id, full_name, roll_number')
+    .in('id', claimantIds)
+    .eq('org_id', orgId)
+
+  const profiles = new Map<string, { full_name: string; roll_number: string | null }>()
+  for (const profile of profileRows ?? []) {
+    profiles.set(profile.id, {
+      full_name: profile.full_name,
+      roll_number: profile.roll_number,
+    })
+  }
+
+  return claims.map((claim) => {
+    const person = profiles.get(claim.claimant_id)
+    return {
+      ref: claim.ref ?? claim.id.slice(0, 8),
+      claimant: person?.full_name ?? '—',
+      roll: person?.roll_number ?? '—',
+      kind: claim.kind === 'contingency' ? 'Contingency' : 'Bill',
+      scheme: claim.scheme ?? '—',
+      title: claim.title,
+      incurredOn: claim.incurred_on,
+      amount: Number(claim.total_amount),
+      status: claim.status,
+      route: claim.route,
+      submitted: timestampLabel(claim.submitted_at),
+      decided: timestampLabel(claim.decided_at),
+    }
+  })
 }
