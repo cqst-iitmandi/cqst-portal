@@ -2,7 +2,7 @@
 
 Status: **plan plus implementation and snapshot.** The audit below is unchanged.
 Section 8 records what shipped on `fix/deep-audit-p0` - the generator, the
-`supabase/baseline/` snapshot at head `0077`, the static checks and this
+`supabase/baseline/` snapshot at head `0082`, the static checks and this
 documentation. No existing migration was edited, renamed, renumbered or deleted
 for this work.
 
@@ -944,9 +944,9 @@ two competing schemas.
 - `migration repair` is only for a database that has just been built from the
   baseline; it must never be used to hide a failed apply on an existing one.
 
-### 8.7 The snapshot is generated (head `0077`)
+### 8.7 The snapshot is generated (head `0082`)
 
-The cut rule in §3.5 is met: `bae308c` froze the tree at head `0077`, and
+The cut rule in §3.5 is met: `d7706e8` froze the tree at head `0082`, and
 `node scripts/build-baseline.mjs --generate` produced
 `supabase/baseline/0001_schema.sql`, `0002_seed_reference.sql` and
 `MANIFEST.json` from a throwaway database on the same cluster. The generated
@@ -954,9 +954,9 @@ baseline was applied to a second empty database and reproduced the chain:
 
 | Measure | Chain | Baseline |
 | --- | --- | --- |
-| `public` tables | 94 | 94 |
-| policies | 317 | 317 |
-| `app` + `public` functions | 482 | 482 |
+| `public` tables | 100 | 100 |
+| policies | 344 | 344 |
+| `app` + `public` functions | 496 | 496 |
 | rooms | 2 | 2 |
 | `org_units` with `code = 'CQST'` | 1 | 1 |
 | roles / leave types / settings / flags | 15 / 10 / 30 / 10 | 15 / 10 / 30 / 10 |
@@ -1100,3 +1100,4 @@ user_roles_one_chair` (`0043:1002`), `index org_units_active_idx` (`0045:69`,
 `app.guard_hall_booking_room_block` (`0015:2042`),
 `app.guard_announcement_fields` (`0015:2206`),
 `app.is_advisor_delegate_for` (`0015:156`).
+

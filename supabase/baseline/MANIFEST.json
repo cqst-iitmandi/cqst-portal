@@ -1,18 +1,18 @@
 {
   "generatedBy": "scripts/build-baseline.mjs",
-  "generatedAt": "2026-12-13T20:48:06.700Z",
-  "head": "0077",
-  "headFile": "0077_public_meeting_rpcs.sql",
-  "migrationCount": 74,
+  "generatedAt": "2026-12-14T07:58:37.150Z",
+  "head": "0082",
+  "headFile": "0082_chat_channel_creator_visibility.sql",
+  "migrationCount": 79,
   "seedApplied": true,
   "census": {
-    "tables": 94,
-    "policies": 317,
-    "functions": 482,
+    "tables": 100,
+    "policies": 344,
+    "functions": 496,
     "rooms": 2,
     "cqstOrgs": 1,
     "roles": 15,
-    "head": "0077",
+    "head": "0082",
     "unguardedTables": [],
     "missingRoles": []
   },
@@ -90,7 +90,12 @@
     "0074": "1ec746fff4ab",
     "0075": "afc9593cea18",
     "0076": "67701032f83a",
-    "0077": "4dc5a16f44a3"
+    "0077": "4dc5a16f44a3",
+    "0078": "476d38cfbc18",
+    "0079": "10ca56e1c419",
+    "0080": "d6ed7323fd3e",
+    "0081": "041d369194e0",
+    "0082": "4647e2e0fd0e"
   },
   "files": [
     "0001_schema.sql",

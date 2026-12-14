@@ -1,9 +1,8 @@
 # `supabase/baseline/` — squashed schema for fresh installs
 
-**Status: generated at head `0077`** (commit `bae308c`). `0001_schema.sql`,
+**Status: generated at head `0082`** (commit `d7706e8`). `0001_schema.sql`,
 `0002_seed_reference.sql` and `MANIFEST.json` are committed; the baseline was
-applied to a second empty database and reproduced the chain exactly (94 tables,
-317 policies, 482 functions). The snapshot may only be cut from a **frozen,
+applied to a second empty database and reproduced the chain exactly (100 tables, 344 policies, 496 functions). The snapshot may only be cut from a **frozen,
 committed** migration head ([MIGRATION_CLEANUP.md](../../docs/MIGRATION_CLEANUP.md)
 §3.5); `--check` now fails on head drift. Regenerate only after a new commit.
 
@@ -146,3 +145,4 @@ empty database, reproduced the chain exactly:
 The snapshot was not committed because the head was still moving; regenerate it
 when the head is frozen and commit `0001_schema.sql`, `0002_seed_reference.sql`
 and `MANIFEST.json` together.
+

@@ -19,7 +19,7 @@ create extension if not exists pg_trgm    with schema public;
 -- PostgreSQL database dump
 --
 
-\restrict LZP9vDfIcmKGplHjyGaATZc6zDuQBgIMnuwwSMF8Cl0i22YFfFTAHTNWjTNcj9C
+\restrict bwUwFTIen38Z8evB3NzcPeAtKyCdiC5Ysmn0pxs7mB45ul7bU1GfxxOlC35JeEj
 
 -- Dumped from database version 15.20
 -- Dumped by pg_dump version 15.20
@@ -708,15 +708,36 @@ CREATE FUNCTION app.can_manage_chat_channel(p_channel uuid) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public', 'extensions', 'pg_temp'
     AS $$
-  select app.is_member()
+  select app.can_access_portal()
      and exists (
-       select 1 from public.chat_channels c
+       select 1
+       from public.chat_channels c
        where c.id = p_channel
+         and c.org_id is not null
          and (
-           c.created_by = auth.uid()
-           or app.has_role('super_admin')
-           or app.is_org_office(c.org_id)
-           or app.is_org_chair(c.org_id)
+           app.has_role('super_admin')
+           or (
+             app.is_org_member(c.org_id)
+             and (
+               exists (
+                 select 1
+                 from public.chat_channel_members m
+                 where m.channel_id = c.id
+                   and m.user_id = auth.uid()
+                   and m.role = 'owner'
+               )
+               or (
+                 c.team_id is not null
+                 and exists (
+                   select 1
+                   from public.chat_team_members tm
+                   where tm.team_id = c.team_id
+                     and tm.user_id = auth.uid()
+                     and tm.role = 'owner'
+                 )
+               )
+             )
+           )
          )
      );
 $$;
@@ -726,7 +747,7 @@ $$;
 -- Name: FUNCTION can_manage_chat_channel(p_channel uuid); Type: COMMENT; Schema: app; Owner: -
 --
 
-COMMENT ON FUNCTION app.can_manage_chat_channel(p_channel uuid) IS 'The channel owner or the live office/chair seat in the channel org (0070).';
+COMMENT ON FUNCTION app.can_manage_chat_channel(p_channel uuid) IS 'The channel owner, the team owner, or the platform super_admin. Office/chair seats get no blanket access to private conversations (0078).';
 
 
 --
@@ -834,6 +855,31 @@ COMMENT ON FUNCTION app.can_manage_ta() IS 'Office/chair may allocate, edit and 
 
 
 --
+-- Name: can_post_chat_channel(uuid); Type: FUNCTION; Schema: app; Owner: -
+--
+
+CREATE FUNCTION app.can_post_chat_channel(p_channel uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'extensions', 'pg_temp'
+    AS $$
+  select app.can_view_chat_channel(p_channel)
+     and exists (
+       select 1
+       from public.chat_channels c
+       where c.id = p_channel
+         and c.archived_at is null
+     );
+$$;
+
+
+--
+-- Name: FUNCTION can_post_chat_channel(p_channel uuid); Type: COMMENT; Schema: app; Owner: -
+--
+
+COMMENT ON FUNCTION app.can_post_chat_channel(p_channel uuid) IS 'Can view the channel and it is not archived (0078).';
+
+
+--
 -- Name: can_view_announcement(uuid); Type: FUNCTION; Schema: app; Owner: -
 --
 
@@ -925,32 +971,38 @@ CREATE FUNCTION app.can_view_chat_channel(p_channel uuid) RETURNS boolean
        select 1
        from public.chat_channels c
        where c.id = p_channel
+         and c.org_id is not null
+         and app.is_org_member(c.org_id)
          and (
+           -- The creator always sees the conversation they just opened.
            c.created_by = auth.uid()
-           or app.has_role('super_admin')
+           -- An explicit channel membership always grants the read
+           -- (DMs, group DMs and private channels depend on it).
            or exists (
-             select 1 from public.chat_channel_members m
-             where m.channel_id = c.id and m.user_id = auth.uid()
+             select 1
+             from public.chat_channel_members m
+             where m.channel_id = c.id
+               and m.user_id = auth.uid()
            )
+           -- A standard channel is open to its team, and to the whole org when
+           -- the team is public.
            or (
-             c.group_id is not null
+             c.kind = 'standard'
+             and c.team_id is not null
              and (
                exists (
-                 select 1 from public.profiles p
-                 where p.id = auth.uid() and p.group_id = c.group_id
+                 select 1
+                 from public.chat_team_members tm
+                 where tm.team_id = c.team_id
+                   and tm.user_id = auth.uid()
                )
                or exists (
-                 select 1 from public.prof_groups pg
-                 where pg.id = c.group_id and pg.advisor_id = auth.uid()
+                 select 1
+                 from public.chat_teams t
+                 where t.id = c.team_id
+                   and t.org_id = c.org_id
+                   and t.visibility = 'public'
                )
-             )
-           )
-           or (
-             c.channel_type = 'support'
-             and (
-               app.has_role('resources_manager')
-               or app.is_org_office(c.org_id)
-               or app.is_org_chair(c.org_id)
              )
            )
          )
@@ -962,7 +1014,67 @@ $$;
 -- Name: FUNCTION can_view_chat_channel(p_channel uuid); Type: COMMENT; Schema: app; Owner: -
 --
 
-COMMENT ON FUNCTION app.can_view_chat_channel(p_channel uuid) IS 'A channel member/owner, a group member, or the live seat on a support channel in the channel org (0070).';
+COMMENT ON FUNCTION app.can_view_chat_channel(p_channel uuid) IS 'Channel visibility: creator, explicit member, team member, or public team in the same org (0082).';
+
+
+--
+-- Name: can_view_chat_message(uuid); Type: FUNCTION; Schema: app; Owner: -
+--
+
+CREATE FUNCTION app.can_view_chat_message(p_message uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'extensions', 'pg_temp'
+    AS $$
+  select exists (
+    select 1
+    from public.chat_messages m
+    where m.id = p_message
+      and app.can_view_chat_channel(m.channel_id)
+  );
+$$;
+
+
+--
+-- Name: FUNCTION can_view_chat_message(p_message uuid); Type: COMMENT; Schema: app; Owner: -
+--
+
+COMMENT ON FUNCTION app.can_view_chat_message(p_message uuid) IS 'The message belongs to a channel the caller can view (0078).';
+
+
+--
+-- Name: can_view_chat_team(uuid); Type: FUNCTION; Schema: app; Owner: -
+--
+
+CREATE FUNCTION app.can_view_chat_team(p_team uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'extensions', 'pg_temp'
+    AS $$
+  select exists (
+    select 1
+    from public.chat_teams t
+    where t.id = p_team
+      and (
+        -- The platform super_admin is the matrix's stated exception.
+        app.has_role('super_admin')
+        or (
+          t.org_id is not null
+          and app.can_access_portal()
+          and app.is_org_member(t.org_id)
+          and (
+            t.visibility = 'public'
+            or app.chat_team_role(t.id) is not null
+          )
+        )
+      )
+  );
+$$;
+
+
+--
+-- Name: FUNCTION can_view_chat_team(p_team uuid); Type: COMMENT; Schema: app; Owner: -
+--
+
+COMMENT ON FUNCTION app.can_view_chat_team(p_team uuid) IS 'A public team in the caller''s org, a team the caller belongs to, or the platform super_admin (0078).';
 
 
 --
@@ -1293,20 +1405,230 @@ COMMENT ON FUNCTION app.cancel_meeting(p_meeting_id uuid) IS 'Cancels a schedule
 
 
 --
+-- Name: chat_channel_from_path(text); Type: FUNCTION; Schema: app; Owner: -
+--
+
+CREATE FUNCTION app.chat_channel_from_path(p_name text) RETURNS uuid
+    LANGUAGE plpgsql IMMUTABLE
+    SET search_path TO 'public', 'extensions', 'pg_temp'
+    AS $_$
+declare
+  v text;
+  v_seg text;
+begin
+  if p_name is null then
+    return null;
+  end if;
+
+  v := btrim(p_name, '/');
+  if v like 'chat/%' then
+    v := substr(v, 6);
+  end if;
+
+  v_seg := split_part(v, '/', 1);
+
+  if v_seg ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+    return v_seg::uuid;
+  end if;
+
+  return null;
+exception
+  when others then
+    return null;
+end;
+$_$;
+
+
+--
+-- Name: FUNCTION chat_channel_from_path(p_name text); Type: COMMENT; Schema: app; Owner: -
+--
+
+COMMENT ON FUNCTION app.chat_channel_from_path(p_name text) IS 'The channel uuid in a `chat` bucket object name, or NULL when the path is not shaped like chat/<channel-uuid>/<uuid>-<name> (0078).';
+
+
+--
 -- Name: chat_creator_membership(); Type: FUNCTION; Schema: app; Owner: -
 --
 
 CREATE FUNCTION app.chat_creator_membership() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
+    SET search_path TO 'public', 'extensions', 'pg_temp'
     AS $$
 begin
-  insert into public.chat_channel_members (channel_id, user_id, added_by)
-  values (new.id, new.created_by, new.created_by)
+  if new.created_by is null then
+    return new;
+  end if;
+
+  insert into public.chat_channel_members (channel_id, user_id, added_by, org_id, role)
+  values (
+    new.id,
+    new.created_by,
+    new.created_by,
+    new.org_id,
+    case when new.kind in ('dm', 'group_dm') then 'member' else 'owner' end
+  )
   on conflict (channel_id, user_id) do nothing;
+
   return new;
 end;
 $$;
+
+
+--
+-- Name: chat_dm_key(uuid); Type: FUNCTION; Schema: app; Owner: -
+--
+
+CREATE FUNCTION app.chat_dm_key(p_channel uuid) RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'extensions', 'pg_temp'
+    AS $$
+  select case
+    when c.kind not in ('dm', 'group_dm') then null
+    else (
+      select case
+        when count(*) = 0 then null
+        else 'dm:' || string_agg(m.user_id::text, ',' order by m.user_id::text)
+      end
+      from public.chat_channel_members m
+      where m.channel_id = c.id
+    )
+  end
+  from public.chat_channels c
+  where c.id = p_channel;
+$$;
+
+
+--
+-- Name: FUNCTION chat_dm_key(p_channel uuid); Type: COMMENT; Schema: app; Owner: -
+--
+
+COMMENT ON FUNCTION app.chat_dm_key(p_channel uuid) IS 'Canonical dm:<sorted member ids> for a direct conversation, NULL otherwise (0080).';
+
+
+--
+-- Name: chat_dm_key_sync(); Type: FUNCTION; Schema: app; Owner: -
+--
+
+CREATE FUNCTION app.chat_dm_key_sync() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'extensions', 'pg_temp'
+    AS $$
+declare
+  v_channel uuid;
+  v_key     text;
+begin
+  v_channel := case tg_op when 'DELETE' then old.channel_id else new.channel_id end;
+  v_key := app.chat_dm_key(v_channel);
+
+  update public.chat_channels
+     set dm_key = v_key
+   where id = v_channel
+     and dm_key is distinct from v_key;
+
+  return case tg_op when 'DELETE' then old else new end;
+end;
+$$;
+
+
+--
+-- Name: chat_message_reply_stats(); Type: FUNCTION; Schema: app; Owner: -
+--
+
+CREATE FUNCTION app.chat_message_reply_stats() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'extensions', 'pg_temp'
+    AS $$
+begin
+  if tg_op = 'INSERT' then
+    update public.chat_channels
+       set last_message_at = greatest(coalesce(last_message_at, new.created_at), new.created_at)
+     where id = new.channel_id;
+
+    if new.parent_id is not null and new.deleted_at is null then
+      update public.chat_messages
+         set reply_count = reply_count + 1,
+             last_reply_at = greatest(coalesce(last_reply_at, new.created_at), new.created_at)
+       where id = new.parent_id;
+    end if;
+
+    return new;
+  end if;
+
+  if tg_op = 'UPDATE' and new.parent_id is not null then
+    if old.deleted_at is null and new.deleted_at is not null then
+      update public.chat_messages
+         set reply_count = greatest(reply_count - 1, 0)
+       where id = new.parent_id;
+    elsif old.deleted_at is not null and new.deleted_at is null then
+      update public.chat_messages
+         set reply_count = reply_count + 1
+       where id = new.parent_id;
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+
+--
+-- Name: chat_team_role(uuid); Type: FUNCTION; Schema: app; Owner: -
+--
+
+CREATE FUNCTION app.chat_team_role(p_team uuid) RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'extensions', 'pg_temp'
+    AS $$
+  select m.role
+  from public.chat_team_members m
+  where m.team_id = p_team
+    and m.user_id = auth.uid()
+  limit 1;
+$$;
+
+
+--
+-- Name: FUNCTION chat_team_role(p_team uuid); Type: COMMENT; Schema: app; Owner: -
+--
+
+COMMENT ON FUNCTION app.chat_team_role(p_team uuid) IS 'owner/member for the caller in the team, or NULL (0078).';
+
+
+--
+-- Name: chat_unread_count(uuid); Type: FUNCTION; Schema: app; Owner: -
+--
+
+CREATE FUNCTION app.chat_unread_count(p_channel uuid) RETURNS integer
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'extensions', 'pg_temp'
+    AS $$
+  select case
+    when not app.can_view_chat_channel(p_channel) then 0
+    else (
+      select count(*)::integer
+      from public.chat_messages m
+      where m.channel_id = p_channel
+        and m.deleted_at is null
+        and m.sender_id <> auth.uid()
+        and m.created_at > coalesce(
+          (
+            select cm.last_read_at
+            from public.chat_channel_members cm
+            where cm.channel_id = p_channel
+              and cm.user_id = auth.uid()
+          ),
+          (select c.created_at from public.chat_channels c where c.id = p_channel)
+        )
+    )
+  end;
+$$;
+
+
+--
+-- Name: FUNCTION chat_unread_count(p_channel uuid); Type: COMMENT; Schema: app; Owner: -
+--
+
+COMMENT ON FUNCTION app.chat_unread_count(p_channel uuid) IS 'Messages after the caller''s last_read_at, excluding their own and deleted rows; 0 when the channel is not visible (0078).';
 
 
 --
@@ -2017,6 +2339,151 @@ begin
     raise exception 'audit_log.org_id is immutable'
       using errcode = '42501';
   end if;
+  return new;
+end;
+$$;
+
+
+--
+-- Name: guard_chat_channel_member_update(); Type: FUNCTION; Schema: app; Owner: -
+--
+
+CREATE FUNCTION app.guard_chat_channel_member_update() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'extensions', 'pg_temp'
+    AS $$
+begin
+  -- The service role / migration / seed path has no JWT and is trusted.
+  if auth.uid() is null then
+    return new;
+  end if;
+
+  if new.id is distinct from old.id
+     or new.channel_id is distinct from old.channel_id
+     or new.user_id is distinct from old.user_id
+     or new.org_id is distinct from old.org_id
+     or new.created_at is distinct from old.created_at then
+    raise exception 'A channel membership''s identity is immutable'
+      using errcode = '42501';
+  end if;
+
+  if old.user_id = auth.uid()
+     and not app.can_manage_chat_channel(old.channel_id)
+     and new.role is distinct from old.role then
+    raise exception 'Only a channel manager may change a role'
+      using errcode = '42501';
+  end if;
+
+  return new;
+end;
+$$;
+
+
+--
+-- Name: guard_chat_channel_update(); Type: FUNCTION; Schema: app; Owner: -
+--
+
+CREATE FUNCTION app.guard_chat_channel_update() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'extensions', 'pg_temp'
+    AS $$
+begin
+  -- The service role / migration / seed path has no JWT and is trusted.
+  if auth.uid() is null then
+    return new;
+  end if;
+
+  if (new.team_id is distinct from old.team_id or new.kind is distinct from old.kind)
+     and not app.has_role('super_admin') then
+    raise exception 'A channel''s team and kind are immutable'
+      using errcode = '42501';
+  end if;
+
+  return new;
+end;
+$$;
+
+
+--
+-- Name: guard_chat_dm_key(); Type: FUNCTION; Schema: app; Owner: -
+--
+
+CREATE FUNCTION app.guard_chat_dm_key() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'extensions', 'pg_temp'
+    AS $$
+begin
+  if tg_op = 'INSERT' then
+    new.dm_key := null;
+    return new;
+  end if;
+
+  new.dm_key := app.chat_dm_key(new.id);
+  return new;
+end;
+$$;
+
+
+--
+-- Name: guard_chat_message_update(); Type: FUNCTION; Schema: app; Owner: -
+--
+
+CREATE FUNCTION app.guard_chat_message_update() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'extensions', 'pg_temp'
+    AS $$
+begin
+  -- The service role / migration / seed path has no JWT and is trusted.
+  if auth.uid() is null then
+    return new;
+  end if;
+
+  if new.id is distinct from old.id
+     or new.channel_id is distinct from old.channel_id
+     or new.sender_id is distinct from old.sender_id
+     or new.org_id is distinct from old.org_id
+     or new.parent_id is distinct from old.parent_id
+     or new.created_at is distinct from old.created_at
+     or new.kind is distinct from old.kind then
+    raise exception 'A message''s identity, channel and kind are immutable'
+      using errcode = '42501';
+  end if;
+
+  if old.deleted_at is not null and new.deleted_at is null then
+    raise exception 'A deleted message cannot be restored'
+      using errcode = '42501';
+  end if;
+
+  -- A stats-only update (reply_count/last_reply_at) is the reply trigger's own
+  -- write; content and deletion stamps are untouched.
+  if new.body is not distinct from old.body
+     and new.subject is not distinct from old.subject
+     and new.importance is not distinct from old.importance
+     and new.edited_at is not distinct from old.edited_at
+     and new.deleted_at is not distinct from old.deleted_at then
+    return new;
+  end if;
+
+  if auth.uid() is not null and old.sender_id = auth.uid() then
+    if not app.can_manage_chat_channel(old.channel_id) then
+      -- The author may edit the body/subject/importance and stamp edited_at;
+      -- removing the message is a separate (manager) operation.
+      if new.deleted_at is distinct from old.deleted_at then
+        raise exception 'Use the delete action to remove a message'
+          using errcode = '42501';
+      end if;
+    end if;
+  elsif auth.uid() is not null and app.can_manage_chat_channel(old.channel_id) then
+    -- A manager may only soft-delete; an edit stays the author's.
+    if new.body is distinct from old.body
+       or new.subject is distinct from old.subject
+       or new.importance is distinct from old.importance
+       or new.edited_at is distinct from old.edited_at then
+      raise exception 'A channel manager may remove a message but not rewrite it'
+        using errcode = '42501';
+    end if;
+  end if;
+
   return new;
 end;
 $$;
@@ -6576,6 +7043,25 @@ COMMENT ON FUNCTION public.cancel_meeting(p_meeting_id uuid) IS 'PostgREST-facin
 
 
 --
+-- Name: chat_unread_count(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.chat_unread_count(p_channel uuid) RETURNS integer
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'app', 'extensions', 'pg_temp'
+    AS $$
+  select app.chat_unread_count(p_channel);
+$$;
+
+
+--
+-- Name: FUNCTION chat_unread_count(p_channel uuid); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.chat_unread_count(p_channel uuid) IS 'PostgREST-facing wrapper for app.chat_unread_count (0080).';
+
+
+--
 -- Name: claim_window_open(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -9166,6 +9652,29 @@ ALTER TABLE ONLY public.calendar_subscriptions FORCE ROW LEVEL SECURITY;
 
 
 --
+-- Name: chat_attachments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_attachments (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    message_id uuid NOT NULL,
+    org_id uuid DEFAULT COALESCE(app.active_org_id(), app.default_org_id()) NOT NULL,
+    storage_path text NOT NULL,
+    file_name text NOT NULL,
+    mime_type text NOT NULL,
+    size_bytes bigint NOT NULL,
+    uploaded_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_attachments_file_name_check CHECK (((char_length(file_name) >= 1) AND (char_length(file_name) <= 255))),
+    CONSTRAINT chat_attachments_mime_type_check CHECK (((char_length(mime_type) >= 3) AND (char_length(mime_type) <= 160))),
+    CONSTRAINT chat_attachments_size_bytes_check CHECK (((size_bytes >= 0) AND (size_bytes <= 10485760))),
+    CONSTRAINT chat_attachments_storage_path_check CHECK (((char_length(btrim(storage_path)) >= 1) AND (char_length(btrim(storage_path)) <= 1024)))
+);
+
+ALTER TABLE ONLY public.chat_attachments FORCE ROW LEVEL SECURITY;
+
+
+--
 -- Name: chat_channel_members; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -9175,7 +9684,11 @@ CREATE TABLE public.chat_channel_members (
     user_id uuid NOT NULL,
     added_by uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    org_id uuid DEFAULT COALESCE(app.active_org_id(), app.default_org_id())
+    org_id uuid DEFAULT COALESCE(app.active_org_id(), app.default_org_id()),
+    role text DEFAULT 'member'::text NOT NULL,
+    last_read_at timestamp with time zone DEFAULT now(),
+    muted_until timestamp with time zone,
+    CONSTRAINT chat_channel_members_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'member'::text])))
 );
 
 ALTER TABLE ONLY public.chat_channel_members FORCE ROW LEVEL SECURITY;
@@ -9187,20 +9700,47 @@ ALTER TABLE ONLY public.chat_channel_members FORCE ROW LEVEL SECURITY;
 
 CREATE TABLE public.chat_channels (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
-    channel_type text DEFAULT 'group'::text NOT NULL,
-    name text NOT NULL,
+    name text,
     description text,
     group_id uuid,
-    whatsapp_group_link text,
-    whatsapp_number text,
-    created_by uuid NOT NULL,
+    created_by uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     org_id uuid DEFAULT COALESCE(app.active_org_id(), app.default_org_id()),
-    CONSTRAINT chat_channels_channel_type_check CHECK ((channel_type = ANY (ARRAY['group'::text, 'whatsapp_bridge'::text, 'support'::text, 'direct'::text]))),
-    CONSTRAINT chat_channels_name_check CHECK (((char_length(TRIM(BOTH FROM name)) >= 2) AND (char_length(name) <= 160)))
+    team_id uuid,
+    kind text DEFAULT 'standard'::text NOT NULL,
+    topic text,
+    archived_at timestamp with time zone,
+    last_message_at timestamp with time zone,
+    dm_key text,
+    CONSTRAINT chat_channels_dm_key_check CHECK (((dm_key IS NULL) OR (kind = ANY (ARRAY['dm'::text, 'group_dm'::text])))),
+    CONSTRAINT chat_channels_kind_check CHECK ((kind = ANY (ARRAY['standard'::text, 'private'::text, 'dm'::text, 'group_dm'::text]))),
+    CONSTRAINT chat_channels_kind_name_check CHECK (((kind = ANY (ARRAY['dm'::text, 'group_dm'::text])) OR (name IS NOT NULL))),
+    CONSTRAINT chat_channels_name_check CHECK (((name IS NULL) OR ((char_length(btrim(name)) >= 2) AND (char_length(btrim(name)) <= 160)))),
+    CONSTRAINT chat_channels_topic_check CHECK (((topic IS NULL) OR (char_length(topic) <= 500)))
 );
 
 ALTER TABLE ONLY public.chat_channels FORCE ROW LEVEL SECURITY;
+
+
+--
+-- Name: COLUMN chat_channels.dm_key; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.chat_channels.dm_key IS 'Canonical DM member-set key (dm:<sorted user ids>); NULL for team channels. Unique when present (0080).';
+
+
+--
+-- Name: chat_mentions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_mentions (
+    message_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    org_id uuid DEFAULT COALESCE(app.active_org_id(), app.default_org_id()) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE ONLY public.chat_mentions FORCE ROW LEVEL SECURITY;
 
 
 --
@@ -9214,10 +9754,55 @@ CREATE TABLE public.chat_messages (
     body text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     org_id uuid DEFAULT COALESCE(app.active_org_id(), app.default_org_id()),
-    CONSTRAINT chat_messages_body_check CHECK (((char_length(TRIM(BOTH FROM body)) >= 1) AND (char_length(body) <= 4000)))
+    parent_id uuid,
+    subject text,
+    importance text DEFAULT 'normal'::text NOT NULL,
+    edited_at timestamp with time zone,
+    deleted_at timestamp with time zone,
+    kind text DEFAULT 'message'::text NOT NULL,
+    reply_count integer DEFAULT 0 NOT NULL,
+    last_reply_at timestamp with time zone,
+    CONSTRAINT chat_messages_body_check CHECK (((char_length(btrim(body)) >= 1) AND (char_length(btrim(body)) <= 8000))),
+    CONSTRAINT chat_messages_importance_check CHECK ((importance = ANY (ARRAY['normal'::text, 'high'::text, 'urgent'::text]))),
+    CONSTRAINT chat_messages_kind_check CHECK ((kind = ANY (ARRAY['message'::text, 'system'::text]))),
+    CONSTRAINT chat_messages_reply_count_check CHECK ((reply_count >= 0)),
+    CONSTRAINT chat_messages_subject_check CHECK (((subject IS NULL) OR (char_length(subject) <= 200))),
+    CONSTRAINT chat_messages_thread_check CHECK (((parent_id IS NULL) OR (parent_id <> id)))
 );
 
 ALTER TABLE ONLY public.chat_messages FORCE ROW LEVEL SECURITY;
+
+
+--
+-- Name: chat_pins; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_pins (
+    channel_id uuid NOT NULL,
+    message_id uuid NOT NULL,
+    org_id uuid DEFAULT COALESCE(app.active_org_id(), app.default_org_id()) NOT NULL,
+    pinned_by uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE ONLY public.chat_pins FORCE ROW LEVEL SECURITY;
+
+
+--
+-- Name: chat_reactions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_reactions (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    message_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    org_id uuid DEFAULT COALESCE(app.active_org_id(), app.default_org_id()) NOT NULL,
+    emoji text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_reactions_emoji_check CHECK (((char_length(emoji) >= 1) AND (char_length(emoji) <= 32)))
+);
+
+ALTER TABLE ONLY public.chat_reactions FORCE ROW LEVEL SECURITY;
 
 
 --
@@ -9240,6 +9825,45 @@ CREATE TABLE public.chat_reports (
 );
 
 ALTER TABLE ONLY public.chat_reports FORCE ROW LEVEL SECURITY;
+
+
+--
+-- Name: chat_team_members; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_team_members (
+    team_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    org_id uuid DEFAULT COALESCE(app.active_org_id(), app.default_org_id()) NOT NULL,
+    role text DEFAULT 'member'::text NOT NULL,
+    added_by uuid,
+    joined_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_team_members_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'member'::text])))
+);
+
+ALTER TABLE ONLY public.chat_team_members FORCE ROW LEVEL SECURITY;
+
+
+--
+-- Name: chat_teams; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_teams (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    org_id uuid DEFAULT COALESCE(app.active_org_id(), app.default_org_id()) NOT NULL,
+    name text NOT NULL,
+    description text,
+    visibility text DEFAULT 'public'::text NOT NULL,
+    created_by uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    archived_at timestamp with time zone,
+    CONSTRAINT chat_teams_description_check CHECK (((description IS NULL) OR (char_length(description) <= 1000))),
+    CONSTRAINT chat_teams_name_check CHECK (((char_length(btrim(name)) >= 2) AND (char_length(btrim(name)) <= 120))),
+    CONSTRAINT chat_teams_visibility_check CHECK ((visibility = ANY (ARRAY['public'::text, 'private'::text])))
+);
+
+ALTER TABLE ONLY public.chat_teams FORCE ROW LEVEL SECURITY;
 
 
 --
@@ -11208,6 +11832,27 @@ COMMENT ON COLUMN public.org_units.setup_by IS 'The super administrator who ran 
 
 
 --
+-- Name: org_units_public; Type: VIEW; Schema: public; Owner: -
+--
+
+CREATE VIEW public.org_units_public WITH (security_invoker='false') AS
+ SELECT o.id,
+    o.code,
+    o.name,
+    o.kind,
+    o.logo_path
+   FROM public.org_units o
+  WHERE app.can_access_portal();
+
+
+--
+-- Name: VIEW org_units_public; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON VIEW public.org_units_public IS 'Narrow organisation directory: id, code, name, kind, logo_path. Excludes office_email/chair_email and the setup bookkeeping (0081).';
+
+
+--
 -- Name: prof_groups; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -11218,7 +11863,8 @@ CREATE TABLE public.prof_groups (
     description text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    code text
+    code text,
+    org_id uuid DEFAULT COALESCE(app.active_org_id(), app.default_org_id()) NOT NULL
 );
 
 ALTER TABLE ONLY public.prof_groups FORCE ROW LEVEL SECURITY;
@@ -11229,6 +11875,13 @@ ALTER TABLE ONLY public.prof_groups FORCE ROW LEVEL SECURITY;
 --
 
 COMMENT ON TABLE public.prof_groups IS 'One research group per professor. Scholars join through profiles.group_id.';
+
+
+--
+-- Name: COLUMN prof_groups.org_id; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.prof_groups.org_id IS 'Owning organisation. A research group is never visible outside its org (0081).';
 
 
 --
@@ -12030,6 +12683,14 @@ ALTER TABLE ONLY public.calendar_subscriptions
 
 
 --
+-- Name: chat_attachments chat_attachments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_attachments
+    ADD CONSTRAINT chat_attachments_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: chat_channel_members chat_channel_members_channel_id_user_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -12054,6 +12715,14 @@ ALTER TABLE ONLY public.chat_channels
 
 
 --
+-- Name: chat_mentions chat_mentions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_mentions
+    ADD CONSTRAINT chat_mentions_pkey PRIMARY KEY (message_id, user_id);
+
+
+--
 -- Name: chat_messages chat_messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -12062,11 +12731,51 @@ ALTER TABLE ONLY public.chat_messages
 
 
 --
+-- Name: chat_pins chat_pins_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_pins
+    ADD CONSTRAINT chat_pins_pkey PRIMARY KEY (channel_id, message_id);
+
+
+--
+-- Name: chat_reactions chat_reactions_message_id_user_id_emoji_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_reactions
+    ADD CONSTRAINT chat_reactions_message_id_user_id_emoji_key UNIQUE (message_id, user_id, emoji);
+
+
+--
+-- Name: chat_reactions chat_reactions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_reactions
+    ADD CONSTRAINT chat_reactions_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: chat_reports chat_reports_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.chat_reports
     ADD CONSTRAINT chat_reports_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: chat_team_members chat_team_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_team_members
+    ADD CONSTRAINT chat_team_members_pkey PRIMARY KEY (team_id, user_id);
+
+
+--
+-- Name: chat_teams chat_teams_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_teams
+    ADD CONSTRAINT chat_teams_pkey PRIMARY KEY (id);
 
 
 --
@@ -12756,14 +13465,6 @@ ALTER TABLE ONLY public.prof_groups
 
 
 --
--- Name: prof_groups prof_groups_name_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.prof_groups
-    ADD CONSTRAINT prof_groups_name_key UNIQUE (name);
-
-
---
 -- Name: prof_groups prof_groups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -13247,6 +13948,20 @@ CREATE INDEX calendar_subscriptions_user_idx ON public.calendar_subscriptions US
 
 
 --
+-- Name: chat_attachments_message_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_attachments_message_idx ON public.chat_attachments USING btree (message_id);
+
+
+--
+-- Name: chat_attachments_org_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_attachments_org_idx ON public.chat_attachments USING btree (org_id);
+
+
+--
 -- Name: chat_channel_members_org_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -13261,6 +13976,20 @@ CREATE INDEX chat_channel_members_user_idx ON public.chat_channel_members USING 
 
 
 --
+-- Name: chat_channels_dm_key_unique_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chat_channels_dm_key_unique_idx ON public.chat_channels USING btree (dm_key) WHERE (dm_key IS NOT NULL);
+
+
+--
+-- Name: chat_channels_last_message_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_channels_last_message_idx ON public.chat_channels USING btree (last_message_at DESC);
+
+
+--
 -- Name: chat_channels_org_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -13268,10 +13997,45 @@ CREATE INDEX chat_channels_org_id_idx ON public.chat_channels USING btree (org_i
 
 
 --
+-- Name: chat_channels_org_kind_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_channels_org_kind_idx ON public.chat_channels USING btree (org_id, kind);
+
+
+--
+-- Name: chat_channels_team_kind_archived_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_channels_team_kind_archived_idx ON public.chat_channels USING btree (team_id, kind, archived_at);
+
+
+--
+-- Name: chat_mentions_org_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_mentions_org_idx ON public.chat_mentions USING btree (org_id);
+
+
+--
+-- Name: chat_mentions_user_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_mentions_user_idx ON public.chat_mentions USING btree (user_id);
+
+
+--
 -- Name: chat_messages_channel_idx; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX chat_messages_channel_idx ON public.chat_messages USING btree (channel_id, created_at);
+
+
+--
+-- Name: chat_messages_channel_parent_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_messages_channel_parent_created_idx ON public.chat_messages USING btree (channel_id, parent_id, created_at);
 
 
 --
@@ -13286,6 +14050,48 @@ CREATE INDEX chat_messages_org_created_idx ON public.chat_messages USING btree (
 --
 
 CREATE INDEX chat_messages_org_id_idx ON public.chat_messages USING btree (org_id);
+
+
+--
+-- Name: chat_messages_parent_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_messages_parent_created_idx ON public.chat_messages USING btree (parent_id, created_at);
+
+
+--
+-- Name: chat_pins_message_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_pins_message_idx ON public.chat_pins USING btree (message_id);
+
+
+--
+-- Name: chat_pins_org_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_pins_org_idx ON public.chat_pins USING btree (org_id);
+
+
+--
+-- Name: chat_reactions_message_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_reactions_message_idx ON public.chat_reactions USING btree (message_id);
+
+
+--
+-- Name: chat_reactions_org_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_reactions_org_idx ON public.chat_reactions USING btree (org_id);
+
+
+--
+-- Name: chat_reactions_user_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_reactions_user_idx ON public.chat_reactions USING btree (user_id);
 
 
 --
@@ -13314,6 +14120,34 @@ CREATE INDEX chat_reports_reporter_idx ON public.chat_reports USING btree (repor
 --
 
 CREATE INDEX chat_reports_status_idx ON public.chat_reports USING btree (status, created_at DESC);
+
+
+--
+-- Name: chat_team_members_org_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_team_members_org_idx ON public.chat_team_members USING btree (org_id);
+
+
+--
+-- Name: chat_team_members_user_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_team_members_user_idx ON public.chat_team_members USING btree (user_id);
+
+
+--
+-- Name: chat_teams_org_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_teams_org_idx ON public.chat_teams USING btree (org_id);
+
+
+--
+-- Name: chat_teams_org_visibility_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_teams_org_visibility_idx ON public.chat_teams USING btree (org_id, visibility) WHERE (archived_at IS NULL);
 
 
 --
@@ -14535,6 +15369,20 @@ CREATE UNIQUE INDEX prof_groups_code_uidx ON public.prof_groups USING btree (upp
 
 
 --
+-- Name: prof_groups_org_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX prof_groups_org_id_idx ON public.prof_groups USING btree (org_id);
+
+
+--
+-- Name: prof_groups_org_name_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX prof_groups_org_name_idx ON public.prof_groups USING btree (org_id, name);
+
+
+--
 -- Name: profiles_department_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -15137,6 +15985,13 @@ CREATE TRIGGER bug_reports_updated_at BEFORE UPDATE ON public.bug_reports FOR EA
 
 
 --
+-- Name: chat_attachments chat_attachments_org_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER chat_attachments_org_guard BEFORE UPDATE ON public.chat_attachments FOR EACH ROW EXECUTE FUNCTION app.guard_org_id();
+
+
+--
 -- Name: chat_channel_members chat_channel_members_org_guard; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -15151,6 +16006,13 @@ CREATE TRIGGER chat_channels_org_guard BEFORE UPDATE ON public.chat_channels FOR
 
 
 --
+-- Name: chat_mentions chat_mentions_org_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER chat_mentions_org_guard BEFORE UPDATE ON public.chat_mentions FOR EACH ROW EXECUTE FUNCTION app.guard_org_id();
+
+
+--
 -- Name: chat_messages chat_messages_org_guard; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -15158,10 +16020,38 @@ CREATE TRIGGER chat_messages_org_guard BEFORE UPDATE ON public.chat_messages FOR
 
 
 --
+-- Name: chat_pins chat_pins_org_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER chat_pins_org_guard BEFORE UPDATE ON public.chat_pins FOR EACH ROW EXECUTE FUNCTION app.guard_org_id();
+
+
+--
+-- Name: chat_reactions chat_reactions_org_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER chat_reactions_org_guard BEFORE UPDATE ON public.chat_reactions FOR EACH ROW EXECUTE FUNCTION app.guard_org_id();
+
+
+--
 -- Name: chat_reports chat_reports_org_guard; Type: TRIGGER; Schema: public; Owner: -
 --
 
 CREATE TRIGGER chat_reports_org_guard BEFORE UPDATE ON public.chat_reports FOR EACH ROW EXECUTE FUNCTION app.guard_org_id();
+
+
+--
+-- Name: chat_team_members chat_team_members_org_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER chat_team_members_org_guard BEFORE UPDATE ON public.chat_team_members FOR EACH ROW EXECUTE FUNCTION app.guard_org_id();
+
+
+--
+-- Name: chat_teams chat_teams_org_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER chat_teams_org_guard BEFORE UPDATE ON public.chat_teams FOR EACH ROW EXECUTE FUNCTION app.guard_org_id();
 
 
 --
@@ -15599,6 +16489,13 @@ CREATE TRIGGER org_units_updated_at BEFORE UPDATE ON public.org_units FOR EACH R
 
 
 --
+-- Name: prof_groups prof_groups_org_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER prof_groups_org_guard BEFORE UPDATE ON public.prof_groups FOR EACH ROW EXECUTE FUNCTION app.guard_org_id();
+
+
+--
 -- Name: prof_groups prof_groups_updated_at; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -15823,10 +16720,52 @@ CREATE TRIGGER trg_audit_log_hash BEFORE INSERT ON public.audit_log FOR EACH ROW
 
 
 --
+-- Name: chat_channel_members trg_chat_channel_members_dm_key; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_chat_channel_members_dm_key AFTER INSERT OR DELETE ON public.chat_channel_members FOR EACH ROW EXECUTE FUNCTION app.chat_dm_key_sync();
+
+
+--
+-- Name: chat_channel_members trg_chat_channel_members_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_chat_channel_members_guard BEFORE UPDATE ON public.chat_channel_members FOR EACH ROW EXECUTE FUNCTION app.guard_chat_channel_member_update();
+
+
+--
 -- Name: chat_channels trg_chat_channels_creator; Type: TRIGGER; Schema: public; Owner: -
 --
 
 CREATE TRIGGER trg_chat_channels_creator AFTER INSERT ON public.chat_channels FOR EACH ROW EXECUTE FUNCTION app.chat_creator_membership();
+
+
+--
+-- Name: chat_channels trg_chat_channels_dm_key; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_chat_channels_dm_key BEFORE INSERT OR UPDATE ON public.chat_channels FOR EACH ROW EXECUTE FUNCTION app.guard_chat_dm_key();
+
+
+--
+-- Name: chat_channels trg_chat_channels_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_chat_channels_guard BEFORE UPDATE ON public.chat_channels FOR EACH ROW EXECUTE FUNCTION app.guard_chat_channel_update();
+
+
+--
+-- Name: chat_messages trg_chat_message_reply_stats; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_chat_message_reply_stats AFTER INSERT OR UPDATE OF deleted_at ON public.chat_messages FOR EACH ROW EXECUTE FUNCTION app.chat_message_reply_stats();
+
+
+--
+-- Name: chat_messages trg_chat_messages_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_chat_messages_guard BEFORE UPDATE ON public.chat_messages FOR EACH ROW EXECUTE FUNCTION app.guard_chat_message_update();
 
 
 --
@@ -16225,6 +17164,30 @@ ALTER TABLE ONLY public.calendar_subscriptions
 
 
 --
+-- Name: chat_attachments chat_attachments_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_attachments
+    ADD CONSTRAINT chat_attachments_message_id_fkey FOREIGN KEY (message_id) REFERENCES public.chat_messages(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chat_attachments chat_attachments_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_attachments
+    ADD CONSTRAINT chat_attachments_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.org_units(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: chat_attachments chat_attachments_uploaded_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_attachments
+    ADD CONSTRAINT chat_attachments_uploaded_by_fkey FOREIGN KEY (uploaded_by) REFERENCES public.profiles(id) ON DELETE CASCADE;
+
+
+--
 -- Name: chat_channel_members chat_channel_members_added_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -16281,6 +17244,38 @@ ALTER TABLE ONLY public.chat_channels
 
 
 --
+-- Name: chat_channels chat_channels_team_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_channels
+    ADD CONSTRAINT chat_channels_team_id_fkey FOREIGN KEY (team_id) REFERENCES public.chat_teams(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chat_mentions chat_mentions_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_mentions
+    ADD CONSTRAINT chat_mentions_message_id_fkey FOREIGN KEY (message_id) REFERENCES public.chat_messages(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chat_mentions chat_mentions_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_mentions
+    ADD CONSTRAINT chat_mentions_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.org_units(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: chat_mentions chat_mentions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_mentions
+    ADD CONSTRAINT chat_mentions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.profiles(id) ON DELETE CASCADE;
+
+
+--
 -- Name: chat_messages chat_messages_channel_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -16297,11 +17292,75 @@ ALTER TABLE ONLY public.chat_messages
 
 
 --
+-- Name: chat_messages chat_messages_parent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_messages
+    ADD CONSTRAINT chat_messages_parent_id_fkey FOREIGN KEY (parent_id) REFERENCES public.chat_messages(id) ON DELETE CASCADE;
+
+
+--
 -- Name: chat_messages chat_messages_sender_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.chat_messages
     ADD CONSTRAINT chat_messages_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES public.profiles(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chat_pins chat_pins_channel_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_pins
+    ADD CONSTRAINT chat_pins_channel_id_fkey FOREIGN KEY (channel_id) REFERENCES public.chat_channels(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chat_pins chat_pins_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_pins
+    ADD CONSTRAINT chat_pins_message_id_fkey FOREIGN KEY (message_id) REFERENCES public.chat_messages(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chat_pins chat_pins_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_pins
+    ADD CONSTRAINT chat_pins_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.org_units(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: chat_pins chat_pins_pinned_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_pins
+    ADD CONSTRAINT chat_pins_pinned_by_fkey FOREIGN KEY (pinned_by) REFERENCES public.profiles(id) ON DELETE SET NULL;
+
+
+--
+-- Name: chat_reactions chat_reactions_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_reactions
+    ADD CONSTRAINT chat_reactions_message_id_fkey FOREIGN KEY (message_id) REFERENCES public.chat_messages(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chat_reactions chat_reactions_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_reactions
+    ADD CONSTRAINT chat_reactions_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.org_units(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: chat_reactions chat_reactions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_reactions
+    ADD CONSTRAINT chat_reactions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.profiles(id) ON DELETE CASCADE;
 
 
 --
@@ -16334,6 +17393,54 @@ ALTER TABLE ONLY public.chat_reports
 
 ALTER TABLE ONLY public.chat_reports
     ADD CONSTRAINT chat_reports_reporter_id_fkey FOREIGN KEY (reporter_id) REFERENCES public.profiles(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chat_team_members chat_team_members_added_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_team_members
+    ADD CONSTRAINT chat_team_members_added_by_fkey FOREIGN KEY (added_by) REFERENCES public.profiles(id) ON DELETE SET NULL;
+
+
+--
+-- Name: chat_team_members chat_team_members_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_team_members
+    ADD CONSTRAINT chat_team_members_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.org_units(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: chat_team_members chat_team_members_team_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_team_members
+    ADD CONSTRAINT chat_team_members_team_id_fkey FOREIGN KEY (team_id) REFERENCES public.chat_teams(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chat_team_members chat_team_members_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_team_members
+    ADD CONSTRAINT chat_team_members_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.profiles(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chat_teams chat_teams_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_teams
+    ADD CONSTRAINT chat_teams_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.profiles(id) ON DELETE SET NULL;
+
+
+--
+-- Name: chat_teams chat_teams_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_teams
+    ADD CONSTRAINT chat_teams_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.org_units(id) ON DELETE RESTRICT;
 
 
 --
@@ -17489,6 +18596,14 @@ ALTER TABLE ONLY public.prof_groups
 
 
 --
+-- Name: prof_groups prof_groups_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.prof_groups
+    ADD CONSTRAINT prof_groups_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.org_units(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: profiles profiles_group_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -18410,6 +19525,36 @@ CREATE POLICY calendar_subscriptions_update ON public.calendar_subscriptions FOR
 
 
 --
+-- Name: chat_attachments; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_attachments ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: chat_attachments chat_attachments_insert; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_attachments_insert ON public.chat_attachments FOR INSERT TO authenticated WITH CHECK (((uploaded_by = auth.uid()) AND (EXISTS ( SELECT 1
+   FROM (public.chat_messages m
+     JOIN public.chat_channels c ON ((c.id = m.channel_id)))
+  WHERE ((m.id = chat_attachments.message_id) AND (m.sender_id = auth.uid()) AND (m.deleted_at IS NULL) AND (c.org_id = chat_attachments.org_id) AND app.can_post_chat_channel(c.id) AND (app.chat_channel_from_path(chat_attachments.storage_path) = c.id))))));
+
+
+--
+-- Name: chat_attachments chat_attachments_org_scope; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_attachments_org_scope ON public.chat_attachments AS RESTRICTIVE TO authenticated USING ((app.has_role('super_admin'::text) OR ((org_id IS NOT NULL) AND app.is_org_member(org_id)))) WITH CHECK ((app.has_role('super_admin'::text) OR (app.is_member() AND (org_id = app.active_org_id()))));
+
+
+--
+-- Name: chat_attachments chat_attachments_select; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_attachments_select ON public.chat_attachments FOR SELECT TO authenticated USING (app.can_view_chat_message(message_id));
+
+
+--
 -- Name: chat_channel_members; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -18426,7 +19571,14 @@ CREATE POLICY chat_channel_members_delete ON public.chat_channel_members FOR DEL
 -- Name: chat_channel_members chat_channel_members_insert; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY chat_channel_members_insert ON public.chat_channel_members FOR INSERT TO authenticated WITH CHECK ((app.is_member() AND app.can_manage_chat_channel(channel_id)));
+CREATE POLICY chat_channel_members_insert ON public.chat_channel_members FOR INSERT TO authenticated WITH CHECK (((EXISTS ( SELECT 1
+   FROM public.chat_channels c
+  WHERE ((c.id = chat_channel_members.channel_id) AND (c.org_id = chat_channel_members.org_id)))) AND (app.can_manage_chat_channel(channel_id) OR ((user_id = auth.uid()) AND app.is_member() AND (EXISTS ( SELECT 1
+   FROM (public.chat_channels c
+     JOIN public.chat_teams t ON ((t.id = c.team_id)))
+  WHERE ((c.id = chat_channel_members.channel_id) AND (c.kind = 'standard'::text) AND (c.archived_at IS NULL) AND (t.visibility = 'public'::text) AND (t.org_id = c.org_id) AND app.is_org_member(t.org_id))))) OR ((EXISTS ( SELECT 1
+   FROM public.chat_channels c
+  WHERE ((c.id = chat_channel_members.channel_id) AND (c.kind = ANY (ARRAY['dm'::text, 'group_dm'::text])) AND (c.created_by = auth.uid())))) AND app.can_view_chat_channel(channel_id)))));
 
 
 --
@@ -18440,7 +19592,16 @@ CREATE POLICY chat_channel_members_org_scope ON public.chat_channel_members AS R
 -- Name: chat_channel_members chat_channel_members_select; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY chat_channel_members_select ON public.chat_channel_members FOR SELECT TO authenticated USING (((user_id = auth.uid()) OR app.can_manage_chat_channel(channel_id)));
+CREATE POLICY chat_channel_members_select ON public.chat_channel_members FOR SELECT TO authenticated USING ((app.can_view_chat_channel(channel_id) OR (user_id = auth.uid())));
+
+
+--
+-- Name: chat_channel_members chat_channel_members_update; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_channel_members_update ON public.chat_channel_members FOR UPDATE TO authenticated USING (((user_id = auth.uid()) OR app.can_manage_chat_channel(channel_id))) WITH CHECK (((EXISTS ( SELECT 1
+   FROM public.chat_channels c
+  WHERE ((c.id = chat_channel_members.channel_id) AND (c.org_id = chat_channel_members.org_id)))) AND ((user_id = auth.uid()) OR app.can_manage_chat_channel(channel_id))));
 
 
 --
@@ -18453,7 +19614,9 @@ ALTER TABLE public.chat_channels ENABLE ROW LEVEL SECURITY;
 -- Name: chat_channels chat_channels_insert; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY chat_channels_insert ON public.chat_channels FOR INSERT TO authenticated WITH CHECK ((app.is_member() AND (created_by = auth.uid())));
+CREATE POLICY chat_channels_insert ON public.chat_channels FOR INSERT TO authenticated WITH CHECK ((app.is_member() AND (created_by = auth.uid()) AND (org_id = app.active_org_id()) AND app.is_org_member(org_id) AND (((kind = ANY (ARRAY['dm'::text, 'group_dm'::text])) AND (team_id IS NULL)) OR ((kind = ANY (ARRAY['standard'::text, 'private'::text])) AND (team_id IS NOT NULL) AND (app.chat_team_role(team_id) IS NOT NULL) AND (EXISTS ( SELECT 1
+   FROM public.chat_teams t
+  WHERE ((t.id = chat_channels.team_id) AND (t.org_id = chat_channels.org_id))))))));
 
 
 --
@@ -18467,7 +19630,44 @@ CREATE POLICY chat_channels_org_scope ON public.chat_channels AS RESTRICTIVE TO 
 -- Name: chat_channels chat_channels_select; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY chat_channels_select ON public.chat_channels FOR SELECT TO authenticated USING (((created_by = auth.uid()) OR app.can_view_chat_channel(id)));
+CREATE POLICY chat_channels_select ON public.chat_channels FOR SELECT TO authenticated USING ((app.can_view_chat_channel(id) OR (created_by = auth.uid())));
+
+
+--
+-- Name: chat_channels chat_channels_update; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_channels_update ON public.chat_channels FOR UPDATE TO authenticated USING (app.can_manage_chat_channel(id)) WITH CHECK ((app.can_manage_chat_channel(id) AND app.is_org_member(org_id)));
+
+
+--
+-- Name: chat_mentions; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_mentions ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: chat_mentions chat_mentions_insert; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_mentions_insert ON public.chat_mentions FOR INSERT TO authenticated WITH CHECK ((EXISTS ( SELECT 1
+   FROM (public.chat_messages m
+     JOIN public.chat_channels c ON ((c.id = m.channel_id)))
+  WHERE ((m.id = chat_mentions.message_id) AND (m.sender_id = auth.uid()) AND (m.deleted_at IS NULL) AND (c.org_id = chat_mentions.org_id) AND app.is_org_member(c.org_id)))));
+
+
+--
+-- Name: chat_mentions chat_mentions_org_scope; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_mentions_org_scope ON public.chat_mentions AS RESTRICTIVE TO authenticated USING ((app.has_role('super_admin'::text) OR ((org_id IS NOT NULL) AND app.is_org_member(org_id)))) WITH CHECK ((app.has_role('super_admin'::text) OR (app.is_member() AND (org_id = app.active_org_id()))));
+
+
+--
+-- Name: chat_mentions chat_mentions_select; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_mentions_select ON public.chat_mentions FOR SELECT TO authenticated USING (app.can_view_chat_message(message_id));
 
 
 --
@@ -18480,7 +19680,11 @@ ALTER TABLE public.chat_messages ENABLE ROW LEVEL SECURITY;
 -- Name: chat_messages chat_messages_insert; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY chat_messages_insert ON public.chat_messages FOR INSERT TO authenticated WITH CHECK ((app.is_member() AND (sender_id = auth.uid()) AND app.can_view_chat_channel(channel_id)));
+CREATE POLICY chat_messages_insert ON public.chat_messages FOR INSERT TO authenticated WITH CHECK ((app.can_post_chat_channel(channel_id) AND (sender_id = auth.uid()) AND (deleted_at IS NULL) AND (edited_at IS NULL) AND (reply_count = 0) AND (last_reply_at IS NULL) AND (EXISTS ( SELECT 1
+   FROM public.chat_channels c
+  WHERE ((c.id = chat_messages.channel_id) AND (c.org_id = chat_messages.org_id)))) AND ((parent_id IS NULL) OR (EXISTS ( SELECT 1
+   FROM public.chat_messages p
+  WHERE ((p.id = chat_messages.parent_id) AND (p.channel_id = chat_messages.channel_id) AND (p.parent_id IS NULL) AND (p.deleted_at IS NULL)))))));
 
 
 --
@@ -18494,7 +19698,88 @@ CREATE POLICY chat_messages_org_scope ON public.chat_messages AS RESTRICTIVE TO 
 -- Name: chat_messages chat_messages_select; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY chat_messages_select ON public.chat_messages FOR SELECT TO authenticated USING (((sender_id = auth.uid()) OR app.can_view_chat_channel(channel_id)));
+CREATE POLICY chat_messages_select ON public.chat_messages FOR SELECT TO authenticated USING (app.can_view_chat_channel(channel_id));
+
+
+--
+-- Name: chat_messages chat_messages_update; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_messages_update ON public.chat_messages FOR UPDATE TO authenticated USING ((((sender_id = auth.uid()) AND (deleted_at IS NULL)) OR app.can_manage_chat_channel(channel_id))) WITH CHECK ((((sender_id = auth.uid()) AND (deleted_at IS NULL)) OR app.can_manage_chat_channel(channel_id)));
+
+
+--
+-- Name: chat_pins; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_pins ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: chat_pins chat_pins_delete; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_pins_delete ON public.chat_pins FOR DELETE TO authenticated USING (app.can_view_chat_channel(channel_id));
+
+
+--
+-- Name: chat_pins chat_pins_insert; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_pins_insert ON public.chat_pins FOR INSERT TO authenticated WITH CHECK (((pinned_by = auth.uid()) AND app.can_post_chat_channel(channel_id) AND (EXISTS ( SELECT 1
+   FROM (public.chat_messages m
+     JOIN public.chat_channels c ON ((c.id = m.channel_id)))
+  WHERE ((m.id = chat_pins.message_id) AND (m.channel_id = chat_pins.channel_id) AND (m.deleted_at IS NULL) AND (c.org_id = chat_pins.org_id))))));
+
+
+--
+-- Name: chat_pins chat_pins_org_scope; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_pins_org_scope ON public.chat_pins AS RESTRICTIVE TO authenticated USING ((app.has_role('super_admin'::text) OR ((org_id IS NOT NULL) AND app.is_org_member(org_id)))) WITH CHECK ((app.has_role('super_admin'::text) OR (app.is_member() AND (org_id = app.active_org_id()))));
+
+
+--
+-- Name: chat_pins chat_pins_select; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_pins_select ON public.chat_pins FOR SELECT TO authenticated USING (app.can_view_chat_channel(channel_id));
+
+
+--
+-- Name: chat_reactions; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_reactions ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: chat_reactions chat_reactions_delete; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_reactions_delete ON public.chat_reactions FOR DELETE TO authenticated USING ((user_id = auth.uid()));
+
+
+--
+-- Name: chat_reactions chat_reactions_insert; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_reactions_insert ON public.chat_reactions FOR INSERT TO authenticated WITH CHECK (((user_id = auth.uid()) AND app.can_view_chat_message(message_id) AND (EXISTS ( SELECT 1
+   FROM (public.chat_messages m
+     JOIN public.chat_channels c ON ((c.id = m.channel_id)))
+  WHERE ((m.id = chat_reactions.message_id) AND (m.deleted_at IS NULL) AND (c.org_id = chat_reactions.org_id))))));
+
+
+--
+-- Name: chat_reactions chat_reactions_org_scope; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_reactions_org_scope ON public.chat_reactions AS RESTRICTIVE TO authenticated USING ((app.has_role('super_admin'::text) OR ((org_id IS NOT NULL) AND app.is_org_member(org_id)))) WITH CHECK ((app.has_role('super_admin'::text) OR (app.is_member() AND (org_id = app.active_org_id()))));
+
+
+--
+-- Name: chat_reactions chat_reactions_select; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_reactions_select ON public.chat_reactions FOR SELECT TO authenticated USING (app.can_view_chat_message(message_id));
 
 
 --
@@ -18524,6 +19809,85 @@ CREATE POLICY chat_reports_read ON public.chat_reports FOR SELECT TO authenticat
 --
 
 CREATE POLICY chat_reports_update ON public.chat_reports FOR UPDATE TO authenticated USING (((org_id = app.active_org_id()) AND (app.is_org_office(org_id) OR app.is_org_chair(org_id)))) WITH CHECK (((org_id = app.active_org_id()) AND (app.is_org_office(org_id) OR app.is_org_chair(org_id)) AND (status = ANY (ARRAY['open'::text, 'actioned'::text, 'dismissed'::text]))));
+
+
+--
+-- Name: chat_team_members; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_team_members ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: chat_team_members chat_team_members_delete; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_team_members_delete ON public.chat_team_members FOR DELETE TO authenticated USING (((user_id = auth.uid()) OR (app.chat_team_role(team_id) = 'owner'::text)));
+
+
+--
+-- Name: chat_team_members chat_team_members_insert; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_team_members_insert ON public.chat_team_members FOR INSERT TO authenticated WITH CHECK (((EXISTS ( SELECT 1
+   FROM public.chat_teams t
+  WHERE ((t.id = chat_team_members.team_id) AND (t.org_id = chat_team_members.org_id)))) AND ((app.chat_team_role(team_id) = 'owner'::text) OR ((user_id = auth.uid()) AND (role = 'owner'::text) AND (EXISTS ( SELECT 1
+   FROM public.chat_teams t
+  WHERE ((t.id = chat_team_members.team_id) AND (t.created_by = auth.uid()))))))));
+
+
+--
+-- Name: chat_team_members chat_team_members_org_scope; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_team_members_org_scope ON public.chat_team_members AS RESTRICTIVE TO authenticated USING ((app.has_role('super_admin'::text) OR ((org_id IS NOT NULL) AND app.is_org_member(org_id)))) WITH CHECK ((app.has_role('super_admin'::text) OR (app.is_member() AND (org_id = app.active_org_id()))));
+
+
+--
+-- Name: chat_team_members chat_team_members_select; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_team_members_select ON public.chat_team_members FOR SELECT TO authenticated USING ((app.can_view_chat_team(team_id) OR (user_id = auth.uid())));
+
+
+--
+-- Name: chat_team_members chat_team_members_update; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_team_members_update ON public.chat_team_members FOR UPDATE TO authenticated USING ((app.chat_team_role(team_id) = 'owner'::text)) WITH CHECK (((app.chat_team_role(team_id) = 'owner'::text) AND (role = ANY (ARRAY['owner'::text, 'member'::text]))));
+
+
+--
+-- Name: chat_teams; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_teams ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: chat_teams chat_teams_insert; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_teams_insert ON public.chat_teams FOR INSERT TO authenticated WITH CHECK ((app.is_member() AND (created_by = auth.uid()) AND (org_id = app.active_org_id()) AND app.is_org_member(org_id) AND (archived_at IS NULL)));
+
+
+--
+-- Name: chat_teams chat_teams_org_scope; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_teams_org_scope ON public.chat_teams AS RESTRICTIVE TO authenticated USING ((app.has_role('super_admin'::text) OR ((org_id IS NOT NULL) AND app.is_org_member(org_id)))) WITH CHECK ((app.has_role('super_admin'::text) OR (app.is_member() AND (org_id = app.active_org_id()))));
+
+
+--
+-- Name: chat_teams chat_teams_select; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_teams_select ON public.chat_teams FOR SELECT TO authenticated USING ((app.can_view_chat_team(id) OR (created_by = auth.uid())));
+
+
+--
+-- Name: chat_teams chat_teams_update; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY chat_teams_update ON public.chat_teams FOR UPDATE TO authenticated USING (((app.chat_team_role(id) = 'owner'::text) OR app.has_role('super_admin'::text))) WITH CHECK (((app.chat_team_role(id) = 'owner'::text) OR app.has_role('super_admin'::text)));
 
 
 --
@@ -20243,7 +21607,14 @@ ALTER TABLE public.org_units ENABLE ROW LEVEL SECURITY;
 -- Name: org_units org_units_select; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY org_units_select ON public.org_units FOR SELECT TO authenticated USING ((app.can_access_portal() AND (active OR app.has_role('super_admin'::text) OR app.is_org_office(id) OR app.is_org_chair(id))));
+CREATE POLICY org_units_select ON public.org_units FOR SELECT TO authenticated USING ((app.can_access_portal() AND (app.has_role('super_admin'::text) OR app.is_org_member(id))));
+
+
+--
+-- Name: POLICY org_units_select ON org_units; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON POLICY org_units_select ON public.org_units IS 'A unit is readable only by its own members and the platform super admin; mailbox columns never reach another org (0081).';
 
 
 --
@@ -20260,17 +21631,31 @@ CREATE POLICY org_units_write ON public.org_units TO authenticated USING ((app.i
 ALTER TABLE public.prof_groups ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: prof_groups prof_groups_org_scope; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY prof_groups_org_scope ON public.prof_groups AS RESTRICTIVE TO authenticated USING ((app.has_role('super_admin'::text) OR ((org_id IS NOT NULL) AND app.is_org_member(org_id)))) WITH CHECK ((app.has_role('super_admin'::text) OR (app.is_member() AND (org_id = app.active_org_id()))));
+
+
+--
+-- Name: POLICY prof_groups_org_scope ON prof_groups; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON POLICY prof_groups_org_scope ON public.prof_groups IS 'Restrictive tenant boundary: a research group is readable only inside its org and writable only into the caller''s active org (0081).';
+
+
+--
 -- Name: prof_groups prof_groups_read; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY prof_groups_read ON public.prof_groups FOR SELECT TO authenticated USING (true);
+CREATE POLICY prof_groups_read ON public.prof_groups FOR SELECT TO authenticated USING ((app.has_role('super_admin'::text) OR ((org_id IS NOT NULL) AND app.is_org_member(org_id))));
 
 
 --
 -- Name: prof_groups prof_groups_write; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY prof_groups_write ON public.prof_groups TO authenticated USING (((advisor_id = auth.uid()) OR app.has_role('super_admin'::text) OR (app.is_org_member(app.user_org_id(advisor_id)) AND (app.is_org_office(app.user_org_id(advisor_id)) OR app.is_org_chair(app.user_org_id(advisor_id)))))) WITH CHECK (((advisor_id = auth.uid()) OR app.has_role('super_admin'::text) OR (app.is_org_member(app.user_org_id(advisor_id)) AND (app.is_org_office(app.user_org_id(advisor_id)) OR app.is_org_chair(app.user_org_id(advisor_id))))));
+CREATE POLICY prof_groups_write ON public.prof_groups TO authenticated USING ((app.has_role('super_admin'::text) OR ((org_id = app.active_org_id()) AND ((advisor_id = auth.uid()) OR ((app.is_org_office(org_id) OR app.is_org_chair(org_id)) AND ((app.user_org_id(advisor_id) IS NULL) OR (app.user_org_id(advisor_id) = org_id))))))) WITH CHECK ((app.has_role('super_admin'::text) OR ((org_id = app.active_org_id()) AND ((advisor_id = auth.uid()) OR ((app.is_org_office(org_id) OR app.is_org_chair(org_id)) AND ((app.user_org_id(advisor_id) IS NULL) OR (app.user_org_id(advisor_id) = org_id)))))));
 
 
 --
@@ -21213,6 +22598,15 @@ GRANT ALL ON FUNCTION app.can_grant_role(p_role text) TO service_role;
 
 
 --
+-- Name: FUNCTION can_manage_chat_channel(p_channel uuid); Type: ACL; Schema: app; Owner: -
+--
+
+REVOKE ALL ON FUNCTION app.can_manage_chat_channel(p_channel uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION app.can_manage_chat_channel(p_channel uuid) TO authenticated;
+GRANT ALL ON FUNCTION app.can_manage_chat_channel(p_channel uuid) TO service_role;
+
+
+--
 -- Name: FUNCTION can_manage_event(p_event uuid); Type: ACL; Schema: app; Owner: -
 --
 
@@ -21231,12 +22625,48 @@ GRANT ALL ON FUNCTION app.can_manage_org() TO service_role;
 
 
 --
+-- Name: FUNCTION can_post_chat_channel(p_channel uuid); Type: ACL; Schema: app; Owner: -
+--
+
+REVOKE ALL ON FUNCTION app.can_post_chat_channel(p_channel uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION app.can_post_chat_channel(p_channel uuid) TO authenticated;
+GRANT ALL ON FUNCTION app.can_post_chat_channel(p_channel uuid) TO service_role;
+
+
+--
 -- Name: FUNCTION can_view_announcement(p_announcement uuid); Type: ACL; Schema: app; Owner: -
 --
 
 REVOKE ALL ON FUNCTION app.can_view_announcement(p_announcement uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION app.can_view_announcement(p_announcement uuid) TO authenticated;
 GRANT ALL ON FUNCTION app.can_view_announcement(p_announcement uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION can_view_chat_channel(p_channel uuid); Type: ACL; Schema: app; Owner: -
+--
+
+REVOKE ALL ON FUNCTION app.can_view_chat_channel(p_channel uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION app.can_view_chat_channel(p_channel uuid) TO authenticated;
+GRANT ALL ON FUNCTION app.can_view_chat_channel(p_channel uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION can_view_chat_message(p_message uuid); Type: ACL; Schema: app; Owner: -
+--
+
+REVOKE ALL ON FUNCTION app.can_view_chat_message(p_message uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION app.can_view_chat_message(p_message uuid) TO authenticated;
+GRANT ALL ON FUNCTION app.can_view_chat_message(p_message uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION can_view_chat_team(p_team uuid); Type: ACL; Schema: app; Owner: -
+--
+
+REVOKE ALL ON FUNCTION app.can_view_chat_team(p_team uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION app.can_view_chat_team(p_team uuid) TO authenticated;
+GRANT ALL ON FUNCTION app.can_view_chat_team(p_team uuid) TO service_role;
 
 
 --
@@ -21291,6 +22721,33 @@ GRANT ALL ON FUNCTION app.can_view_project(p_project uuid) TO service_role;
 REVOKE ALL ON FUNCTION app.cancel_meeting(p_meeting_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION app.cancel_meeting(p_meeting_id uuid) TO authenticated;
 GRANT ALL ON FUNCTION app.cancel_meeting(p_meeting_id uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION chat_channel_from_path(p_name text); Type: ACL; Schema: app; Owner: -
+--
+
+REVOKE ALL ON FUNCTION app.chat_channel_from_path(p_name text) FROM PUBLIC;
+GRANT ALL ON FUNCTION app.chat_channel_from_path(p_name text) TO authenticated;
+GRANT ALL ON FUNCTION app.chat_channel_from_path(p_name text) TO service_role;
+
+
+--
+-- Name: FUNCTION chat_team_role(p_team uuid); Type: ACL; Schema: app; Owner: -
+--
+
+REVOKE ALL ON FUNCTION app.chat_team_role(p_team uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION app.chat_team_role(p_team uuid) TO authenticated;
+GRANT ALL ON FUNCTION app.chat_team_role(p_team uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION chat_unread_count(p_channel uuid); Type: ACL; Schema: app; Owner: -
+--
+
+REVOKE ALL ON FUNCTION app.chat_unread_count(p_channel uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION app.chat_unread_count(p_channel uuid) TO authenticated;
+GRANT ALL ON FUNCTION app.chat_unread_count(p_channel uuid) TO service_role;
 
 
 --
@@ -21865,6 +23322,15 @@ GRANT ALL ON FUNCTION public.cancel_meeting(p_meeting_id uuid) TO service_role;
 
 
 --
+-- Name: FUNCTION chat_unread_count(p_channel uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.chat_unread_count(p_channel uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.chat_unread_count(p_channel uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.chat_unread_count(p_channel uuid) TO service_role;
+
+
+--
 -- Name: FUNCTION claim_window_open(p_user uuid); Type: ACL; Schema: public; Owner: -
 --
 
@@ -22280,27 +23746,59 @@ GRANT ALL ON TABLE public.calendar_subscriptions TO service_role;
 
 
 --
+-- Name: TABLE chat_attachments; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE public.chat_attachments TO authenticated;
+GRANT ALL ON TABLE public.chat_attachments TO service_role;
+
+
+--
 -- Name: TABLE chat_channel_members; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT,DELETE ON TABLE public.chat_channel_members TO authenticated;
 GRANT ALL ON TABLE public.chat_channel_members TO service_role;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.chat_channel_members TO authenticated;
 
 
 --
 -- Name: TABLE chat_channels; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT ON TABLE public.chat_channels TO authenticated;
 GRANT ALL ON TABLE public.chat_channels TO service_role;
+GRANT SELECT,INSERT,UPDATE ON TABLE public.chat_channels TO authenticated;
+
+
+--
+-- Name: TABLE chat_mentions; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE public.chat_mentions TO authenticated;
+GRANT ALL ON TABLE public.chat_mentions TO service_role;
 
 
 --
 -- Name: TABLE chat_messages; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT ON TABLE public.chat_messages TO authenticated;
 GRANT ALL ON TABLE public.chat_messages TO service_role;
+GRANT SELECT,INSERT,UPDATE ON TABLE public.chat_messages TO authenticated;
+
+
+--
+-- Name: TABLE chat_pins; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE ON TABLE public.chat_pins TO authenticated;
+GRANT ALL ON TABLE public.chat_pins TO service_role;
+
+
+--
+-- Name: TABLE chat_reactions; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE ON TABLE public.chat_reactions TO authenticated;
+GRANT ALL ON TABLE public.chat_reactions TO service_role;
 
 
 --
@@ -22309,6 +23807,22 @@ GRANT ALL ON TABLE public.chat_messages TO service_role;
 
 GRANT SELECT,INSERT,UPDATE ON TABLE public.chat_reports TO authenticated;
 GRANT ALL ON TABLE public.chat_reports TO service_role;
+
+
+--
+-- Name: TABLE chat_team_members; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.chat_team_members TO authenticated;
+GRANT ALL ON TABLE public.chat_team_members TO service_role;
+
+
+--
+-- Name: TABLE chat_teams; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT SELECT,INSERT,UPDATE ON TABLE public.chat_teams TO authenticated;
+GRANT ALL ON TABLE public.chat_teams TO service_role;
 
 
 --
@@ -22755,6 +24269,14 @@ GRANT ALL ON TABLE public.org_units TO service_role;
 
 
 --
+-- Name: TABLE org_units_public; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT SELECT ON TABLE public.org_units_public TO authenticated;
+GRANT SELECT ON TABLE public.org_units_public TO service_role;
+
+
+--
 -- Name: TABLE progress_report_decisions; Type: ACL; Schema: public; Owner: -
 --
 
@@ -22891,5 +24413,5 @@ GRANT ALL ON TABLE public.workspace_tasks TO service_role;
 -- PostgreSQL database dump complete
 --
 
-\unrestrict LZP9vDfIcmKGplHjyGaATZc6zDuQBgIMnuwwSMF8Cl0i22YFfFTAHTNWjTNcj9C
+\unrestrict bwUwFTIen38Z8evB3NzcPeAtKyCdiC5Ysmn0pxs7mB45ul7bU1GfxxOlC35JeEj
 
