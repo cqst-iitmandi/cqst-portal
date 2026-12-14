@@ -80,7 +80,7 @@ export default function InstallPage() {
               </p>
             </div>
             <a
-              href="/downloads/CQST_Portal.apk?v=1.1"
+              href="/downloads/apk?v=1.1"
               download="CQST_Portal.apk"
               className={buttonVariants({ variant: 'primary', size: 'sm' })}
             >

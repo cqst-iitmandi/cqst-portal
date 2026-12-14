@@ -142,6 +142,14 @@ else
   echo "deploy-safe: warning: $APP/.env.production is missing; the new release will start unconfigured." >&2
 fi
 
+# The APK is a build artifact, not source. Put it in place before `next build`
+# so the public-file manifest includes it; the post-build copy keeps the tree
+# complete for the static route as well.
+if [ -f /opt/cqst-mobile/CQST_Portal.apk ]; then
+  install -d -m 0755 "$STAGE/public/downloads"
+  install -m 0644 /opt/cqst-mobile/CQST_Portal.apk "$STAGE/public/downloads/CQST_Portal.apk"
+fi
+
 log "installing dependencies (staged; the running release is untouched)"
 (cd "$STAGE" && npm ci --no-audit --no-fund) > /var/log/cqst-npm-ci.log 2>&1 || {
   tail -30 /var/log/cqst-npm-ci.log >&2
@@ -154,6 +162,13 @@ log "building (staged)"
   die "build failed; the running release was not touched."
 }
 [ -f "$STAGE/.next/BUILD_ID" ] || die "build produced no .next/BUILD_ID; refusing to swap it in."
+
+# The signed APK is a build artifact, not source. Carry it into every release so
+# a deploy never removes the Android download.
+if [ -f /opt/cqst-mobile/CQST_Portal.apk ]; then
+  install -d -m 0755 "$STAGE/public/downloads"
+  install -m 0644 /opt/cqst-mobile/CQST_Portal.apk "$STAGE/public/downloads/CQST_Portal.apk"
+fi
 
 log "permissions"
 apply_permissions "$STAGE"
