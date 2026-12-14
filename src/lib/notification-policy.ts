@@ -418,6 +418,18 @@ export const EVENT_POLICY = {
     email: 'digest',
     coalesceMinutes: 5,
   },
+
+  // ── Chat ──────────────────────────────────────────────────────────────────
+  // A mention, a DM and a reply to your post are the only chat events that
+  // notify. The class is `never` for email on purpose: chat is in-app plus a
+  // best-effort push, and no message body or file name may be mailed.
+  'chat.activity': {
+    label: 'Chat activity',
+    category: 'system',
+    urgency: 'immediate',
+    email: 'never',
+    coalesceMinutes: 5,
+  },
 } as const satisfies Record<string, EventPolicy>
 
 export type NotificationEventKey = keyof typeof EVENT_POLICY

@@ -22,6 +22,8 @@ export interface MobileNavProps {
   isOrgOffice?: boolean
   isOrgChair?: boolean
   isSuperAdmin?: boolean
+  /** Real unread chat total from the layout; the Chat item refreshes it. */
+  unreadChat?: number
 }
 
 export function MobileNav({
@@ -34,12 +36,13 @@ export function MobileNav({
   isOrgOffice,
   isOrgChair,
   isSuperAdmin,
+  unreadChat,
 }: MobileNavProps) {
   const [open, setOpen] = useState(false)
   const closeRef = useRef<HTMLButtonElement>(null)
   const openerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
-  const org = orgBranding(orgCode)
+  const org = orgBranding({ code: orgCode, name: orgName })
   const orgLabel = orgName?.trim() || org.shortName
 
   // Tab must stay inside the drawer and focus must return to the hamburger
@@ -106,7 +109,7 @@ export function MobileNav({
           >
             <div className="flex shrink-0 items-start gap-2 border-b border-line px-3 py-3">
               <div className="min-w-0 flex-1">
-                <BrandHeader compact orgCode={orgCode} />
+                <BrandHeader compact orgCode={orgCode} orgName={orgName} />
               </div>
               <h2 id="mobile-navigation-title" className="sr-only">
                 {orgLabel} portal navigation
@@ -132,6 +135,7 @@ export function MobileNav({
                 isOrgOffice={isOrgOffice}
                 isOrgChair={isOrgChair}
                 isSuperAdmin={isSuperAdmin}
+                unreadChat={unreadChat}
               />
             </div>
 

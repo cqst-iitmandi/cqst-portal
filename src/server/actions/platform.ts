@@ -7,6 +7,7 @@ import { z } from 'zod'
 
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { hasRequiredAal, isAuthorityDenial } from '@/server/auth/authority'
+import { cacheDelete, cacheKey } from '@/server/cache'
 import { getSession, type SessionUser } from '@/server/auth/session'
 import { writeAuditRow, type AuditClient } from '@/server/services/audit-writer'
 import type { Json } from '@/types/database'
@@ -375,6 +376,7 @@ export async function setFeatureFlagAction(
     }
   }
 
+  await cacheDelete(cacheKey('feature-flag', key))
   revalidatePlatform()
 
   return {

@@ -4,23 +4,31 @@
  * The React Email templates already share `theme.ts`; the newer public actions
  * compose plain strings, so this keeps them visually identical without pulling
  * a React component into a public route.
+ *
+ * The org is whatever the caller resolved — there is no default tenant. An
+ * action that knows the org passes its code (and name); an action that does not
+ * gets the neutral "Portal" footer, never CQST's.
  */
-import { emailInstitute, emailOrgBrand, emailPalette, PORTAL_URL } from '@/emails/theme'
+import { orgBranding, orgPortalLabel } from '@/lib/branding'
+import { emailInstitute, emailPalette, PORTAL_URL } from '@/emails/theme'
 
 export interface BrandedEmailOptions {
   /** Short line above the body, e.g. "New application". */
   eyebrow?: string
   /** Call-to-action label + absolute URL. */
   action?: { label: string; url: string }
-  /** Active org code; CQST when omitted. */
+  /** Active org code; the deployment wordmark when omitted. */
   orgCode?: string | null
+  /** `org_units.name` when the sender resolved the row; overrides the code. */
+  orgName?: string | null
 }
 
 export function brandedEmail(
   bodyHtml: string,
   options: BrandedEmailOptions = {},
 ): string {
-  const org = emailOrgBrand(options.orgCode)
+  const org = orgBranding({ code: options.orgCode, name: options.orgName })
+  const portalLabel = orgPortalLabel({ code: options.orgCode, name: options.orgName })
   const eyebrow = options.eyebrow
     ? `<p style="margin:0 0 10px;font:600 11px/1.4 Helvetica,Arial,sans-serif;letter-spacing:.14em;text-transform:uppercase;color:${emailPalette.goldText}">${escape(options.eyebrow)}</p>`
     : ''
@@ -45,7 +53,7 @@ export function brandedEmail(
   ${action}
 </td></tr>
 <tr><td style="padding:16px 26px;border-top:1px solid ${emailPalette.line};font:400 11px/1.5 Helvetica,Arial,sans-serif;color:${emailPalette.inkSoft}">
-  This message came from the ${escape(org.shortName)} Portal. Do not reply to it; use the portal at
+  This message came from the ${escape(portalLabel)}. Do not reply to it; use the portal at
   <a href="${PORTAL_URL}" style="color:${emailPalette.inkMuted}">${PORTAL_URL}</a>.
 </td></tr>
 </table>

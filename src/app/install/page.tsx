@@ -4,15 +4,16 @@ import Link from 'next/link'
 import { ArrowRight, Share, Smartphone } from 'lucide-react'
 
 import { BrandHeader } from '@/components/layout/brand-header'
+import { appDisplayName } from '@/lib/branding'
 import { buttonVariants } from '@/components/ui/button'
 
 export const metadata: Metadata = {
   title: 'Install the app',
-  description:
-    'Install the CQST Portal on Android from the signed APK, or add it to your home screen on Android or iPhone.',
+  description: `Install ${appDisplayName()} on Android from the signed APK, or add it to your home screen on Android or iPhone.`,
 }
 
 export default function InstallPage() {
+  const appName = appDisplayName()
   return (
     <div className="relative flex min-h-dvh flex-col bg-paper">
       <div
@@ -48,7 +49,7 @@ export default function InstallPage() {
             className="size-14 rounded-sm border border-line bg-surface object-contain"
           />
           <h1 className="font-display text-[30px] leading-tight text-ink">
-            Add the CQST Portal to your home screen
+            Add {appName} to your home screen
           </h1>
         </div>
 
@@ -73,7 +74,7 @@ export default function InstallPage() {
             <div>
               <p className="font-display text-lg text-ink">Android app (signed APK)</p>
               <p className="mt-1 text-[12px] leading-relaxed text-ink-500">
-                Version 1.1, with the CQST logo as the launcher icon. A small app shell
+                Version 1.1, with the portal logo as the launcher icon. A small app shell
                 around the same portal. It works on the campus HTTP address, covers the
                 full screen, and does not need an app store.
               </p>
@@ -93,7 +94,7 @@ export default function InstallPage() {
               2. Open it and allow &ldquo;Install unknown apps&rdquo; for the browser or
               Files app when Android asks.
             </li>
-            <li>3. Open CQST Portal and sign in with your CQST account.</li>
+            <li>3. Open {appName} and sign in with your institute account.</li>
           </ol>
           <p className="mt-2 text-[11px] leading-relaxed text-ink-400">
             The APK is signed by the centre; future updates keep the same signing key.
@@ -121,7 +122,7 @@ export default function InstallPage() {
                 <span className="text-ink">Add</span>.
               </li>
               <li>
-                <span className="font-medium text-ink">4.</span> The CQST icon appears on your
+                <span className="font-medium text-ink">4.</span> The portal icon appears on your
                 home screen.
               </li>
             </ol>
@@ -156,7 +157,7 @@ export default function InstallPage() {
           <h2 className="font-display text-lg text-ink">On a laptop or desktop</h2>
           <p className="mt-2 text-[13px] leading-relaxed text-ink-600">
             In Chrome or Edge, open the browser menu and look for{' '}
-            <span className="text-ink">Install CQST Portal</span> (or the install icon in the
+            <span className="text-ink">Install {appName}</span> (or the install icon in the
             address bar). This appears only on HTTPS addresses, so on the local HTTP address
             use a bookmark instead.
           </p>
@@ -170,14 +171,8 @@ export default function InstallPage() {
           >
             the portal
           </Link>{' '}
-          and use your CQST account, or write to{' '}
-          <a
-            href="mailto:cqstoffice@iitmandi.ac.in"
-            className="font-mono text-[12px] text-ink-500 underline-offset-4 hover:text-ink hover:underline"
-          >
-            cqstoffice@iitmandi.ac.in
-          </a>
-          .
+          and use your institute account, or ask your organisation&rsquo;s office for
+          help.
         </p>
       </main>
 

@@ -51,6 +51,7 @@ const PAGE_TITLES: readonly PageTitleRule[] = [
   { label: 'Application', segments: ['admin', 'onboarding', '[id]'] },
   { label: 'Committee', segments: ['admin', 'committees', '[scholarId]'] },
   { label: 'Files and backups', segments: ['guide', 'server', 'files'] },
+  { label: 'Jupyter notebooks', segments: ['guide', 'server', 'jupyter'] },
   { label: 'GPU and fair use', segments: ['guide', 'server', 'gpu'] },
   { label: 'House rules', segments: ['guide', 'server', 'rules'] },
   { label: 'Server specifications', segments: ['guide', 'server', 'specs'] },

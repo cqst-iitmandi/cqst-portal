@@ -161,6 +161,8 @@ export type AdvisorAssignmentRow = {
 
 export type ProfGroupRow = {
   id: string
+  /** Owning org (0081). A group is never visible outside its org. */
+  org_id: string
   name: string
   code: string | null
   advisor_id: string
@@ -1238,31 +1240,138 @@ export type WorkspaceTaskRow = {
   updated_at: string
 }
 
-export type ChatChannelRow = {
+/** `public.chat_teams` — a workspace; public to the org or private to members (0078). */
+export type ChatTeamVisibility = 'public' | 'private'
+
+export type ChatTeamRow = {
   id: string
-  channel_type: 'group' | 'whatsapp_bridge' | 'support' | 'direct'
+  org_id: string
   name: string
   description: string | null
-  group_id: string | null
-  whatsapp_group_link: string | null
-  whatsapp_number: string | null
-  created_by: string
+  visibility: ChatTeamVisibility
+  /** Null for the workspace backfilled before any account existed. */
+  created_by: string | null
   created_at: string
+  updated_at: string
+  archived_at: string | null
 }
 
-export type ChatMessageRow = {
+export type ChatTeamMemberRole = 'owner' | 'member'
+
+/** `public.chat_team_members` — team roster, `owner` may manage the team (0078). */
+export type ChatTeamMemberRow = {
+  team_id: string
+  user_id: string
+  org_id: string
+  role: ChatTeamMemberRole
+  added_by: string | null
+  joined_at: string
+}
+
+/**
+ * `public.chat_channels` — a conversation (0078). `standard` is open to its
+ * team (and to the org when the team is public), `private` to its members, and
+ * `dm`/`group_dm` carry no team and no name.
+ */
+export type ChatChannelKind = 'standard' | 'private' | 'dm' | 'group_dm'
+
+export type ChatChannelRow = {
   id: string
-  channel_id: string
-  sender_id: string
-  body: string
+  org_id: string | null
+  team_id: string | null
+  kind: ChatChannelKind
+  name: string | null
+  description: string | null
+  topic: string | null
+  group_id: string | null
+  /** Null for the workspace channels seeded before any account existed. */
+  created_by: string | null
   created_at: string
+  archived_at: string | null
+  last_message_at: string | null
+  /**
+   * Canonical member-set key for a direct conversation (`dm:<sorted user ids>`),
+   * trigger-managed by 0080; `null` for a team channel. Unique when present.
+   */
+  dm_key: string | null
 }
 
+export type ChatChannelMemberRole = 'owner' | 'member'
+
+/** `public.chat_channel_members` — membership, read state and mute (0078). */
 export type ChatChannelMemberRow = {
   id: string
   channel_id: string
   user_id: string
+  org_id: string | null
+  role: ChatChannelMemberRole
   added_by: string | null
+  created_at: string
+  last_read_at: string | null
+  muted_until: string | null
+}
+
+export type ChatMessageImportance = 'normal' | 'high' | 'urgent'
+export type ChatMessageKind = 'message' | 'system'
+
+/**
+ * `public.chat_messages` — a root post or a one-level reply (0078). A row is
+ * soft-deleted, never removed by a client.
+ */
+export type ChatMessageRow = {
+  id: string
+  channel_id: string
+  sender_id: string
+  org_id: string | null
+  parent_id: string | null
+  body: string
+  subject: string | null
+  importance: ChatMessageImportance
+  edited_at: string | null
+  deleted_at: string | null
+  kind: ChatMessageKind
+  reply_count: number
+  last_reply_at: string | null
+  created_at: string
+}
+
+/** `public.chat_reactions` — one emoji per person per message (0078). */
+export type ChatReactionRow = {
+  id: string
+  message_id: string
+  user_id: string
+  org_id: string
+  emoji: string
+  created_at: string
+}
+
+/** `public.chat_pins` — a pinned message in a channel (0078). */
+export type ChatPinRow = {
+  channel_id: string
+  message_id: string
+  org_id: string
+  pinned_by: string | null
+  created_at: string
+}
+
+/** `public.chat_attachments` — an uploaded file's metadata (0078/0079). */
+export type ChatAttachmentRow = {
+  id: string
+  message_id: string
+  org_id: string
+  storage_path: string
+  file_name: string
+  mime_type: string
+  size_bytes: number
+  uploaded_by: string
+  created_at: string
+}
+
+/** `public.chat_mentions` — the people named in a message (0078). */
+export type ChatMentionRow = {
+  message_id: string
+  user_id: string
+  org_id: string
   created_at: string
 }
 
@@ -1627,6 +1736,15 @@ export type MeetingRow = {
   room_booking_id: string | null
   created_at: string
   updated_at: string
+}
+
+/** `public.org_units_public` — cross-org display fields, never a mailbox (0081). */
+export type OrgUnitPublicRow = {
+  id: string
+  code: string
+  name: string
+  kind: OrgKind
+  logo_path: string | null
 }
 
 /** `public.hall_booking_directory` — safe schedule projection (no purpose/note). */
@@ -2185,10 +2303,28 @@ export type Database = {
         Update: Partial<WorkspaceTaskRow>
         Relationships: []
       }
+      chat_teams: {
+        Row: ChatTeamRow
+        Insert: InsertShape<ChatTeamRow, 'name'>
+        Update: Partial<ChatTeamRow>
+        Relationships: []
+      }
+      chat_team_members: {
+        Row: ChatTeamMemberRow
+        Insert: InsertShape<ChatTeamMemberRow, 'team_id' | 'user_id'>
+        Update: Partial<ChatTeamMemberRow>
+        Relationships: []
+      }
       chat_channels: {
         Row: ChatChannelRow
-        Insert: InsertShape<ChatChannelRow, 'name' | 'created_by'>
+        Insert: InsertShape<ChatChannelRow, never>
         Update: Partial<ChatChannelRow>
+        Relationships: []
+      }
+      chat_channel_members: {
+        Row: ChatChannelMemberRow
+        Insert: InsertShape<ChatChannelMemberRow, 'channel_id' | 'user_id'>
+        Update: Partial<ChatChannelMemberRow>
         Relationships: []
       }
       chat_messages: {
@@ -2197,10 +2333,31 @@ export type Database = {
         Update: Partial<ChatMessageRow>
         Relationships: []
       }
-      chat_channel_members: {
-        Row: ChatChannelMemberRow
-        Insert: InsertShape<ChatChannelMemberRow, 'channel_id' | 'user_id'>
-        Update: Partial<ChatChannelMemberRow>
+      chat_reactions: {
+        Row: ChatReactionRow
+        Insert: InsertShape<ChatReactionRow, 'message_id' | 'user_id' | 'emoji'>
+        Update: Partial<ChatReactionRow>
+        Relationships: []
+      }
+      chat_pins: {
+        Row: ChatPinRow
+        Insert: InsertShape<ChatPinRow, 'channel_id' | 'message_id'>
+        Update: Partial<ChatPinRow>
+        Relationships: []
+      }
+      chat_attachments: {
+        Row: ChatAttachmentRow
+        Insert: InsertShape<
+          ChatAttachmentRow,
+          'message_id' | 'storage_path' | 'file_name' | 'mime_type' | 'size_bytes' | 'uploaded_by'
+        >
+        Update: Partial<ChatAttachmentRow>
+        Relationships: []
+      }
+      chat_mentions: {
+        Row: ChatMentionRow
+        Insert: InsertShape<ChatMentionRow, 'message_id' | 'user_id'>
+        Update: Partial<ChatMentionRow>
         Relationships: []
       }
       chat_reports: {
@@ -2324,6 +2481,10 @@ export type Database = {
         Row: HallBookingDirectoryRow
         Relationships: []
       }
+      org_units_public: {
+        Row: OrgUnitPublicRow
+        Relationships: []
+      }
     }
     Functions: {
       assign_ta_guide: {
@@ -2337,6 +2498,11 @@ export type Database = {
       claim_window_open: {
         Args: { p_user?: string | null }
         Returns: boolean
+      }
+      /** 0080 wrapper over `app.chat_unread_count` for the nav badge. */
+      chat_unread_count: {
+        Args: { p_channel: string }
+        Returns: number
       }
       cancel_meeting: {
         Args: { p_meeting_id: string }

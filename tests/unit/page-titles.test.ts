@@ -28,6 +28,8 @@ describe('pageTitleForPath', () => {
     expect(pageTitleForPath('/leave/abc/record')?.label).toBe('Leave record')
     expect(pageTitleForPath('/calendar/annual-day/edit')?.label).toBe('Edit event')
     expect(pageTitleForPath('/guide/server/files')?.label).toBe('Files and backups')
+    // Jupyter left the rail but keeps its own heading (guide audit: one index).
+    expect(pageTitleForPath('/guide/server/jupyter')?.label).toBe('Jupyter notebooks')
   })
 
   it('returns nothing for a route no rule describes', () => {
@@ -126,6 +128,7 @@ describe('navLabelForPath', () => {
     expect(navLabelForPath('/claims/new')).toBe('Submit a claim')
     expect(navLabelForPath('/admin/groups/abc')).toBe('Research group')
     expect(navLabelForPath('/admin/users/abc')).toBe('Account')
+    expect(navLabelForPath('/guide/server/jupyter')).toBe('Jupyter notebooks')
   })
 
   it('names every secondary page instead of "Dashboard"', () => {

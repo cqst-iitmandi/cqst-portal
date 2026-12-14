@@ -162,3 +162,42 @@ insert into public.feature_flags (key, enabled, description, rollout) values
   ('module.email_inbound', false, 'IMAP inbound pipeline and triage.',          '{}'::jsonb),
   ('policy.mfa_required',  true,  'TOTP MFA mandatory for chair, prof, super_admin.', '{}'::jsonb)
 on conflict (key) do nothing;
+
+-- -----------------------------------------------------------------------------
+--  Chat workspace (0078) — one CQST team with its two standard channels.
+--  No account exists at seed time, so `created_by` is NULL and the channels are
+--  owned by the workspace. They are public-team channels: every CQST member can
+--  read and post, and the first channel owner is appointed from the members
+--  panel. Idempotent: a re-seed never duplicates a team or channel.
+-- -----------------------------------------------------------------------------
+insert into public.chat_teams (org_id, name, description, visibility)
+select
+  o.id,
+  'CQST',
+  'Centre-wide workspace: announcements, office hours and research chatter.',
+  'public'
+from public.org_units o
+where o.code = 'CQST'
+  and not exists (
+    select 1
+    from public.chat_teams t
+    where t.org_id = o.id
+      and t.name = 'CQST'
+  );
+
+insert into public.chat_channels (org_id, team_id, kind, name, topic)
+select t.org_id, t.id, 'standard', v.name, v.topic
+from public.chat_teams t
+join public.org_units o on o.id = t.org_id and o.code = 'CQST'
+cross join (
+  values
+    ('General', 'Everything the centre needs to know.'),
+    ('Office hours', 'When the office and the chair are available.')
+) as v(name, topic)
+where t.name = 'CQST'
+  and not exists (
+    select 1
+    from public.chat_channels c
+    where c.team_id = t.id
+      and c.name = v.name
+  );

@@ -30,7 +30,7 @@ export default async function LoginPage({
       </div>
 
       <p className="mt-6 text-[12px] leading-relaxed text-ink-500">
-        New to CQST?{' '}
+        Need an account?{' '}
         <Link
           href="/join"
           className="font-medium text-ink underline underline-offset-4 transition-colors hover:text-gold-700"

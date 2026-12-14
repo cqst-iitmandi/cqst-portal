@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next'
 import type { ReactNode } from 'react'
 import { IBM_Plex_Mono, IBM_Plex_Sans, IBM_Plex_Serif } from 'next/font/google'
 import { ServiceWorkerRegistrar } from '@/components/pwa/register-sw'
+import { INSTITUTE_BRAND, appDisplayName } from '@/lib/branding'
 import './globals.css'
 
 /*
@@ -30,27 +31,33 @@ const plexMono = IBM_Plex_Mono({
   display: 'swap',
 })
 
+/*
+ * The document shell cannot know which org a visitor will sign in to, so its
+ * metadata carries the deployment identity (`NEXT_PUBLIC_APP_NAME`). The
+ * authenticated layout names the active org in its own titles.
+ */
+const APP_NAME = appDisplayName()
+const INSTITUTE_NAME = INSTITUTE_BRAND.name
+
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL ?? 'http://172.18.72.31:3000'),
   title: {
-    default: 'CQST Portal · IIT Mandi',
-    template: '%s · CQST Portal',
+    default: `${APP_NAME} · ${INSTITUTE_NAME}`,
+    template: `%s · ${APP_NAME}`,
   },
-  description:
-    'Centre for Quantum Science and Technologies, IIT Mandi — leave, events, conferences and announcements in one internal portal.',
-  applicationName: 'CQST Portal',
-  authors: [{ name: 'CQST, IIT Mandi' }],
+  description: `${APP_NAME} — academic leave, events, conferences and announcements in one internal portal at ${INSTITUTE_NAME}.`,
+  applicationName: APP_NAME,
+  authors: [{ name: INSTITUTE_NAME }],
   openGraph: {
     type: 'website',
-    siteName: 'CQST Portal · IIT Mandi',
-    title: 'CQST Portal · IIT Mandi',
-    description:
-      'Academic leave, events, conferences and announcements for the Centre for Quantum Science and Technologies, IIT Mandi.',
+    siteName: `${APP_NAME} · ${INSTITUTE_NAME}`,
+    title: `${APP_NAME} · ${INSTITUTE_NAME}`,
+    description: `Academic leave, events, conferences and announcements for ${INSTITUTE_NAME}.`,
   },
   robots: { index: false, follow: false },
   appleWebApp: {
     capable: true,
-    title: 'CQST Portal',
+    title: APP_NAME,
     statusBarStyle: 'default',
   },
   formatDetection: { telephone: false },

@@ -216,7 +216,9 @@ chain to one stage, and do not give project staff a chair stage.
 
 | Use case | SA | CH | OF | PR | PD | PH | IP | JP | MT | MC | BT | MS | PS | IN | Should be enforced in |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|---|
-| Chat in visible channels | deny³⁶ | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `/chat`; `chat_channels`/`chat_messages` RLS (`0026`); `app.can_view_chat_channel()` |
+| Create a team or channel | deny³⁶ | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `/chat`; `createTeamAction`/`createChannelAction`; `chat_teams`/`chat_channels` insert policies (`0078`) |
+| Chat in a visible conversation | deny³⁶ | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `/chat`; `app.can_view_chat_channel()`/`can_post_chat_channel()` (`0078`) |
+| Open a private team, private channel or DM the caller is not in | deny³⁶ | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `app.can_view_chat_channel()`; channel-member policies (`0078`) |
 | Report a chat message | deny³⁶ | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `chat_reports_insert` in `0044_cqst_features.sql` |
 | Moderate a report / remove content | deny³⁶ | allow | allow | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | deny | `chat_reports_read/update`; `chat_messages` moderation policy (`0026`, `0044`) |
 | Read announcements | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | allow | `/announcements`; RLS `announcements_select` |
@@ -225,7 +227,10 @@ chain to one stage, and do not give project staff a chair stage.
 
 34. Chat moderation is office/chair in RLS (`chat_reports_*`). The platform role is outside the
     `/chat` route, so it cannot moderate there; requirements §9 also require moderation actions
-    to be audited.
+    to be audited. Conversation membership is the read rule, not seniority: a chair or office seat
+    sees a private team, a private channel or a DM only when it is an invited member, and a live
+    seat grants no blanket access. Attachments live in the private `chat` bucket under the same
+    channel rule (`0078`/`0079`).
 35. Professors publish to own advisees / a single role, never broadcast; `pinned` is
     dropped for professors (`PINNERS` is chair/SA). Office is a `BROADCASTER` in the
     action although `ROLE_PERMISSIONS.office` omits `announcements.broadcast`; see gap G6.

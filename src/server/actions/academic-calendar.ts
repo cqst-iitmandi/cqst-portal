@@ -51,18 +51,26 @@ const createItemSchema = z
 async function academicCalendarRecipients(
   groupId: string | null,
   roles: readonly RoleKey[],
+  orgId: string | null,
 ): Promise<PortalRecipient[]> {
   if (groupId) {
     const admin = createAdminClient()
-    const { data: group } = await admin
+    const groupQuery = admin
       .from('prof_groups')
       .select('advisor_id')
       .eq('id', groupId)
-      .maybeSingle()
+    const { data: group } = await (orgId
+      ? groupQuery.eq('org_id', orgId)
+      : groupQuery
+    ).maybeSingle()
+
+    // A research group in another org is not a valid audience (0081): do not
+    // mail its members from this org's calendar.
+    if (!group) return []
 
     const [members, guide] = await Promise.all([
       groupMemberRecipients(groupId),
-      profileRecipient(group?.advisor_id ?? null),
+      profileRecipient(group.advisor_id ?? null),
     ])
 
     return byEmail([...members, ...(guide ? [guide] : [])])
@@ -102,6 +110,20 @@ export async function createAcademicCalendarItemAction(
   const validRoles = parsed.data.targetRoles.filter(isRoleKey)
   const supabase = await createClient()
 
+  // A group target must be in the caller's org; `prof_groups` is RLS-scoped, so
+  // another org's id resolves to nothing (0081).
+  if (parsed.data.targetGroupId) {
+    const { data: target } = await supabase
+      .from('prof_groups')
+      .select('id')
+      .eq('id', parsed.data.targetGroupId)
+      .maybeSingle()
+
+    if (!target) {
+      return { ok: false, message: 'Choose a research group in your organisation.' }
+    }
+  }
+
   const { data, error } = await supabase
     .from('academic_calendar_items')
     .insert({
@@ -127,6 +149,7 @@ export async function createAcademicCalendarItemAction(
       const recipients = await academicCalendarRecipients(
         parsed.data.targetGroupId ?? null,
         validRoles,
+        session.orgId,
       )
 
       if (recipients.length > 0) {

@@ -1,15 +1,8 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import {
-  ArrowLeft,
-  Boxes,
-  Cpu,
-  HardDrive,
-  KeyRound,
-  ShieldCheck,
-  Terminal,
-} from 'lucide-react'
+import { Boxes, Cpu, HardDrive, KeyRound, ShieldCheck, Terminal } from 'lucide-react'
 
+import { GuideBreadcrumb } from '@/components/guide/guide-breadcrumb'
 import { ServerSectionIndex } from '@/components/guide/server-sections'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { StatusStamp } from '@/components/ui/stamp'
@@ -78,13 +71,9 @@ export default async function ServerGuidePage() {
   return (
     <div className="space-y-8">
       <header className="border-b border-line pb-6">
-        <Link
-          href="/guide"
-          className="inline-flex items-center gap-1.5 text-[12px] font-medium text-ink-500 hover:text-ink"
-        >
-          <ArrowLeft aria-hidden="true" className="size-3.5" />
-          Roles and access
-        </Link>
+        <GuideBreadcrumb
+          items={[{ label: 'Roles & guide', href: '/guide' }, { label: 'Server & HPC' }]}
+        />
         <p className="text-stamp mt-4 text-gold-700">Reference</p>
         <h1 className="mt-2 font-display text-3xl leading-tight text-ink">
           Server &amp; HPC access
@@ -223,9 +212,9 @@ pueue log <id>`}
             </p>
             <p>
               Quotas are active. The professor account has 540 GB soft / 560 GB hard, the
-              student account 120 GB soft / 140 GB hard, and the <code>cqst-nas</code> group
-              700 GB / 720 GB, with a 7-day grace at the soft limit. A 500 GB dataset fits,
-              but it uses almost the whole shared professor allowance.
+              student account 120 GB soft / 140 GB hard, and the <code>cqst-nas</code>{' '}
+              group 700 GB / 720 GB, with a 7-day grace at the soft limit. A 500 GB
+              dataset fits, but it uses almost the whole shared professor allowance.
             </p>
           </CardContent>
         </Card>

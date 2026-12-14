@@ -62,12 +62,14 @@ Rules applied to every added message:
 | Onboarding / committees / progress | see `onboarding*.ts`, `committees.ts`, `progress.ts` | Applicant, guide, committee | Existing |
 | Office requests / bug reports | `office-requests.ts`, `bug-reports.ts` | Owners of those modules | Existing (other agents) |
 | Accounts / auth | `accounts.ts`, `auth.ts`, onboarding invite | Invitee, account holder | Existing |
-| Chat — message | `sendChatMessageAction` | Other channel members | **Not applicable by design**: chat is email-free; recipients get a web push (`notifyUsersPush`) and the in-app channel |
+| Chat — mention / DM / reply | `sendChatMessageAction` | The mentioned member, the DM participants, the root author | **Not applicable by design**: chat is email-free; recipients get a best-effort web push (`notifyUsersPush`) and the in-app row. A plain channel post notifies nobody. |
+| Chat — channel post | `sendChatMessageAction` | — | None: no mail and no push when nobody is mentioned and it is not a DM or a reply to your post |
 
 ## Deliberate exceptions
 
-- **Chat** never sends email. A message is low-value, high-volume data; it gets a
-  push notification to the other channel members and lives in the channel.
+- **Chat** never sends email. A mention, a direct message and a reply to your own post get a
+  best-effort push and an in-app row; any other channel post notifies nobody. No message body,
+  file name or attachment is placed in a push payload or a mail body.
 - **Meeting RSVP** and **meeting update** are not emitted: there is no update
   action, and an RSVP is answered in the portal rather than by mail.
 - **Public events** on publish are not mailed; reach comes from the public event

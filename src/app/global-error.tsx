@@ -3,6 +3,7 @@
 import { useEffect, type CSSProperties } from 'react'
 
 import { digestOf, incidentReportPath, safeReportRef } from '@/lib/error-report'
+import { appDisplayName } from '@/lib/branding'
 
 /**
  * The last line of defence: rendered when the root layout itself fails.
@@ -148,7 +149,7 @@ export default function GlobalError({
             </a>
           </div>
 
-          <p style={footer}>CQST · IIT Mandi</p>
+          <p style={footer}>{appDisplayName()} · IIT Mandi</p>
         </main>
       </body>
     </html>

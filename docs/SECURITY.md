@@ -102,10 +102,11 @@ Other invariants:
   `end_platform_break_glass()` records an early end. It expires by clock.
 - **Known residue.** 0070 rewrote the remaining org-scoped policies to the seat, but helper
   functions called *inside* policies (`can_view_event`, `can_manage_event`, `can_view_meeting`,
-  `can_manage_meeting`, `can_view_project`, `can_view_committee`, `can_view_chat_channel`,
-  `can_manage_chat_channel`, and the announcement/task/leave-insert/profile guards) still ask the
-  global role. The restrictive org-scope policies keep that inside one tenant; it is the next
-  wave, stated rather than hidden.
+  `can_manage_meeting`, `can_view_project`, `can_view_committee`, and the
+  announcement/task/leave-insert/profile guards) still ask the global role. The chat helpers were
+  rewritten for `0078` and are conversation-scoped, not role-scoped (§5.1). The restrictive
+  org-scope policies keep the remaining residue inside one tenant; it is the next wave, stated
+  rather than hidden.
 
 ## 5. RLS model and helpers
 
@@ -129,6 +130,32 @@ RLS is the authorisation authority, not a second line behind the UI.
 | `app.can_grant_role()` / `rank()`             | Grant ceiling                                                                                 |
 | `app.platform_break_glass_active()`           | Live, unexpired, not-ended platform read grant                                                |
 | `app.set_audit_hash()`                        | Hash-chained audit writer                                                                     |
+
+### 5.1 Chat visibility and attachments
+
+Chat is the one surface where **seniority buys nothing**: a private team, a private channel, a
+`dm` or a `group_dm` is readable only by its members.
+
+- `app.can_view_chat_channel(channel)` is the single read rule. It requires a live membership of
+  the channel's organisation, then: channel membership for `dm`, `group_dm` and `private`; team
+  membership for `standard`, or organisation membership when the team is public.
+- A live office/chair seat, and the global `office`/`chair` key, do not widen it. There is no admin
+  bypass on the transcript; moderation works from reported rows (`chat_reports_*`), not from a
+  silent read.
+- `app.can_post_chat_channel(channel)` = can view **and** not archived.
+  `app.can_manage_chat_channel(channel)` = channel owner, team owner or platform `super_admin`.
+- The unread endpoint (`GET /api/chat/unread`) returns the caller's own count only, with an
+  `ETag`/304 and no role branch.
+- **Attachments** live in the private `chat` bucket under
+  `chat/<channel-uuid>/<uuid>-<safe-name>`. Read requires
+  `app.can_view_chat_channel(app.chat_channel_from_path(name))`; write requires
+  `can_post_chat_channel` for the same path. The cap is 10 MB and the MIME allow-list is images,
+  PDF, text, office documents and zip. Links are short-lived signed URLs; there is no public
+  object, no anonymous read, and no direct HTML/SVG render of a stored file. Filenames are
+  sanitised and rendered as text.
+- Messages are soft-deleted (never hard-deleted by a client), an author edits the content and never
+  the sender, and an attachment row is bound to one message and channel so a file cannot be
+  re-pointed to another conversation.
 
 ## 6. Email security, unsubscribe and statutory mail
 

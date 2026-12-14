@@ -89,7 +89,7 @@ class and coalescing window. The classes:
 
 | Class           | Meaning                                              | Examples                                                                                                    |
 | --------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `never`         | In-app only                                          | Chat, compute progress, routine booking confirmation                                                      |
+| `never`         | In-app only (some also push)                         | Chat (`chat.activity`), compute progress, routine booking confirmation                                     |
 | `digest`        | Digest only, usually opt-in                          | Announcements, event published/cancelled, task assigned, deadline reminders, changelog                      |
 | `workflow`      | Formal workflow mail; unsubscribable                 | Leave/claim submitted, approval waiting, meeting invitation, booking request, minutes submitted, bug report, onboarding office review |
 | `decision`      | Formal decision record; cannot be unsubscribed       | Leave/claim/minutes decision                                                                                |
@@ -148,13 +148,17 @@ three messages, while a retried action is still one row (audit 06 C1).
 ### 3.5 Push
 
 - `notifyUsersPush` runs through the same `planDelivery` as mail: a category with push off, a
-  routine event in quiet hours, or a chat/ticket notice the contract sends in-app only does not
-  push.
-- The three current call sites (a leave decision, a chat message, a new ticket) pass a URL; the
-  helper maps it to the same event key (`leave.decision`, `claim.decision`, `meeting.invite`,
+  routine event in quiet hours, or an event the contract sends in-app only does not push. Chat is
+  the narrow case: only a mention, a direct message and a reply to your own post push; any other
+  channel post notifies nobody.
+- The three current call sites (a leave decision, a chat mention/DM/reply, a new ticket) pass a URL;
+  the helper maps it to the same event key (`leave.decision`, `claim.decision`, `meeting.invite`,
   `booking.requested`, `system.generic`).
 - A 404/410 from the push service deletes that subscription; fan-out is capped at 60 pushes per org
   per minute through `consume_rate_limit`.
+- No chat body, file name, attachment or transcript is placed in a push payload or a mail body,
+  and recipients are re-checked against `can_view_chat_channel` at send time, so a removed member
+  stops receiving immediately.
 - Sign-out deletes the person's subscriptions, so a shared machine stops receiving the previous
   account's alerts.
 
@@ -384,8 +388,9 @@ schedule; the current runtime does not send one automatically.
 
 ## 9. Manual acceptance checks
 
-1. **In-app only.** Trigger a chat message or a booking confirmation whose policy class is
-   `never`. The recipient must see a new bell row and receive no email.
+1. **In-app only.** Trigger a mention or direct message in chat, or a booking confirmation whose
+   policy class is `never`. The recipient must see a new bell row and receive no email; a plain
+   channel post that mentions nobody creates no notification at all.
 2. **Decision always arrives.** Approve a leave request as the Chair. The applicant must get a
    decision email even if their category email/digest flags are off, and the in-app row must
    exist.
@@ -403,7 +408,7 @@ schedule; the current runtime does not send one automatically.
    and no recipient address is visible to another. Repeat for an academic-calendar notice.
 7. **Preferences.** On `/settings`, turn email off for “Approvals waiting” and keep decision mail
    on. A new approval must not email you; a final decision must. Enable push for a category, then
-   trigger a chat message: no push where the category is off.
+   trigger a chat mention: no push where the category is off.
 8. **Seat transfer.** Transfer the office seat. Onboarding “ready for office review”, bug reports
    and academic-calendar mail must follow the new holder, not the previous one.
 9. **Vacant seat.** Set the chair seat holder to NULL and move a leave request to stage 2. The

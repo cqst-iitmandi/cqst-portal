@@ -10,6 +10,7 @@ import {
 import { requiresMfa } from '@/lib/authority'
 import { getActiveOrg, listMyOrgs } from '@/lib/org'
 import { isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
+import { cacheKey, cachedJson } from '@/server/cache'
 import { todayIST } from '@/server/services/leave-policy'
 import type { Json, OrgMemberType, ProfileStatus } from '@/types/database'
 
@@ -57,6 +58,8 @@ export interface SessionUser {
   orgId: string | null
   orgCode: string | null
   orgName: string | null
+  /** `org_units.logo_path` for the active org, when one is stored. */
+  orgLogoPath: string | null
   /** Every org the person actively belongs to. */
   orgs: SessionOrg[]
   /** Per-org office/chair flags, keyed by org code. */
@@ -108,7 +111,7 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
     { data: roleRows },
     { data: seatRows },
     aalResult,
-    { data: mfaFlag },
+    mfaEnabled,
   ] = await Promise.all([
     supabase
       .from('profiles')
@@ -127,11 +130,16 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
       data: null,
       error: null,
     })),
-    supabase
-      .from('feature_flags')
-      .select('enabled')
-      .eq('key', 'policy.mfa_required')
-      .maybeSingle(),
+    // A platform flag, not a person's row: share one cached value for 30 s
+    // instead of reading it on every request of every session.
+    cachedJson(cacheKey('feature-flag', 'policy.mfa_required'), 30, async () => {
+      const { data } = await supabase
+        .from('feature_flags')
+        .select('enabled')
+        .eq('key', 'policy.mfa_required')
+        .maybeSingle()
+      return data?.enabled ?? null
+    }),
   ])
 
   let resolvedProfile = profile
@@ -261,7 +269,7 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
     roles,
     hasOrgSeat: sessionOrgs.some((org) => org.office || org.chair),
     mfaEnrolled,
-    policyEnabled: mfaFlag ? Boolean(mfaFlag.enabled) : true,
+    policyEnabled: mfaEnabled ?? true,
   })
 
   let statusReason: string | null = null
@@ -298,6 +306,7 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
     orgId: activeOrg?.id ?? null,
     orgCode: activeOrg?.code ?? null,
     orgName: activeOrg?.name ?? null,
+    orgLogoPath: activeOrg?.logoPath ?? null,
     orgs: sessionOrgs,
     orgRoles,
     isOrgOffice: activeRoles?.office ?? false,

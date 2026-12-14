@@ -15,6 +15,7 @@ Email is the notification and evidence channel: every message, decision and corr
 | Meetings       | Invitations and RSVP, atomic room hold, in-place reschedule with an invitee diff, completion, versioned minutes |
 | Calendar       | Talks, seminars, defences, workshops, holidays and a unified month/week/agenda over centre sources          |
 | Claims         | Bills and contingency claims with per-item receipts, office/guide/chair routing, record PDF and register    |
+| Chat           | In-portal Teams-style workspace: teams, channels, DMs, one-level threads, reactions, pins, mentions, attachments, search, read state, presence; no external links, never email |
 | Announcements  | Targeted notices with per-category channel preferences and one-click unsubscribe for routine mail           |
 | Projects       | Projects, PI/co-PI, project staff membership, committees, progress reports and MTP/intern access            |
 | Administration | Accounts and five-state lifecycle, roles and seats, onboarding, operations, audit, platform console         |

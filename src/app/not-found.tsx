@@ -2,7 +2,13 @@ import Link from 'next/link'
 import { ArrowLeft } from 'lucide-react'
 import { buttonVariants } from '@/components/ui/button'
 import { CircuitRule } from '@/components/ui/circuit-rule'
+import { appDisplayName } from '@/lib/branding'
 
+/**
+ * The unmatched-route screen. It is rendered outside any org-aware layout, so
+ * it names the deployment rather than guessing a tenant: a refund notice from
+ * one school must never appear on another org's portal.
+ */
 export default function NotFound() {
   return (
     <div className="flex min-h-dvh flex-col items-center justify-center bg-paper px-6 py-16">
@@ -12,8 +18,8 @@ export default function NotFound() {
           This page is not in the ledger.
         </h1>
         <p className="mt-3 text-sm leading-relaxed text-ink-500">
-          The link may be out of date, or the record may have moved. Nothing has
-          been deleted — ask the CQST office if you expected to find it here.
+          The link may be out of date, or the record may have moved. Nothing has been
+          deleted — ask your office if you expected to find it here.
         </p>
 
         <div className="mt-8 flex flex-wrap items-center gap-2">
@@ -33,8 +39,8 @@ export default function NotFound() {
         </div>
 
         <CircuitRule className="mt-12" />
-        <p className="mt-4 font-mono text-[11px] uppercase tracking-[0.14em] text-ink-300">
-          CQST · IIT Mandi
+        <p className="mt-4 font-mono text-[11px] tracking-[0.14em] text-ink-300 uppercase">
+          {appDisplayName()} · IIT Mandi
         </p>
       </div>
     </div>

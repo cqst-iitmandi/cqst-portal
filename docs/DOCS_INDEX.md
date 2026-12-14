@@ -27,6 +27,8 @@ document in the same change.
 | [MULTI_ORG_SCHEMA.md](./MULTI_ORG_SCHEMA.md)               | Multi-organisation schema contract for `0045`+, including the deferred tables and the CQST-only seed rule. | Database               |
 | [MIGRATION_CLEANUP.md](./MIGRATION_CLEANUP.md)             | Plan for the `0001`–`0047` baseline, the generator and its pending snapshot (§8).                        | Database               |
 | [NOTIFICATIONS_AND_SCALE.md](./NOTIFICATIONS_AND_SCALE.md) | Notification taxonomy, per-category caps, quiet hours, digests, dedupe keys and the scale limits.          | Backend / email        |
+| [REDIS.md](./REDIS.md)                                     | Optional Redis layer: shared cache keys/TTLs, distributed rate limits, unread cache, invalidation and operations. | Backend / scale        |
+| [CHAT_TEAMS_REWRITE.md](./CHAT_TEAMS_REWRITE.md)           | Build contract and data/permission model for the in-portal Teams-style chat rewrite (`0078`/`0079`).        | Product / database     |
 | [ORDINANCE.md](./ORDINANCE.md)                             | The three IIT Mandi forms and ordinance clauses the portal must satisfy, field by field.                   | Domain                 |
 | [IIT_MANDI_CASE_STUDY.md](./IIT_MANDI_CASE_STUDY.md)       | How IIT Mandi actually works — units, committees, approval chains — and what this portal covers.           | Domain                 |
 | [STRUCTURE_GAP_ANALYSIS.md](./STRUCTURE_GAP_ANALYSIS.md)   | Portal vs the real institute hierarchy: conflicts, open decisions, and the work each implies.              | Product / architecture |
@@ -80,7 +82,8 @@ acceptance checks. If one disagrees with the code, the code wins.
 | [features/onboarding-and-accounts.md](./features/onboarding-and-accounts.md) | Public `/join`, email OTP, guide approval, office decision, account creation, five-state lifecycle, recovery links, guide assignment, provisioning script.   |
 | [features/bookings-meetings-calendar.md](./features/bookings-meetings-calendar.md) | Hall booking, conflict/buffer rules, recurring series, outsider tickets, meetings, reschedule, completion, versioned minutes, events, academic calendar. |
 | [features/notifications-and-email.md](./features/notifications-and-email.md) | In-app centre, preferences, policy, caps/quiet hours/digest, outbox/dispatch, delivery metrics, unsubscribe, announcements, changelog.                        |
-| [features/admin-and-platform.md](./features/admin-and-platform.md)        | Admin console, seats, operations, audit, org lifecycle, flags, changelog, break-glass, tickets, resources, compute, chat, requests, bugs, guides.              |
+| [features/chat-teams.md](./features/chat-teams.md)                        | Teams, channels, DMs, threads, reactions, pins, mentions, attachments, search, read state, presence, permission model, storage and file map.                    |
+| [features/admin-and-platform.md](./features/admin-and-platform.md)        | Admin console, seats, operations, audit, org lifecycle, flags, changelog, break-glass, tickets, resources, compute, requests, bugs, guides.              |
 | [features/student-access-mtp-intern.md](./features/student-access-mtp-intern.md) | MTP/internship boundary, assignment counter, self-view, supervision, projects, personal-task rule, committees, progress reports, external review links.    |
 | [features/data-and-security.md](./features/data-and-security.md)          | Schema/RLS posture, helpers, hash chains, storage, exports, rate limits, headers, email-link security and the remaining operational gaps.                       |
 

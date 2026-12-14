@@ -1,5 +1,4 @@
 import type { Metadata } from 'next'
-import Link from 'next/link'
 
 import {
   GuideFigure,
@@ -108,15 +107,8 @@ export default async function RustdeskGuidePage() {
 
         <p className="text-[12px] leading-relaxed text-ink-600">
           Passwords are never repeated on this page. The same rule applies to the SSH
-          credentials: the{' '}
-          <Link
-            href="/guide/server"
-            className="font-medium text-ink underline underline-offset-4"
-          >
-            server access overview
-          </Link>{' '}
-          is the only place the portal shows a credential, and only to the roles allowed
-          to use it.
+          credentials: the <strong>Server &amp; HPC</strong> overview is the only place
+          the portal shows a credential, and only to the roles allowed to use it.
         </p>
       </GuideSection>
 

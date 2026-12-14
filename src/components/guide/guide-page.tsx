@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react'
-import Link from 'next/link'
-import { ArrowLeft, ShieldCheck } from 'lucide-react'
+import { ShieldCheck } from 'lucide-react'
 
 import { Card, CardContent } from '@/components/ui/card'
 import { StatusStamp } from '@/components/ui/stamp'
+import { GuideBreadcrumb } from '@/components/guide/guide-breadcrumb'
 import { ServerSectionFooter } from '@/components/guide/server-sections'
 import type { RoleKey } from '@/lib/rbac'
 
@@ -83,13 +83,13 @@ export function GuidePage({
   return (
     <div className="space-y-8">
       <header className="border-b border-line pb-6">
-        <Link
-          href="/guide/server"
-          className="inline-flex items-center gap-1.5 text-[12px] font-medium text-ink-500 hover:text-ink"
-        >
-          <ArrowLeft aria-hidden="true" className="size-3.5" />
-          Server &amp; HPC access
-        </Link>
+        <GuideBreadcrumb
+          items={[
+            { label: 'Roles & guide', href: '/guide' },
+            { label: 'Server & HPC', href: '/guide/server' },
+            { label: title },
+          ]}
+        />
         <p className="text-stamp mt-4 text-gold-700">Server guide</p>
         <h1 className="mt-2 font-display text-3xl leading-tight text-ink">{title}</h1>
         <p className="mt-1.5 max-w-2xl text-[13px] leading-relaxed text-ink-500">

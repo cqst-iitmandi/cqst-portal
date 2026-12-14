@@ -132,7 +132,7 @@ async function writeAudit(
 async function loadGroup(supabase: Client, groupId: string) {
   const { data } = await supabase
     .from('prof_groups')
-    .select('id, name, advisor_id, description')
+    .select('id, name, advisor_id, description, org_id')
     .eq('id', groupId)
     .maybeSingle()
 
@@ -158,6 +158,24 @@ function groupNameCandidates(fullName: string, advisorId: string): string[] {
   return suffixed === base ? [base] : [base, suffixed]
 }
 
+/** A student may only join a group in an org they belong to. */
+async function belongsToOrg(userId: string, orgId: string): Promise<boolean> {
+  const admin = createAdminClient()
+  const today = todayISO()
+  const { data } = await admin
+    .from('org_memberships')
+    .select('org_id')
+    .eq('user_id', userId)
+    .in('status', ['active', 'alumni'])
+    .lte('effective_from', today)
+    .or(`effective_to.is.null,effective_to.gte.${today}`)
+
+  // A legacy account with no membership rows at all keeps the single-org
+  // fallback `app.is_org_member()` already grants.
+  if (!data || data.length === 0) return true
+  return data.some((row) => row.org_id === orgId)
+}
+
 /**
  * The professor's group, created on demand as "<full name> Research Group".
  *
@@ -166,12 +184,23 @@ function groupNameCandidates(fullName: string, advisorId: string): string[] {
  * or centre staff in `syncAdviseeGroup`). A unique violation is not an error
  * here: it means a concurrent accept or a name held by another professor, and
  * either is resolved by re-reading the advisor's row.
+ *
+ * `org_id` is written explicitly (0081): a service-role insert has no
+ * `auth.uid()`, so the column default would drop a second org's group into CQST.
  */
 async function ensureAdvisorGroup(
   actor: SessionUser,
   advisor: { id: string; fullName: string },
 ): Promise<string | null> {
   const admin = createAdminClient()
+
+  const { data: advisorRow } = await admin
+    .from('profiles')
+    .select('org_id')
+    .eq('id', advisor.id)
+    .maybeSingle()
+
+  const orgId = advisorRow?.org_id ?? actor.orgId
 
   const { data: existing } = await admin
     .from('prof_groups')
@@ -184,7 +213,7 @@ async function ensureAdvisorGroup(
   for (const name of groupNameCandidates(advisor.fullName, advisor.id)) {
     const { data: created, error } = await admin
       .from('prof_groups')
-      .insert({ name, advisor_id: advisor.id })
+      .insert({ name, advisor_id: advisor.id, ...(orgId ? { org_id: orgId } : {}) })
       .select('id')
       .single()
 
@@ -226,6 +255,17 @@ async function placeScholarInGroup(
   groupId: string,
 ): Promise<PlaceOutcome> {
   const admin = createAdminClient()
+
+  // A group belongs to one org (0081); a scholar from another org must not be
+  // placed into it even though the service client could write the row.
+  const { data: group } = await admin
+    .from('prof_groups')
+    .select('org_id')
+    .eq('id', groupId)
+    .maybeSingle()
+
+  if (!group) return { ok: false }
+  if (!(await belongsToOrg(studentId, group.org_id))) return { ok: false }
 
   const { data: current, error: readError } = await admin
     .from('profiles')
@@ -366,12 +406,27 @@ export async function createGroup(input: unknown): Promise<GroupActionResult> {
   const supabase = await createClient()
   const { data: advisor } = await supabase
     .from('profiles')
-    .select('id, status')
+    .select('id, status, org_id')
     .eq('id', advisorId)
     .maybeSingle()
 
   if (!advisor || advisor.status !== 'active') {
     return { ok: false, message: 'The group advisor must be an active account.' }
+  }
+
+  // A group belongs to the advisor's org (0081). A centre person acting in
+  // another org must not pull a professor into it; the RLS write policy would
+  // refuse, but the message is clearer here.
+  const targetOrgId = advisor.org_id ?? session.orgId
+  if (
+    !session.roles.includes('super_admin') &&
+    targetOrgId !== null &&
+    targetOrgId !== session.orgId
+  ) {
+    return {
+      ok: false,
+      message: 'That professor belongs to another organisation.',
+    }
   }
 
   // RLS (`prof_groups_write`) already permits the advisor or centre staff.
@@ -383,6 +438,7 @@ export async function createGroup(input: unknown): Promise<GroupActionResult> {
       advisor_id: advisorId,
       description:
         data.description && data.description.length > 0 ? data.description : null,
+      ...(targetOrgId ? { org_id: targetOrgId } : {}),
     })
     .select('id')
     .single()
@@ -531,6 +587,12 @@ export async function assignScholarToGroup(input: unknown): Promise<GroupActionR
   const scholarRoles = await liveRolesOf(parsed.data.studentId)
   if (!isScholar(scholarRoles)) {
     return { ok: false, message: 'Only a scholar can join a research group.' }
+  }
+
+  // A group and its members share one org (0081). The write below uses the
+  // service client, so this is the check that keeps it inside the tenant.
+  if (!(await belongsToOrg(parsed.data.studentId, group.org_id))) {
+    return { ok: false, message: 'That scholar belongs to another organisation.' }
   }
 
   // `profiles_update_admin` excludes the office, so the checked write below uses

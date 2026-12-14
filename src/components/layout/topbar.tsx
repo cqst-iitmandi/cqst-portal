@@ -36,6 +36,8 @@ export interface TopbarProps {
   isSuperAdmin?: boolean
   /** Real unread notification count from the database. */
   unreadNotifications?: number
+  /** Real unread chat total from the layout; the Chat item refreshes it. */
+  unreadChat?: number
   /** Server action for the org switcher. */
   onSetActiveOrg?: (code: string) => Promise<{ ok: boolean; message?: string }>
 }
@@ -51,6 +53,7 @@ export function Topbar({
   isOrgChair,
   isSuperAdmin,
   unreadNotifications,
+  unreadChat,
   onSetActiveOrg,
 }: TopbarProps) {
   const pathname = usePathname()
@@ -72,6 +75,7 @@ export function Topbar({
           isOrgOffice={isOrgOffice}
           isOrgChair={isOrgChair}
           isSuperAdmin={isSuperAdmin}
+          unreadChat={unreadChat}
         />
 
         <div className="min-w-0 flex-1">

@@ -929,21 +929,27 @@ export async function approveOnboardingApplication(
 
     if (isFacultyRole(row.role_key) && row.group_name) {
       const groupName = row.group_name.trim()
-      const { data: existingGroup } = await admin
+      const existingQuery = admin
         .from('prof_groups')
         .select('id')
         .eq('advisor_id', userId)
-        .maybeSingle()
+      const { data: existingGroup } = await (orgId
+        ? existingQuery.eq('org_id', orgId)
+        : existingQuery
+      ).maybeSingle()
 
       let groupId = existingGroup?.id ?? null
       let codeForInsert = groupCode
 
       if (groupCode) {
-        const { data: byCode } = await admin
+        const codeQuery = admin
           .from('prof_groups')
           .select('id, advisor_id')
           .eq('code', groupCode)
-          .maybeSingle()
+        const { data: byCode } = await (orgId
+          ? codeQuery.eq('org_id', orgId)
+          : codeQuery
+        ).maybeSingle()
 
         if (byCode) {
           if (byCode.advisor_id === userId) {
@@ -972,6 +978,7 @@ export async function approveOnboardingApplication(
               code: codeForInsert,
               advisor_id: userId,
               description: codeForInsert ? `Group code ${codeForInsert}` : null,
+              ...(orgId ? { org_id: orgId } : {}),
             })
             .select('id')
             .single()

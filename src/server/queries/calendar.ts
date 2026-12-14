@@ -4,6 +4,7 @@ import { unstable_cache } from 'next/cache'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { sortCalendarItems } from '@/components/calendar/aggregate'
+import { cacheKey, cachedJson } from '@/server/cache'
 import {
   academicToItem,
   bookingToItem,
@@ -84,17 +85,19 @@ function nameMap(
 /**
  * Reference data through the service role, inside a cache entry.
  *
- * `prof_groups_read` is `using (true)` for any authenticated member and
- * `rooms_read` is any member of the room's org, so reading these two name
- * columns with the service role exposes nothing a signed-in member could not
- * select directly. It is the only way to cache them at all: a user-scoped
- * client reads cookies, and a cached scope may not touch the request.
+ * The service role bypasses RLS, so both reads are pinned to the org the caller
+ * is looking at (a research group is never visible outside its org, 0081;
+ * `rooms_read` has the same shape). A platform super_admin has no active org and
+ * gets the union. It is the only way to cache them at all: a user-scoped client
+ * reads cookies, and a cached scope may not touch the request.
  */
 async function readReferenceWithAdmin(orgId: string | null): Promise<CalendarReference> {
   const admin = createAdminClient()
 
   const [groups, rooms] = await Promise.all([
-    admin.from('prof_groups').select('id, name'),
+    orgId
+      ? admin.from('prof_groups').select('id, name').eq('org_id', orgId)
+      : admin.from('prof_groups').select('id, name'),
     orgId
       ? admin.from('rooms').select('id, name').eq('org_id', orgId)
       : admin.from('rooms').select('id, name'),
@@ -130,7 +133,12 @@ async function readReferenceWithUserClient(
 }
 
 const loadReferenceCached = unstable_cache(
-  async (orgKey: string) => readReferenceWithAdmin(orgKey || null),
+  async (orgKey: string) =>
+    // Redis is the shared copy (every instance); unstable_cache still dedupes
+    // within one request. Without Redis this is a direct read.
+    cachedJson(cacheKey('calendar-reference', orgKey || 'all'), REFERENCE_TTL_SECONDS, () =>
+      readReferenceWithAdmin(orgKey || null),
+    ),
   ['calendar-reference-v1'],
   { revalidate: REFERENCE_TTL_SECONDS, tags: ['calendar-reference'] },
 )

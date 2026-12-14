@@ -2,7 +2,9 @@
 
 An honest inventory of what the deployed portal does, as distinct from the plan. Anything marked
 **partial** or **not built** is stated so it is not assumed working. This revision describes
-`fix/deep-audit-p0` at migration `0072` (the ten-agent multi-org wave).
+`fix/deep-audit-p0` through migration `0079` (the ten-agent multi-org wave, then the chat rewrite
+described in [CHAT_TEAMS_REWRITE.md](./CHAT_TEAMS_REWRITE.md)). The chat module's own RLS and
+Playwright cases are **not claimed as run** in this revision; see §Test coverage.
 
 ## Working end to end
 
@@ -24,7 +26,7 @@ An honest inventory of what the deployed portal does, as distinct from the plan.
 | Tickets | Complaints, improvements, maintenance and IT support; priority, assignment, status, resolution note, public and internal comments (internal hidden from the creator) |
 | Resources | Books, PDFs, datasets, links and equipment; `common`, role-scoped or user-specific access; time-boxed requests approved by resources manager/chair/super_admin |
 | Compute jobs | Submit against the CQST workstation with the 75% fair-use caps (96 CPU, 22 GB, 1 GPU), queue/schedule/run/complete lifecycle, manager notes, telemetry at `/api/compute/status` |
-| Chat | Research-group, WhatsApp-bridge, support and direct channels; membership-scoped visibility; creator auto-enrolled; web push plus in-app, never email |
+| Chat | In-portal Teams-style workspace: public/private teams, standard/private channels, `dm`/`group_dm`, one-level threads, reactions, pins, `@mentions`, attachments, search, read state, mute, archive, ephemeral presence and typing; membership-scoped RLS with a private `chat` bucket; in-app plus best-effort push, never email |
 | Public events | `/events/[slug]` renders published public events without login; guest opt-in issues a QR ticket; check-in is staff-only |
 | Onboarding | Public `/join` with faculty/scholar branches, IIT Mandi email OTP, 30-day guide token with resend (0065), office/chair approval with a 15-minute claim, account creation with a single-use recovery link, membership written with the profile, committee shell, provisioning script and Excel export; the 0065 trigger recomputes membership from every live assignment and honours `tenure_end` |
 | Committees & progress | DC for PhD/iPhD/Joint PhD, APC for M.Tech (Research) and M.Tech (Coursework); internal and external members; a tokenized read-only review page shows only approved progress reports; committee tokens are 180 days |
@@ -54,9 +56,9 @@ Roles cover `super_admin`, `chair`, `prof`, `resources_manager`, `office`, `phd`
 
 | Layer | Added by the wave |
 |---|---|
-| Routes | `/meetings/[id]/edit`, `/calendar/[slug]/edit`, `/calendar/new/event`, `/admin/platform` Access tab, `/admin/org` lifecycle controls, shell-preserving loading/error and `src/app/global-error.tsx` |
-| API | `GET /api/notifications/count` (bell, ETag), `POST /api/unsubscribe` (one-click), `GET/POST /api/action` (signed decision, dormant), mail probe, health and exports |
-| Tables | `email_unsubscribes` (0064); per-org keys on `events`/`announcements`/`projects`/`resources` (0069), `leave_balances`/`notifications` (0072); `meeting_minutes.revises_id` (0063); `guide_token_expires_at` (0065) |
+| Routes | `/meetings/[id]/edit`, `/calendar/[slug]/edit`, `/calendar/new/event`, `/admin/platform` Access tab, `/admin/org` lifecycle controls, the three-pane `/chat` workspace, shell-preserving loading/error and `src/app/global-error.tsx` |
+| API | `GET /api/notifications/count` (bell, ETag), `GET /api/chat/unread` (chat badge, ETag), `POST /api/unsubscribe` (one-click), `GET/POST /api/action` (signed decision, dormant), mail probe, health and exports |
+| Tables | `email_unsubscribes` (0064); per-org keys on `events`/`announcements`/`projects`/`resources` (0069), `leave_balances`/`notifications` (0072); `meeting_minutes.revises_id` (0063); `guide_token_expires_at` (0065); chat `teams`/`team_members`/`reactions`/`pins`/`attachments`/`mentions` and the extended channel/message columns (0078), private `chat` bucket (0079) |
 | Functions | `app.request_org_id()` (0061), `app.platform_break_glass_active()` and `end_platform_break_glass()` (0066), `public.set_account_status()` (0066), `public.set_org_active()` (0066), `app.update_meeting`/`complete_meeting`/`complete_booking` (0063), org-scoped onboarding sweep (0068), seat-first `transfer_chair` (0071) |
 
 ## Partial
@@ -65,7 +67,8 @@ Roles cover `super_admin`, `chair`, `prof`, `resources_manager`, `office`, `phd`
 |---|---|---|
 | **Email automation** | Provider, templates, `email_outbox`, dispatcher route, caps/quiet hours/digest, unsubscribe, delivery events, CC/BCC | The signed `/api/action` endpoint and `email_action_tokens` exist but no call site mints a token or inserts it into mail; approval mail links to the portal |
 | **MFA** | GoTrue TOTP enrolment and `/mfa` challenge/enrolment; AAL2 at proxy, guard and actions for privileged roles/seats | Recovery-code UI is not built (office/admin MFA reset via Supabase Auth) |
-| **Push notifications** | Manifest, service worker, subscription storage, send helper | Only three call sites (leave decision, chat, new ticket); most events do not push |
+| **Push notifications** | Manifest, service worker, subscription storage, send helper | Three call sites (leave decision, chat mention/DM/reply, new ticket); most events do not push |
+| **Chat integration gate** | Schema, actions, queries, UI and copy as described in [chat-teams.md](./features/chat-teams.md) | The chat RLS allow/deny cases and its Playwright flow are defined in [CHAT_TEAMS_REWRITE.md](./CHAT_TEAMS_REWRITE.md) §8 but have not been run for this revision |
 | **Leave documents** | Upload to the private `documents` bucket with magic-byte checks | No server-side virus scanning; the Server Action 1 MB body limit is the practical ceiling |
 | **Audit** | Every admin action writes an audit row; hash chain in the table; `/admin/audit` filters by actor/action/entity/date with org/actor scope | No audit CSV export |
 | **Multi-org** | Schema, seat authority, per-org keys, active-org header and a two-org RLS fixture | Only CQST is seeded; some policy helpers still test the global role inside the tenant (0070) |
@@ -101,10 +104,15 @@ Roles cover `super_admin`, `chair`, `prof`, `resources_manager`, `office`, `phd`
   keys, mail/provisioning/bug policies, onboarding intake, committees, progress, TA history,
   returned-leave resubmission, freeze and the leave exemption arithmetic. The suite runs in one
   transaction with savepoints.
-- Playwright (`tests/e2e/`): eight critical flows against a seeded local stack — auth, leave,
-  projects, claims, bookings, meetings, onboarding, platform. `npm run test:e2e:list` compiles
-  them with no server; the run itself needs `supabase start` + `db reset` and the no-real-mail
-  setting (`EMAIL_PROVIDER=smtp`, no `SMTP_HOST`). See [E2E.md](./E2E.md).
+- Playwright (`tests/e2e/`): nine critical flows against a seeded local stack — auth, leave,
+  projects, claims, bookings, meetings, onboarding, platform and chat. `npm run test:e2e:list`
+  compiles them with no server; the run itself needs `supabase start` + `db reset` and the
+  no-real-mail setting (`EMAIL_PROVIDER=smtp`, no `SMTP_HOST`). See [E2E.md](./E2E.md).
+
+The chat rewrite also adds unit files (formatting and mentions, unread arithmetic, DM dedupe key)
+and `tests/rls/chat-teams.mjs`; the counts above are from the pre-chat run. None of the chat RLS,
+Playwright or new unit cases is claimed as run in this revision — they execute at the integration
+gate, whose cases are listed in [CHAT_TEAMS_REWRITE.md](./CHAT_TEAMS_REWRITE.md) §8.
 
 ## Known defects fixed during the build
 

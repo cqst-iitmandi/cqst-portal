@@ -59,6 +59,7 @@ describe('renderEmail', () => {
     const req = await renderEmail(
       createElement(LeaveRequestEmail, {
         ...leavePreview,
+        orgCode: 'CQST',
         leaveType: 'Medical Leave',
         sanctioningAuthority: 'dean_academics',
         leavingStation: true,
@@ -94,6 +95,7 @@ describe('renderEmail', () => {
     const decision = await renderEmail(
       createElement(LeaveDecisionEmail, {
         reference: 'CQST/LV/2026/0099',
+        orgCode: 'CQST',
         applicantName: 'Ananya Sharma',
         leaveType: 'Medical Leave',
         startsOn: 'Mon 12 Jan 2027',

@@ -33,12 +33,14 @@ function currentAcademicYearLabel(now: Date = new Date()): string {
 export interface AppShellProps {
   user: AppShellUser
   /**
-   * Active org code for the letterhead and nav labels. Defaults to CQST until a
-   * session carries an org.
+   * Active org code for the letterhead and nav labels. Without one the chrome
+   * shows the neutral wordmark; it never defaults to another tenant.
    */
   orgCode?: string | null
-  /** Active org name, when the session knows it. */
+  /** Active org name from `org_units`, when the session knows it. */
   orgName?: string | null
+  /** `org_units.logo_path` of the active org; absent renders the wordmark. */
+  orgLogoPath?: string | null
   /**
    * Every org the person belongs to. The topbar switcher hides when this has
    * one entry, so the CQST-only build is unchanged.
@@ -53,6 +55,8 @@ export interface AppShellProps {
   isSuperAdmin?: boolean
   /** Real unread notification count, resolved by the layout. */
   unreadNotifications?: number
+  /** Real unread chat total, resolved by the layout; the Chat item refreshes it. */
+  unreadChat?: number
   children: ReactNode
 }
 
@@ -66,6 +70,7 @@ export function AppShell({
   user,
   orgCode,
   orgName,
+  orgLogoPath,
   orgs,
   studentAssignment,
   supervision,
@@ -73,6 +78,7 @@ export function AppShell({
   isOrgChair,
   isSuperAdmin,
   unreadNotifications,
+  unreadChat,
   children,
 }: AppShellProps) {
   const navRoles = user.roles && user.roles.length > 0 ? user.roles : [user.role]
@@ -88,7 +94,12 @@ export function AppShell({
 
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col border-r border-line bg-surface lg:flex">
         <div className="shrink-0 border-b border-line px-3 py-3">
-          <BrandHeader compact orgCode={orgCode} />
+          <BrandHeader
+            compact
+            orgCode={orgCode}
+            orgName={orgName}
+            orgLogoPath={orgLogoPath}
+          />
         </div>
 
         <div className="flex-1 overflow-y-auto px-2 py-6">
@@ -101,6 +112,7 @@ export function AppShell({
             isOrgOffice={isOrgOffice}
             isOrgChair={isOrgChair}
             isSuperAdmin={isSuperAdmin}
+            unreadChat={unreadChat}
           />
         </div>
 
@@ -131,6 +143,7 @@ export function AppShell({
           isOrgChair={isOrgChair}
           isSuperAdmin={isSuperAdmin}
           unreadNotifications={unreadNotifications}
+          unreadChat={unreadChat}
           onSetActiveOrg={setActiveOrgAction}
         />
         <main

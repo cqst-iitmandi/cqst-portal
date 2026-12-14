@@ -157,12 +157,19 @@ link, so a decision is made in the portal.
 | Manage resources                          | Action only | Permission matrix | No | No | No |
 | Submit a compute job                      | Action only |  Yes  | Yes  | Yes    | Yes |
 | Schedule compute                          | Action only | — | — | — | — |
-| Chat in visible channels                  | Action only |  Yes  | Yes  | Yes    | Yes |
+| Create a team or channel                  | Action only |  Yes  | Yes  | Yes    | Yes |
+| Chat in a visible conversation            | Action only |  Yes  | Yes  | Yes    | Yes |
+| Open a private team, private channel or DM | Only as a member | Only as a member | Only as a member | Only as a member | Only as a member |
 
 "Action only" means the server action or database accepts the role but there is no member screen
 for the platform account on that surface; the platform role is outside the member-only routes in
 `src/lib/access.ts`. Where a console screen exists (`/admin/requests`, `/admin/bugs`,
 `/admin/rooms`, the account and seat screens), the cell says Yes.
+
+A live office or chair seat is not a chat moderator. Private teams, private channels and direct
+messages are readable only by their members; `app.can_manage_chat_channel()` adds channel/team
+owners and the platform `super_admin`, never a seat. Chat never emails, and a message body or
+attachment never appears in a push payload.
 
 `resources_manager` can manage/approve resources and schedule compute, but it is not a staff-console
 role and does not open `/admin`.

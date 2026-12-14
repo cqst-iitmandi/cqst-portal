@@ -39,11 +39,15 @@ export default async function GroupDetailPage({
   const { id } = await params
   const supabase = await createClient()
 
-  const { data: group } = await supabase
+  const groupQuery = supabase
     .from('prof_groups')
     .select('id, name, code, advisor_id, description, created_at')
     .eq('id', id)
-    .maybeSingle()
+
+  const { data: group } = await (session.orgId
+    ? groupQuery.eq('org_id', session.orgId)
+    : groupQuery
+  ).maybeSingle()
 
   if (!group) notFound()
 

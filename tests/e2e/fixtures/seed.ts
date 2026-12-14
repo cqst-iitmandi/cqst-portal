@@ -52,6 +52,29 @@ const ROLE_TITLE: Record<E2eRole, string> = {
   staff: 'Project Staff (E2E)',
 }
 
+/**
+ * The chat workspace the specs navigate (docs/CHAT_TEAMS_REWRITE.md).
+ *
+ * The team and its two channels use their product names — a backfilled local
+ * database already has `CQST` and `General` — so they are created only when
+ * absent and then converged, never duplicated. Everything this harness writes
+ * inside them (message bodies) starts with `E2E ` and is replaced on every run;
+ * other teams, channels and messages are left alone.
+ */
+export const CHAT_FIXTURE = {
+  teamName: 'CQST',
+  teamDescription: 'E2E seeded team: the chat flows run here.',
+  generalChannel: 'General',
+  generalTopic: 'Centre-wide announcements and day-to-day conversation.',
+  privateChannel: 'Private Leads',
+  privateTopic: 'E2E private channel: the scholar is not a member.',
+  postId: '00000000-0000-4000-8000-00000000e2c1',
+  replyId: '00000000-0000-4000-8000-00000000e2c2',
+  postBody: 'E2E seeded post — quantum error correction run',
+  replyBody: 'E2E seeded reply — acknowledged.',
+} as const
+
+
 function assertLocalTarget(): void {
   if (!SUPABASE_SECRET_KEY) {
     throw new Error(
@@ -151,6 +174,213 @@ function isDeadlock(error: unknown): boolean {
     'code' in error &&
     (error as { code?: unknown }).code === '40P01'
   )
+}
+
+interface ChatSeed {
+  teamId: string
+  generalChannelId: string
+  privateChannelId: string
+}
+
+interface ChannelSeedInput {
+  orgId: string
+  teamId: string
+  name: string
+  kind: 'standard' | 'private'
+  topic: string
+  createdBy: string
+}
+
+/** Select-or-insert a channel by its natural key `(team_id, name)`. */
+async function ensureChatChannel(
+  db: Client,
+  input: ChannelSeedInput,
+): Promise<string> {
+  const existing = await db.query<{ id: string }>(
+    `select id from public.chat_channels
+      where team_id = $1 and name = $2
+      order by created_at asc
+      limit 1`,
+    [input.teamId, input.name],
+  )
+
+  const id = existing.rows[0]?.id
+  if (id) {
+    // Converge a reused backfilled row to the shape the spec expects (a private
+    // channel the scholar is not in). Only the kind/topic change.
+    await db.query(
+      `update public.chat_channels
+          set kind = $2,
+              topic = $3,
+              archived_at = null
+        where id = $1`,
+      [id, input.kind, input.topic],
+    )
+    return id
+  }
+
+  const inserted = await db.query<{ id: string }>(
+    `insert into public.chat_channels
+       (org_id, team_id, name, kind, topic, created_by)
+     values ($1, $2, $3, $4, $5, $6)
+     returning id`,
+    [input.orgId, input.teamId, input.name, input.kind, input.topic, input.createdBy],
+  )
+
+  const created = inserted.rows[0]?.id
+  if (!created) throw new Error(`Could not seed the chat channel ${input.name}.`)
+  return created
+}
+
+/**
+ * One `CQST` team, a standard `General` channel and a private channel the
+ * scholar cannot see, with the chair/office/guide/scholar as members and one
+ * post plus one reply in General.
+ *
+ * Idempotent through natural keys: team by `(org_id, name)`, channels by
+ * `(team_id, name)`, messages by fixed ids and the `E2E ` body prefix. Rows
+ * that belong to someone else are never deleted.
+ */
+async function seedChatWorkspace(
+  db: Client,
+  orgId: string,
+  ids: Record<E2eRole, string>,
+): Promise<ChatSeed> {
+  const fixtures = CHAT_FIXTURE
+  const members = [ids.chair, ids.office, ids.guide, ids.scholar]
+
+  // ── Team ────────────────────────────────────────────────────────────────
+  let teamId = (
+    await db.query<{ id: string }>(
+      `select id from public.chat_teams
+        where org_id = $1 and name = $2
+        order by created_at asc
+        limit 1`,
+      [orgId, fixtures.teamName],
+    )
+  ).rows[0]?.id
+
+  if (!teamId) {
+    teamId = (
+      await db.query<{ id: string }>(
+        `insert into public.chat_teams (org_id, name, description, visibility, created_by)
+         values ($1, $2, $3, 'public', $4)
+         returning id`,
+        [orgId, fixtures.teamName, fixtures.teamDescription, ids.chair],
+      )
+    ).rows[0]?.id
+  }
+
+  if (!teamId) throw new Error('Could not seed the E2E chat team.')
+
+  // ── Team members: chair owns it, the other three join ───────────────────
+  await db.query(
+    `delete from public.chat_team_members
+      where team_id = $1 and user_id = any($2::uuid[])`,
+    [teamId, members],
+  )
+  await db.query(
+    `insert into public.chat_team_members (org_id, team_id, user_id, role, added_by)
+     values ($1, $2, $3, 'owner', $3),
+            ($1, $2, $4, 'member', $3),
+            ($1, $2, $5, 'member', $3),
+            ($1, $2, $6, 'member', $3)`,
+    [orgId, teamId, ids.chair, ids.office, ids.guide, ids.scholar],
+  )
+
+  // ── Channels ────────────────────────────────────────────────────────────
+  const generalChannelId = await ensureChatChannel(db, {
+    orgId,
+    teamId,
+    name: fixtures.generalChannel,
+    kind: 'standard',
+    topic: fixtures.generalTopic,
+    createdBy: ids.chair,
+  })
+
+  const privateChannelId = await ensureChatChannel(db, {
+    orgId,
+    teamId,
+    name: fixtures.privateChannel,
+    kind: 'private',
+    topic: fixtures.privateTopic,
+    createdBy: ids.chair,
+  })
+
+  // ── Channel members ─────────────────────────────────────────────────────
+  // `private` is explicit membership; the scholar is deliberately absent so
+  // the E2E suite can prove the channel is hidden from them. `General` gets
+  // the same rows so read state is deterministic.
+  for (const channelId of [generalChannelId, privateChannelId]) {
+    await db.query(
+      `delete from public.chat_channel_members
+        where channel_id = $1 and user_id = any($2::uuid[])`,
+      [channelId, members],
+    )
+  }
+
+  await db.query(
+    `insert into public.chat_channel_members
+       (org_id, channel_id, user_id, role, added_by, last_read_at)
+     values ($1, $2, $3, 'owner', $3, now()),
+            ($1, $2, $4, 'member', $3, now()),
+            ($1, $2, $5, 'member', $3, now()),
+            ($1, $2, $6, 'member', $3, now())`,
+    [orgId, generalChannelId, ids.chair, ids.office, ids.guide, ids.scholar],
+  )
+
+  await db.query(
+    `insert into public.chat_channel_members
+       (org_id, channel_id, user_id, role, added_by, last_read_at)
+     values ($1, $2, $3, 'owner', $3, now()),
+            ($1, $2, $4, 'member', $3, now()),
+            ($1, $2, $5, 'member', $3, now())`,
+    [orgId, privateChannelId, ids.chair, ids.office, ids.guide],
+  )
+
+  // ── One root post and one reply ─────────────────────────────────────────
+  // One statement removes the seeded root and reply; the reply-stats trigger
+  // clamps its own counter, so a re-seed cannot leave a negative reply_count.
+  await db.query(
+    `delete from public.chat_messages
+      where channel_id = any($1::uuid[])
+        and body like $2`,
+    [[generalChannelId, privateChannelId], 'E2E %'],
+  )
+
+  await db.query(
+    `insert into public.chat_messages
+       (id, org_id, channel_id, sender_id, body, created_at)
+     values ($1, $2, $3, $4, $5, now() - interval '3 hours')`,
+    [fixtures.postId, orgId, generalChannelId, ids.chair, fixtures.postBody],
+  )
+
+  await db.query(
+    `insert into public.chat_messages
+       (id, org_id, channel_id, sender_id, body, parent_id, created_at)
+     values ($1, $2, $3, $4, $5, $6, now() - interval '2 hours')`,
+    [
+      fixtures.replyId,
+      orgId,
+      generalChannelId,
+      ids.guide,
+      fixtures.replyBody,
+      fixtures.postId,
+    ],
+  )
+
+  // `reply_count`/`last_reply_at` come from `app.chat_message_reply_stats()`
+  // (0078). Only the channel's own ordering timestamp is set here.
+  await db.query(
+    `update public.chat_channels
+        set last_message_at = (
+          select max(created_at) from public.chat_messages where channel_id = $1
+        )
+      where id = $1`,
+    [generalChannelId],
+  )
+
+  return { teamId, generalChannelId, privateChannelId }
 }
 
 /**
@@ -381,6 +611,9 @@ export async function seedE2eData(): Promise<SeedResult> {
        on conflict (meeting_id, user_id) do nothing`,
       [meetingId, ids.guide, ids.chair],
     )
+
+    // ── Chat workspace: team, standard + private channel, post and reply ────
+    await seedChatWorkspace(db, orgId, ids)
 
     // ── One unread notification, so the bell has a known state ─────────────
     // `org_id` is explicitly NULL: the platform super admin has no org

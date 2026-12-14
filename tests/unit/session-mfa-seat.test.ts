@@ -91,7 +91,9 @@ describe('getSession — the session resolves the seat flags once', () => {
       'hasOrgSeat: sessionOrgs.some((org) => org.office || org.chair)',
     )
     expect(session).toContain('mfaEnrolled,')
-    expect(session).toContain('policyEnabled: mfaFlag ? Boolean(mfaFlag.enabled) : true')
+    expect(session).toContain('policyEnabled: mfaEnabled ?? true')
+    // The flag is a shared platform value, cached instead of read per request.
+    expect(session).toContain("cacheKey('feature-flag', 'policy.mfa_required')")
   })
 
   it('no longer resolves MFA from the role list alone', () => {

@@ -112,7 +112,7 @@ export const SERVER_SECTIONS: readonly ServerSection[] = [
 ]
 
 /** Responsive card grid used as the section index on the overview page. */
-export function ServerSectionIndex() {
+export function ServerSectionIndex({ current }: { current?: string }) {
   return (
     <div className="space-y-6">
       {GROUP_ORDER.map((group) => {
@@ -130,6 +130,7 @@ export function ServerSectionIndex() {
                   <Link
                     key={section.href}
                     href={section.href}
+                    aria-current={current === section.href ? 'page' : undefined}
                     className="group flex items-start gap-3 rounded-sm border border-line bg-surface px-4 py-3.5 transition-colors duration-150 hover:border-line-strong hover:bg-paper"
                   >
                     <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xs border border-line bg-paper text-gold-700">
@@ -158,29 +159,27 @@ export function ServerSectionIndex() {
   )
 }
 
-/** Previous/next footer shared by every server-guide subpage. */
+/**
+ * Previous/next footer shared by every server-guide subpage.
+ *
+ * The way back to the overview lives in the page breadcrumb, so this footer
+ * carries the onward link only — one route to `/guide/server` per screen.
+ */
 export function ServerSectionFooter({ current }: { current: string }) {
   const index = SERVER_SECTIONS.findIndex((section) => section.href === current)
+  if (index === -1) return null
   const next = SERVER_SECTIONS[(index + 1) % SERVER_SECTIONS.length]
-  if (!next) return null
+  if (!next || next.href === current) return null
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5 text-[12px]">
+    <div className="flex justify-end border-t border-line pt-5 text-[12px]">
       <Link
-        href="/guide/server"
-        className="font-medium text-ink-500 underline underline-offset-4 hover:text-ink"
+        href={next.href}
+        className="inline-flex items-center gap-1 font-medium text-gold-700 hover:text-ink"
       >
-        All server sections
+        Next: {next.title}
+        <ChevronRight aria-hidden="true" className="size-3.5" />
       </Link>
-      {next.href === current ? null : (
-        <Link
-          href={next.href}
-          className="inline-flex items-center gap-1 font-medium text-gold-700 hover:text-ink"
-        >
-          Next: {next.title}
-          <ChevronRight aria-hidden="true" className="size-3.5" />
-        </Link>
-      )}
     </div>
   )
 }

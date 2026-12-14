@@ -60,18 +60,49 @@ export default async function GuidePage({
         </p>
       </header>
 
-      <Link
-        href="/guide/server"
-        className="flex flex-wrap items-center justify-between gap-3 rounded-sm border border-line bg-surface px-4 py-3 transition-colors hover:border-line-strong hover:bg-paper"
-      >
+      <section aria-labelledby="guide-index" className="space-y-3">
         <div>
-          <p className="text-[13px] font-semibold text-ink">Server &amp; HPC access</p>
-          <p className="mt-0.5 text-[12px] text-ink-500">
-            SSH, Pueue queues, NAS, fair-use limits, installed software and who provisions accounts.
+          <h2 id="guide-index" className="font-display text-xl text-ink">
+            Guide index
+          </h2>
+          <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-ink-500">
+            Two references beyond this page: the server and HPC guide, and how to install
+            the portal on your own device.
           </p>
         </div>
-        <span className="text-[12px] font-medium text-gold-700">Open guide →</span>
-      </Link>
+
+        <div className="grid gap-3 md:grid-cols-2">
+          <Link
+            href="/guide/server"
+            className="flex flex-wrap items-start justify-between gap-3 rounded-sm border border-line bg-surface px-4 py-3 transition-colors hover:border-line-strong hover:bg-paper"
+          >
+            <div>
+              <p className="text-[13px] font-semibold text-ink">
+                Server &amp; HPC access
+              </p>
+              <p className="mt-0.5 text-[12px] text-ink-500">
+                SSH, Pueue queues, NAS, fair-use limits, installed software and who
+                provisions accounts.
+              </p>
+            </div>
+            <span className="text-[12px] font-medium text-gold-700">Open guide →</span>
+          </Link>
+
+          <Link
+            href="/install"
+            className="flex flex-wrap items-start justify-between gap-3 rounded-sm border border-line bg-surface px-4 py-3 transition-colors hover:border-line-strong hover:bg-paper"
+          >
+            <div>
+              <p className="text-[13px] font-semibold text-ink">Install the portal</p>
+              <p className="mt-0.5 text-[12px] text-ink-500">
+                Add the portal to your home screen, or install the Android app from the
+                signed APK.
+              </p>
+            </div>
+            <span className="text-[12px] font-medium text-gold-700">Open guide →</span>
+          </Link>
+        </div>
+      </section>
 
       <section aria-labelledby="your-role" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">

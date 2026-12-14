@@ -8,6 +8,7 @@ import { ACCESS_ENDED_PATH, COURSE_BASED_ROLES } from '@/lib/access'
 import { canSuperviseAssignments } from '@/lib/assignments'
 import { getUnreadNotificationCount } from '@/server/actions/notifications'
 import { getSession } from '@/server/auth/session'
+import { loadChatUnreadTotal } from '@/server/queries/chat-unread'
 import { hasSupervisedAssignments } from '@/server/queries/student-access'
 
 /**
@@ -62,8 +63,12 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     session.roles.some((role) => COURSE_BASED_ROLES.includes(role))
   const maySupervise = canSuperviseAssignments(session.roles)
 
-  const [unreadNotifications, supervision] = await Promise.all([
+  // The chat total is the Chat nav badge's first paint (0078 §7); the item polls
+  // `GET /api/chat/unread` for every later value. `null` (a failed read, or a
+  // deploy where 0078 is not applied yet) leaves the badge unset, never zero.
+  const [unreadNotifications, unreadChat, supervision] = await Promise.all([
     getUnreadNotificationCount(),
+    loadChatUnreadTotal(),
     maySupervise ? hasSupervisedAssignments(session.id) : Promise.resolve(false),
   ])
 
@@ -77,6 +82,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       user={user}
       orgCode={session.orgCode}
       orgName={session.orgName}
+      orgLogoPath={session.orgLogoPath}
       orgs={orgs}
       studentAssignment={studentAssignment}
       supervision={supervision}
@@ -84,6 +90,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       isOrgChair={session.isOrgChair}
       isSuperAdmin={session.isSuperAdmin}
       unreadNotifications={unreadNotifications}
+      unreadChat={unreadChat ?? undefined}
     >
       <InstallBanner />
       {isReadOnlyLifecycle ? (

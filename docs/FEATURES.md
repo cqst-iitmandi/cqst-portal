@@ -1,7 +1,8 @@
 # CQST Portal — feature guide
 
 **Scope of this document set.** Everything here describes the portal as built on
-`fix/deep-audit-p0`, including the multi-org wave through migration `0072`. Only the Centre for
+`fix/deep-audit-p0`, including the multi-org wave through migration `0079` and the chat
+rewrite. Only the Centre for
 Quantum Science and Technologies (CQST), IIT Mandi, is seeded and supported. Institute-level
 offices above the Centre — the Dean (Academics), the Dean (Students), the Director and their
 staff — have no account, no queue and no screen in this portal. Where an ordinance requires Dean
@@ -43,6 +44,10 @@ approval-by-email-chain with a single record for:
 - **Calendar and communications** — internal events, a public event page with QR ticketing, an
   academic calendar that feeds the leave holiday rule, announcements with audience targeting,
   and a notification centre with per-category channel preferences.
+- **Chat** — an in-portal Teams-style workspace: public/private teams, standard/private channels,
+  direct and group messages, one-level threads, reactions, pins, `@mentions`, attachments, search,
+  read state, mute, archive and ephemeral presence. Nothing leaves the portal and no message is
+  emailed.
 - **People and access** — a public onboarding form with email OTP and guide approval, office
   account decisions, MTP/internship assignments that bound a course student's access, guide
   (advisor) assignment, research groups, projects, committees and progress reports.
@@ -156,7 +161,8 @@ redirects.
 | `/supervision`                                                                                          | Academic staff, including the platform role; the nav link appears only with an assignment             | student-access-mtp-intern                    |
 | `/assignment`                                                                                           | btech/msc/intern with a live assignment                                                               | student-access-mtp-intern                    |
 | `/progress`                                                                                             | Every member role (scholars submit; guides/office/chair decide)                                       | student-access-mtp-intern                    |
-| `/tasks`, `/tickets`, `/tickets/[id]`, `/resources`, `/compute`, `/chat`, `/requests`, `/requests/[id]`, `/bugs`, `/bugs/[id]` | Every member role                                                       | admin-and-platform                           |
+| `/tasks`, `/tickets`, `/tickets/[id]`, `/resources`, `/compute`, `/requests`, `/requests/[id]`, `/bugs`, `/bugs/[id]` | Every member role                                                       | admin-and-platform                           |
+| `/chat`                                                                                                 | Every member role; a private team, private channel or DM only as a member                             | chat-teams                                   |
 | `/join`, `/join/verify`, `/join/guide/[token]`                                                          | Public                                                                                                | onboarding-and-accounts                      |
 | `/admin`, `/admin/users`, `/admin/users/new`, `/admin/users/[id]`                                       | super_admin, chair, office (seat or legacy bridge)                                                    | onboarding-and-accounts                      |
 | `/admin/onboarding`, `/admin/onboarding/[id]`                                                           | super_admin, chair, office                                                                            | onboarding-and-accounts                      |
@@ -184,8 +190,9 @@ matter:
   and `/claims/new` deliberately omit `chair`, so a chair seat is excluded too.
 
 Server-action-only features with no page of their own are called out in the domain documents.
-The API-only surfaces are the export/health/probe endpoints, the bell count, the one-click
-unsubscribe and the exported chat/compute/check-in routes; the rest of the product is page-driven.
+The API-only surfaces are the export/health/probe endpoints, the notification-bell and chat-unread
+counts, the one-click unsubscribe and the exported compute/check-in routes; the rest of the product
+is page-driven.
 
 ---
 
@@ -198,8 +205,9 @@ unsubscribe and the exported chat/compute/check-in routes; the rest of the produ
 | [claims.md](./features/claims.md)                                         | Bills and contingency claims, receipt upload, routing, decisions, return/resubmission, claim record PDF, quarterly exports and claim cycles.                                                            |
 | [onboarding-and-accounts.md](./features/onboarding-and-accounts.md)       | Public `/join`, email OTP, guide approval, office approval/rejection, account creation, recovery links, advisor assignment, provisioning script.                                                        |
 | [bookings-meetings-calendar.md](./features/bookings-meetings-calendar.md) | Hall booking, conflict/buffer rules, recurring series, outsider QR tickets, meetings and RSVP, minutes, events (internal/public), academic calendar.                                                    |
+| [chat-teams.md](./features/chat-teams.md)                                 | Teams, standard/private channels, DMs and group DMs, one-level threads, reactions, pins, mentions, attachments, search, read state, presence, permission model, private `chat` bucket and file map.       |
 | [notifications-and-email.md](./features/notifications-and-email.md)       | In-app notification centre, per-category preferences, event policy, caps/quiet hours/digest, outbox/dispatch, delivery metrics, bell endpoint, one-click unsubscribe, announcements and changelog.       |
-| [admin-and-platform.md](./features/admin-and-platform.md)                 | Admin console, offices/roles/status, seat transfer, operations, audit, org setup, feature flags, platform changelog, tickets, resources, compute, chat, office requests, bug reports, reference guides. |
+| [admin-and-platform.md](./features/admin-and-platform.md)                 | Admin console, offices/roles/status, seat transfer, operations, audit, org setup, feature flags, platform changelog, tickets, resources, compute, office requests, bug reports, reference guides. |
 | [student-access-mtp-intern.md](./features/student-access-mtp-intern.md)   | MTP/internship boundary, office assignment counter, student self-view, supervision, projects, tasks, committees, progress reports and external review links.                                            |
 | [data-and-security.md](./features/data-and-security.md)                   | Schema/RLS posture, helper functions, hash chains, storage buckets, exports, rate limits, headers, email-link security and the operational gaps a deployer must know.                                   |
 

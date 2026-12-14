@@ -261,10 +261,13 @@ resource managers/approvers decide requests. A CQST-affiliation filter applies t
 
 ### 3.12 Chat
 
-`/chat` (`src/server/actions/chat.ts`): research-group, WhatsApp-bridge, support and direct
-channels. Membership is scoped: direct and support are private, the creator is auto-enrolled, and a
-group channel follows the research group. Chat is deliberately email-free: recipients get a web
-push and the in-app channel only.
+`/chat` (`src/server/actions/chat.ts`, `src/server/queries/chat.ts`) is the in-portal Teams-style
+workspace: public/private teams, standard/private channels, two-person and group direct messages,
+one-level threads, reactions, pins, `@mentions`, attachments, search, read state, mute, archive and
+ephemeral presence. It has its own domain document — [chat-teams.md](./chat-teams.md) — because
+the permission model (private teams and channels, DM member sets, the private `chat` bucket) is
+more than an admin-console concern. Chat is deliberately email-free: a mention, a DM and a reply to
+your post notify in-app and by best-effort push; no message body or attachment is ever mailed.
 
 ### 3.13 Reference guide and install pages
 
@@ -296,7 +299,7 @@ instructions; `/manifest.ts` and `public/sw.js` supply the manifest and service 
 | `/tickets`, `/tickets/[id]`                                                                | Tickets                                       | `createTicketAction`, `updateTicketStatusAction`, `addTicketCommentAction`                                                                                                                               |
 | `/resources`                                                                               | Resources catalogue and requests              | `createResourceAction`, `requestResourceAction`, `decideResourceRequestAction`                                                                                                                           |
 | `/compute`                                                                                 | Compute queue                                 | `submitComputeJobAction`, `updateComputeJobAction`, `cancelComputeJobAction`, `readComputeJobLogAction`                                                                                                  |
-| `/chat`                                                                                    | Channels and messages                         | `createChatChannelAction`, `sendChatMessageAction`                                                                                                                                                       |
+| `/chat`                                                                                    | Teams, channels, DMs, threads                 | `createTeamAction`, `createChannelAction`, `startDmAction`, `sendChatMessageAction`, `toggleReactionAction`, `pinMessageAction`, `searchChatAction` (`chat.ts`); `loadChatSidebar`, `loadChannel`, `loadThread` (`queries/chat.ts`)                                                    |
 | `/guide`, `/guide/server/**`, `/install`                                                   | Reference and PWA                             | static content                                                                                                                                                                                           |
 | `/api/health`                                                                              | Liveness/readiness                            | `src/app/api/health/route.ts`                                                                                                                                                                            |
 | `/api/export/leave`, `/api/export/claims`, `/api/export/onboarding`, `/admin/users/export` | Registers                                     | `src/server/actions/exports.ts` and route handlers                                                                                                                                                       |

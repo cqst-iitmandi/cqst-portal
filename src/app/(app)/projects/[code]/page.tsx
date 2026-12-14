@@ -62,8 +62,8 @@ export default async function ProjectDetailPage({
 
   const memberRows = members ?? []
 
-  // The PI's group, when they lead one. `prof_groups_read` is open to every
-  // signed-in member, so no service read is needed.
+  // The PI's group, when they lead one. `prof_groups_read` is scoped to the
+  // group's org (0081), so no service read is needed.
   let piGroup: { id: string; name: string } | null = null
   if (project.pi_id) {
     const { data: group } = await supabase

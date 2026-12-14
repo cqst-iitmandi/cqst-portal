@@ -1,5 +1,4 @@
 import type { Metadata } from 'next'
-import Link from 'next/link'
 
 import {
   GuideCode,
@@ -92,14 +91,9 @@ nc -vz 172.18.72.31 22`}
         <GuideNote title="Credentials live on the overview page only" tone="neutral">
           <p>
             Passwords are not repeated on this page or any other subpage. The{' '}
-            <Link
-              href="/guide/server"
-              className="font-medium text-ink underline underline-offset-4"
-            >
-              server access overview
-            </Link>{' '}
-            shows the shared-account card to the roles that may use it. A personal account
-            and your own SSH key replace the shared login on request.
+            <strong>Server &amp; HPC</strong> overview (linked above) shows the
+            shared-account card to the roles that may use it. A personal account and your
+            own SSH key replace the shared login on request.
           </p>
         </GuideNote>
       </GuideSection>

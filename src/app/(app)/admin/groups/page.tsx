@@ -30,12 +30,16 @@ export default async function GroupsPage() {
   const isCentre = hasAnyRole(session.roles, CENTRE_ROLES)
   const selfIsFaculty = hasAnyRole(session.roles, FACULTY_ROLES)
 
+  // A research group belongs to one org (0081); RLS already scopes the read and
+  // the register is pinned to the org the person is looking at.
+  const groupQuery = supabase
+    .from('prof_groups')
+    .select('id, name, advisor_id, description, created_at')
+    .order('name', { ascending: true })
+    .limit(200)
+
   const [{ data: groupRows }, advisors] = await Promise.all([
-    supabase
-      .from('prof_groups')
-      .select('id, name, advisor_id, description, created_at')
-      .order('name', { ascending: true })
-      .limit(200),
+    session.orgId ? groupQuery.eq('org_id', session.orgId) : groupQuery,
     isCentre ? listAdvisors() : Promise.resolve([]),
   ])
 

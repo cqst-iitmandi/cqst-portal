@@ -2,25 +2,69 @@ import 'server-only'
 
 import { headers } from 'next/headers'
 
+import { cacheKey } from '@/server/cache'
 import { createAdminClient } from '@/lib/supabase/server'
+import { getRedis } from '@/lib/redis'
 
 /**
- * Database-backed rate limit for the unauthenticated forms.
+ * Distributed rate limiting.
  *
- * The old `public.rate_limits` table existed only in the type file. Onboarding
- * submit/resend and the public event opt-in could therefore send unlimited mail
- * from the institute identity and fill storage. The bucket is consumed through
- * `consume_rate_limit`, which is service-role only.
+ * Redis is the primary counter when `REDIS_URL` is set: `INCR` + `EXPIRE` is
+ * atomic, shared by every instance, and costs one round trip. Without Redis the
+ * existing `consume_rate_limit` RPC remains the fallback, so a local clone, CI
+ * and a Redis outage all keep the same protection at the database's speed.
  *
- * A missing function (an un-migrated environment) fails open and logs, so a
- * deployment cannot become completely unusable because of the limiter.
+ * A limiter must not take the site down: an unavailable backend fails open and
+ * logs, exactly as the database path always has.
  */
-export async function enforceRateLimit(
+
+export interface RateLimitDecision {
+  allowed: boolean
+  remaining: number
+  /** Seconds until the current window resets; 0 when allowed. */
+  retryAfterSeconds: number
+}
+
+const FAIL_OPEN: RateLimitDecision = { allowed: true, remaining: 0, retryAfterSeconds: 0 }
+
+async function checkRedis(
   bucket: string,
   key: string,
   limit: number,
   windowSeconds: number,
-): Promise<boolean> {
+): Promise<RateLimitDecision | null> {
+  const redis = getRedis()
+  if (!redis) return null
+
+  try {
+    const redisKey = cacheKey('rl', bucket, key)
+    const count = await redis.incr(redisKey)
+    if (count === 1) await redis.expire(redisKey, windowSeconds)
+
+    const ttl = count === 1 ? windowSeconds : await redis.ttl(redisKey)
+    const resetIn = ttl > 0 ? ttl : windowSeconds
+    const allowed = count <= limit
+
+    return {
+      allowed,
+      remaining: Math.max(0, limit - count),
+      retryAfterSeconds: allowed ? 0 : Math.max(1, resetIn),
+    }
+  } catch (error) {
+    console.error(
+      'redis rate limit failed:',
+      error instanceof Error ? error.message : error,
+    )
+    return null
+  }
+}
+
+async function checkDatabase(
+  bucket: string,
+  key: string,
+  limit: number,
+  windowSeconds: number,
+): Promise<RateLimitDecision> {
   try {
     const admin = createAdminClient()
     const { data, error } = await admin.rpc('consume_rate_limit', {
@@ -32,14 +76,42 @@ export async function enforceRateLimit(
 
     if (error) {
       console.error('rate limit unavailable:', error.message)
-      return true
+      return FAIL_OPEN
     }
 
-    return Boolean(data)
+    const allowed = Boolean(data)
+    return {
+      allowed,
+      remaining: allowed ? 1 : 0,
+      retryAfterSeconds: allowed ? 0 : windowSeconds,
+    }
   } catch (error) {
     console.error('rate limit failed:', error instanceof Error ? error.message : error)
-    return true
+    return FAIL_OPEN
   }
+}
+
+/** Consume one slot and report the window state. */
+export async function checkRateLimit(
+  bucket: string,
+  key: string,
+  limit: number,
+  windowSeconds: number,
+): Promise<RateLimitDecision> {
+  return (
+    (await checkRedis(bucket, key, limit, windowSeconds)) ??
+    (await checkDatabase(bucket, key, limit, windowSeconds))
+  )
+}
+
+/** Boolean form kept for the existing form and probe call sites. */
+export async function enforceRateLimit(
+  bucket: string,
+  key: string,
+  limit: number,
+  windowSeconds: number,
+): Promise<boolean> {
+  return (await checkRateLimit(bucket, key, limit, windowSeconds)).allowed
 }
 
 /** Best-effort client address. `x-forwarded-for` is set by the deployed proxy. */

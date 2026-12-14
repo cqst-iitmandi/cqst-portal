@@ -128,8 +128,11 @@ async function decorate(
 
   const orgById = new Map<string, string>()
   if (orgIds.length > 0) {
+    // `org_units` is membership-scoped (0081); the narrow public view resolves a
+    // name for an assignment the caller can already read without exposing a
+    // mailbox.
     const { data } = await client
-      .from('org_units')
+      .from('org_units_public')
       .select('id, name')
       .in('id', orgIds)
     for (const org of data ?? []) orgById.set(org.id, org.name)

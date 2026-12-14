@@ -44,6 +44,10 @@ export const env = {
   get appUrl() {
     return read('NEXT_PUBLIC_APP_URL') ?? 'http://172.18.72.31:3000'
   },
+  /** Optional Redis. Absent means the in-process/Postgres fallbacks run. */
+  get redisUrl() {
+    return read('REDIS_URL')
+  },
   get signingSecret() {
     return read('APP_SIGNING_SECRET')
   },

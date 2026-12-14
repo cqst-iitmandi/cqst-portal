@@ -65,8 +65,12 @@ export interface EmailOrgBrand {
   code: string
   name: string
   shortName: string
-  /** Absolute URL: an inbox cannot resolve a site-relative image path. */
-  logoUrl: string
+  /**
+   * Absolute URL of the org's mark, or `null` when the org has none. An inbox
+   * cannot resolve a site-relative image path, and a missing mark is printed as
+   * text rather than borrowed from another org.
+   */
+  logoUrl: string | null
   /** Index of the character drawn in gold in the text wordmark, if any. */
   wordmarkAccent?: number
 }
@@ -77,7 +81,7 @@ export function emailOrgBrand(code?: string | null): EmailOrgBrand {
     code: org.code,
     name: org.name,
     shortName: org.shortName,
-    logoUrl: new URL(org.logo.src, PORTAL_URL).toString(),
+    logoUrl: org.logo ? new URL(org.logo.src, PORTAL_URL).toString() : null,
     ...(org.wordmarkAccent === undefined ? {} : { wordmarkAccent: org.wordmarkAccent }),
   }
 }

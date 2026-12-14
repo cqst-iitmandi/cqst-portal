@@ -480,13 +480,13 @@ async function createTwoOrgFixture() {
   )
 
   const channel = await one(
-    `insert into public.chat_channels (org_id, channel_type, name, created_by)
-     values ($1, 'group', 'RLS Org2 Channel', $2) returning id`,
+    `insert into public.chat_channels (org_id, kind, name, created_by)
+     values ($1, 'standard', 'RLS Org2 Channel', $2) returning id`,
     [orgId, chair],
   )
   const cqstChannel = await one(
-    `insert into public.chat_channels (org_id, channel_type, name, created_by)
-     values ($1, 'group', 'RLS CQST Channel', $2) returning id`,
+    `insert into public.chat_channels (org_id, kind, name, created_by)
+     values ($1, 'standard', 'RLS CQST Channel', $2) returning id`,
     [cqstOrgId, u.profAdvisor],
   )
   await client.query(
@@ -2735,69 +2735,149 @@ try {
     assert.equal(approved.rowCount, 1)
   })
 
-  await test('chat: direct channels are private, creator adds members, support visible to office', async () => {
-    const { rows } = await asUser(u.profAdvisor, () =>
+  await test('chat: DMs are private, a team channel is open to its team, a private channel is not', async () => {
+    // A public team with its creator as owner (the §3 matrix's "creator inserts
+    // own owner row"), a standard channel and a private channel.
+    const { rows: teamRows } = await asUser(u.profAdvisor, () =>
       client.query(
-        `insert into public.chat_channels (channel_type, name, created_by)
-         values ('direct', 'RLS direct channel', $1) returning id`,
+        `insert into public.chat_teams (name, description, visibility, created_by)
+         values ('RLS Team', 'RLS fixture team', 'public', $1) returning id`,
         [u.profAdvisor],
       ),
     )
-    const channelId = rows[0].id
-
-    assert.equal(
-      (await asUser(u.mtech, () => client.query(`select id from public.chat_channels where id = $1`, [channelId]))).rowCount,
-      0,
-    )
-    assert.equal(
-      (await asUser(u.profAdvisor, () => client.query(`select id from public.chat_channels where id = $1`, [channelId]))).rowCount,
-      1,
-    )
+    const teamId = teamRows[0].id
 
     await asUser(u.profAdvisor, () =>
       client.query(
-        `insert into public.chat_channel_members (channel_id, user_id, added_by) values ($1, $2, $3)`,
-        [channelId, u.mtech, u.profAdvisor],
+        `insert into public.chat_team_members (team_id, user_id, role) values ($1, $2, 'owner')`,
+        [teamId, u.profAdvisor],
+      ),
+    )
+    await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.chat_team_members (team_id, user_id, role) values ($1, $2, 'member')`,
+        [teamId, u.mtech],
       ),
     )
 
+    const { rows: standardRows } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.chat_channels (team_id, kind, name, created_by)
+         values ($1, 'standard', 'RLS standard channel', $2) returning id`,
+        [teamId, u.profAdvisor],
+      ),
+    )
+    const standardId = standardRows[0].id
+
+    // The creator trigger made profAdvisor the channel owner; a team member
+    // reads a standard channel, and a public team opens it to the whole org.
     assert.equal(
-      (await asUser(u.mtech, () => client.query(`select id from public.chat_channels where id = $1`, [channelId]))).rowCount,
+      (
+        await asUser(u.mtech, () =>
+          client.query(`select id from public.chat_channels where id = $1`, [standardId]),
+        )
+      ).rowCount,
       1,
+      'a team member must read a standard channel',
+    )
+    assert.equal(
+      (
+        await asUser(u.phd, () =>
+          client.query(`select id from public.chat_channels where id = $1`, [standardId]),
+        )
+      ).rowCount,
+      1,
+      'a public team standard channel is visible to an org member',
     )
 
     const posted = await asUser(u.mtech, () =>
       client.query(
-        `insert into public.chat_messages (channel_id, sender_id, body) values ($1, $2, 'Member message') returning id`,
-        [channelId, u.mtech],
+        `insert into public.chat_messages (channel_id, sender_id, body)
+         values ($1, $2, 'Member message') returning id`,
+        [standardId, u.mtech],
       ),
     )
     assert.equal(posted.rowCount, 1)
 
-    await expectDeny(() =>
-      asUser(u.phd, () =>
-        client.query(
-          `insert into public.chat_messages (channel_id, sender_id, body) values ($1, $2, 'Intruder message')`,
-          [channelId, u.phd],
-        ),
+    // A private channel in the same team: being a team member is not enough.
+    const { rows: privateRows } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.chat_channels (team_id, kind, name, created_by)
+         values ($1, 'private', 'RLS private channel', $2) returning id`,
+        [teamId, u.profAdvisor],
       ),
     )
+    const privateId = privateRows[0].id
 
-    const { rows: supportRows } = await asUser(u.mtech, () =>
-      client.query(
-        `insert into public.chat_channels (channel_type, name, created_by)
-         values ('support', 'RLS support desk', $1) returning id`,
-        [u.mtech],
-      ),
+    assert.equal(
+      (
+        await asUser(u.mtech, () =>
+          client.query(`select id from public.chat_channels where id = $1`, [privateId]),
+        )
+      ).rowCount,
+      0,
+      'a private channel must stay hidden from a team member who is not in it',
     )
     assert.equal(
       (
         await asUser(u.office, () =>
-          client.query(`select id from public.chat_channels where id = $1`, [supportRows[0].id]),
+          client.query(`select id from public.chat_channels where id = $1`, [privateId]),
+        )
+      ).rowCount,
+      0,
+      'the office seat gets no blanket access to a private conversation',
+    )
+    await expectDeny(() =>
+      asUser(u.phd, () =>
+        client.query(
+          `insert into public.chat_messages (channel_id, sender_id, body)
+           values ($1, $2, 'Intruder message')`,
+          [privateId, u.phd],
+        ),
+      ),
+    )
+
+    // A DM has no team and no owner; its creator adds the other participant and
+    // a third party is shut out.
+    const { rows: dmRows } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.chat_channels (kind, created_by) values ('dm', $1) returning id`,
+        [u.profAdvisor],
+      ),
+    )
+    const dmId = dmRows[0].id
+    await asUser(u.profAdvisor, () =>
+      client.query(`insert into public.chat_channel_members (channel_id, user_id) values ($1, $2)`, [
+        dmId,
+        u.mtech,
+      ]),
+    )
+    assert.equal(
+      (
+        await asUser(u.mtech, () =>
+          client.query(`select id from public.chat_channels where id = $1`, [dmId]),
         )
       ).rowCount,
       1,
+      'the invited participant reads the DM',
     )
+    await expectDeny(() =>
+      asUser(u.phd, () =>
+        client.query(
+          `insert into public.chat_messages (channel_id, sender_id, body)
+           values ($1, $2, 'DM intruder')`,
+          [dmId, u.phd],
+        ),
+      ),
+    )
+
+    const { rows: dmRole } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `select role from public.chat_channel_members where channel_id = $1 and user_id = $2`,
+        [dmId, u.profAdvisor],
+      ),
+    )
+    assert.equal(dmRole[0].role, 'member', 'a DM has no owner')
   })
 
   await test('public events: only chair/office/super_admin may publish a public event', async () => {

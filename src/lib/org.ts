@@ -6,6 +6,7 @@ import { cookies } from 'next/headers'
 import { createClient } from '@/lib/supabase/server'
 import {
   orgBranding,
+  orgLogoAsset,
   type OrgBranding,
   type BrandLogo,
 } from '@/lib/branding'
@@ -289,27 +290,23 @@ export async function setActiveOrg(
  */
 export function orgLogoPath(
   logoPath: string | null | undefined,
-  fallback: BrandLogo = orgBranding().logo,
+  fallback: BrandLogo | null = orgBranding().logo,
 ): string {
-  const raw = logoPath?.trim()
-  if (!raw) return fallback.src
-  if (/^https?:\/\//i.test(raw) || raw.startsWith('/')) return raw
-  return `/brand/orgs/${raw.replace(/^\/+/, '')}`
+  const resolved = orgLogoAsset(logoPath)
+  return resolved?.src ?? fallback?.src ?? ''
 }
 
 /**
- * Branding for an org row: registry name/short name, with the wordmark replaced
- * by `org_units.logo_path` when the unit carries one.
- *
- * The registry's intrinsic dimensions are kept for layout; the mark is always
- * rendered `object-contain` at a fixed height, so a different aspect ratio is
- * never stretched.
+ * Branding for an org row: the row's name and `logo_path`, with the registry as
+ * the fallback. Resolution lives in `src/lib/branding.ts`, so the chrome, an
+ * email and a printed document cannot disagree about an org's mark.
  */
 export function orgBrandingFor(org: OrgSummary | null | undefined): OrgBranding {
-  const base = orgBranding(org?.code)
-  const src = orgLogoPath(org?.logoPath, base.logo)
-  if (src === base.logo.src) return base
-  return { ...base, logo: { ...base.logo, src } }
+  return orgBranding({
+    code: org?.code,
+    name: org?.name,
+    logoPath: org?.logoPath,
+  })
 }
 
 /** Branding when only a code is known (no `logo_path` row at hand). */
