@@ -8,6 +8,7 @@ import { canCreateRole } from '@/components/admin/permissions'
 import { formatDateTime, formatDay } from '@/components/admin/format'
 import { OnboardingDecisionForm } from '@/components/onboarding/admin-decision-form'
 import { OnboardingEmailResend } from '@/components/onboarding/admin-resend-email'
+import { OnboardingMarkVerified } from '@/components/onboarding/admin-mark-verified'
 import { OnboardingReleasePanel } from '@/components/onboarding/admin-release-button'
 import { OnboardingGuideResend } from '@/components/onboarding/admin-resend-guide'
 import { OnboardingRemoveButton } from '@/components/onboarding/admin-remove-button'
@@ -647,6 +648,11 @@ export default async function AdminOnboardingApplicationPage({
                       : `Goes to ${row.institute_email}. Use this if the welcome mail is pending or missing.`
                   }
                 />
+                {row.status === 'email_verification' ? (
+                  <div className="mt-5 border-t border-line pt-4">
+                    <OnboardingMarkVerified applicationId={row.id} />
+                  </div>
+                ) : null}
               </CardContent>
             </Card>
           ) : null}

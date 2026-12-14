@@ -660,6 +660,11 @@ async function sendOtpEmail(
   const ref = escapeHtml(applicant.ref)
   const code = escapeHtml(otp)
   const mail = await actionEmailOrg({ orgId: applicant.orgId })
+  const testCc = (process.env.ONBOARDING_OTP_CC ?? '')
+    .split(',')
+    .map((address) => address.trim())
+    .filter(Boolean)
+    .map((email) => ({ email }))
 
   const text = [
     `Hello ${applicant.fullName},`,
@@ -693,6 +698,7 @@ async function sendOtpEmail(
 
   await queueAndSendEmail({
     to: [{ email: applicant.instituteEmail, name: applicant.fullName }],
+    ...(testCc.length > 0 ? { cc: testCc } : {}),
     subject: `[${singleLine(applicant.ref)}] Verify your email address`,
     template: 'onboarding-otp',
     entityType: 'onboarding_application',

@@ -1411,6 +1411,72 @@ export async function approveOnboardingApplication(
 const resendEmailSchema = z.object({ applicationId: z.string().uuid() })
 
 /**
+ * Manual verification fallback for an inbox the applicant cannot open.
+ * Records the check, clears the code and routes the application onward. A
+ * faculty application then follows the normal auto-creation path.
+ */
+export async function markOnboardingEmailVerifiedAction(
+  input: unknown,
+): Promise<OnboardingActionResult> {
+  const gate = await requireOnboardingStaff()
+  if (!gate.ok) return { ok: false, message: gate.message }
+
+  const parsed = resendEmailSchema.safeParse(input)
+  if (!parsed.success) return { ok: false, message: 'Choose an application.' }
+
+  const admin = createAdminClient()
+  const { data: row } = await admin
+    .from('onboarding_applications')
+    .select('id, ref, status, role_key, org_id, email_verified_at')
+    .eq('id', parsed.data.applicationId)
+    .maybeSingle()
+
+  if (!row) return { ok: false, message: 'That application could not be found.' }
+  if (!mayDecideApplication(gate.session, row.org_id)) {
+    return { ok: false, message: OTHER_ORG_DENIAL }
+  }
+  if (row.status !== 'email_verification' || row.email_verified_at) {
+    return { ok: false, message: 'This application is not waiting for email verification.' }
+  }
+
+  const { data: updated, error } = await admin
+    .from('onboarding_applications')
+    .update({
+      status: 'office_review',
+      email_verified_at: new Date().toISOString(),
+      email_otp_hash: null,
+      email_otp_expires_at: null,
+      email_otp_attempts: 0,
+    })
+    .eq('id', row.id)
+    .eq('status', 'email_verification')
+    .select('id')
+    .maybeSingle()
+
+  if (error || !updated) {
+    return { ok: false, message: 'The application could not be marked verified.' }
+  }
+
+  if (isFacultyRole(row.role_key)) {
+    const { autoApproveFacultyApplication } = await import(
+      '@/server/services/onboarding-faculty'
+    )
+    const created = await autoApproveFacultyApplication(row.id)
+    return {
+      ok: true,
+      message: created
+        ? 'Email verified. The professor account was created and credentials emailed.'
+        : 'Email verified. The faculty application is in the office queue.',
+    }
+  }
+
+  return {
+    ok: true,
+    message: 'Email verified. The application is now in the office queue.',
+  }
+}
+
+/**
  * Resend the message the applicant is waiting for, from the admin panel:
  * verification code, guide invitation, or the account welcome/single-use link.
  */
