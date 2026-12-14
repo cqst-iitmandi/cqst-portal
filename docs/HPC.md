@@ -12,7 +12,7 @@ Live inventory captured on 11 December 2026 from `172.18.72.31` (`cqst`).
 | Memory | 30 GiB RAM + 14 GiB swap |
 | GPU | NVIDIA RTX A1000 — 8 GB VRAM, driver 615.71.09 |
 | Disk | 899 GB NVMe, about 825 GB free |
-| Services | nginx, Docker, Supabase (db, auth, rest, storage, kong), Pueue, JupyterHub, `cqst-portal.service` |
+| Services | nginx, Docker, Supabase (db, auth, rest, storage, kong), Pueue, JupyterHub, Redis, `cqst-portal.service` |
 
 ## Software installed and why
 
@@ -78,16 +78,30 @@ repquota -s /
 
 - Maximum **96 CPU threads**, **22 GB RAM**, **one GPU job** at a time.
 - Jobs longer than a few minutes go through Pueue or `tmux`/`screen`.
+- A portal batch job records a working directory under the submitter's `/home/<account>` or
+  `/srv/cqst/nas/<account>` tree; the portal rejects any other path.
 - Large data belongs in the NAS, not the home directory.
 - The web process never runs a member's job: `cqst-pueue` drops to `cqst_prof` or `cqst_student`
   before calling Pueue.
+
+## Submission types
+
+| Type | Use it for | Where |
+|---|---|---|
+| Batch job | Training runs, sweeps, long work; survives logout, queued, fair-use enforced | Portal `/compute` |
+| Jupyter notebook | Exploration, plotting, short experiments; runs while the session is open | `http://172.18.72.31:8000` |
+| Interactive SSH + tmux | Full shell control and long interactive sessions | `ssh <account>@172.18.72.31` |
 
 ## JupyterHub
 
 - URL: `http://172.18.72.31:8000` (campus network only, no TLS by instruction).
 - Firewall: UFW allows `8000/tcp` from `10.0.0.0/8`, `172.16.0.0/12` and
   `192.168.0.0/16`, the same ranges as the portal on 3000.
-- Allowed logins: `cqst_prof` and `cqst_student` with their shared passwords.
+- Allowed logins: `cqst_prof` and `cqst_student` with their shared passwords (delivered in the
+  portal's role guide, not stored in this repository).
+- If a role server fails with `PermissionError: /home/<account>/.local/share/jupyter`, the parent
+  directories are root-owned. `deploy/install-jupyterhub.sh` repairs them; run it or
+  `chown -R <account>:<account> /home/<account>/.local`.
 - Runs as `root` only to spawn the per-user server; notebooks run as the login account.
 - Because the accounts are shared, two people signing in as `cqst_student` share one notebook
   server. For individual isolation use SSH and a per-person account.
@@ -106,7 +120,7 @@ repquota -s /
 - Restore: `/usr/local/sbin/cqst-restore [timestamp] --yes`. It stops the portal and Supabase
   services, restores the full database into a new database, swaps it in, keeps the old database as
   `postgres_old_<timestamp>`, restores storage and the app, then restarts and health-checks.
-- File integrity: `/usr/local/sbin/cqst-integrity` checks a 5,500-file manifest hourly
+- File integrity: `/usr/local/sbin/cqst-integrity` checks the application manifest hourly
   (`cqst-integrity.timer`) and writes failures to `/var/log/cqst-integrity.log` and the portal audit
   log. Run `cqst-integrity --update` only after a reviewed deploy.
 

@@ -354,3 +354,27 @@ production without a dry run, and record the run as described below.
 4. **Verify** the counts decrease as expected and that no evidence row for a record within
    retention was touched.
 5. Record the run date, counts and operator in the operations log.
+
+## 2026-12-14 production cutover
+
+- **Branches:** `main` fast-forwarded to `fix/deep-audit-p0`; `design/cqst-next`,
+  `feature/cqst-standalone` and `release/cqst-audit-hardening` are contained in it. The release
+  line now includes the multi-org, seat-authority, notification, chat and white-label work.
+- **Migrations:** `0043`–`0083` were applied to a scratch copy restored from the nightly dump and
+  then to production. The copy kept exactly three profiles (`super_admin`, `office`, `chair`) and
+  assigned the CQST chair/office seats; no seed file was run and no account or password changed.
+- **MFA:** production runs with `MFA_DISABLED=true` temporarily. `policy.mfa_required` stays
+  `true`; set `MFA_DISABLED=false` and restart `cqst-portal` to restore AAL2.
+- **Mail:** the Gmail app password was rotated and `scripts/verify-mail.mjs --send` authenticated
+  and delivered a test message.
+- **Redis:** `redis-server` is installed, enabled and bound to loopback; production uses
+  `REDIS_URL=redis://127.0.0.1:6379`.
+- **Jupyter:** professor login and spawn were fixed by chowning
+  `/home/cqst_prof/.local`; the professor SSH password is the shared professor credential.
+  UFW allows `8000/tcp` from the campus ranges.
+- **Compute:** batch jobs now carry a validated working directory under the runner account's home
+  or NAS; the page documents batch vs Jupyter vs SSH. The professor/student Pueue queues are
+  `cpu` 4, `gpu` 1 and `default` 1.
+- **Deploy:** `deploy-safe.sh` built the new release in staging and rolled it in; `/api/health` is
+  green, the integrity manifest was refreshed, and the previous release remains under
+  `/opt/cqst-services/releases/previous` for rollback.

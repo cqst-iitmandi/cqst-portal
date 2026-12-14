@@ -57,9 +57,11 @@ def run(client: paramiko.SSHClient, command: str) -> int:
     err = stderr.read().decode(errors="replace")
     code = stdout.channel.recv_exit_status()
     if out:
-        sys.stdout.write(out)
+        sys.stdout.buffer.write(out.encode("utf-8", errors="replace"))
+        sys.stdout.buffer.flush()
     if err:
-        sys.stderr.write(err)
+        sys.stderr.buffer.write(err.encode("utf-8", errors="replace"))
+        sys.stderr.buffer.flush()
     return code
 
 
