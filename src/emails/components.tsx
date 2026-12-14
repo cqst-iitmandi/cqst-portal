@@ -9,7 +9,7 @@ import {
 } from './theme'
 
 /**
- * Shared email chrome — one coherent system for every message CQST sends.
+ * Shared email chrome — one coherent system for every message the portal sends.
  *
  * Plain JSX and inline styles only: email clients strip <style>, ignore CSS
  * variables and have no idea what Tailwind is. Layout is table-based because a
@@ -23,8 +23,9 @@ import {
  *   4. a quiet footer with the portal address.
  *
  * IIT Mandi is always the common mark; `orgCode` picks the operational mark and
- * defaults to CQST. The text wordmark is deliberate — a blocked image never
- * leaves a message unbranded.
+ * falls back to a neutral "Portal" wordmark when the sender knows no org. The
+ * text wordmark is deliberate — a blocked image never leaves a message
+ * unbranded.
  */
 
 export { PORTAL_URL, emailFonts, emailPalette } from './theme'
@@ -77,7 +78,7 @@ export interface EmailShellProps {
   eyebrow?: string
   heading: string
   reference?: string
-  /** Active org code; CQST when omitted. */
+  /** Active org code; the neutral "Portal" mark when the sender knows none. */
   orgCode?: string | null
   children: ReactNode
   /** Defaults to the campus address; callers may pass a deep link instead. */

@@ -95,14 +95,14 @@ export function ProjectForm({
         <Field
           id="code"
           label="Project code"
-          hint="Short and unique, for example CQST-SP-2026."
+          hint="Short and unique, for example SP-2026."
           required
         >
           <Input
             id="code"
             value={code}
             onChange={(event) => setCode(event.target.value.toUpperCase())}
-            placeholder="CQST-SP-2026"
+            placeholder="SP-2026"
             maxLength={40}
             minLength={2}
             pattern="[A-Za-z0-9][A-Za-z0-9._-]{1,39}"

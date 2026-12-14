@@ -14,6 +14,8 @@ import {
   sendPortalEmail,
 } from '@/server/email/notify'
 
+import { actionEmailOrg, actionSubjectTag } from './email-org'
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const COMPUTE_MANAGERS = ['resources_manager', 'super_admin'] as const
 
@@ -181,7 +183,7 @@ export async function submitComputeJobAction(
       priority: parsed.data.priority,
       status: 'queued',
     })
-    .select('id')
+    .select('id, org_id')
     .single()
 
   if (error || !data) {
@@ -193,7 +195,8 @@ export async function submitComputeJobAction(
 
   // The compute managers schedule the workstation; they need the queue.
   try {
-    const managers = await computeManagersForOrg(session.orgId)
+    const mail = await actionEmailOrg({ orgId: data.org_id ?? session.orgId })
+    const managers = await computeManagersForOrg(mail.orgId)
     const submitter = await profileRecipient(session.id)
     await sendPortalEmail({
       to: managers
@@ -202,15 +205,16 @@ export async function submitComputeJobAction(
           email: recipient.email,
           name: recipient.name,
         })),
-      subject: `[CQST/${ref}] Compute job queued`,
+      subject: `${actionSubjectTag(mail.org, ref)} Compute job queued`,
       eyebrow: 'Compute queue',
       reference: ref,
       paragraphs: [
-        `${submitter?.name ?? 'A CQST member'} submitted "${parsed.data.title}".`,
+        `${submitter?.name ?? `A ${mail.memberLabel}`} submitted "${parsed.data.title}".`,
         `Requested: ${parsed.data.cpuCores} CPU cores, ${parsed.data.gpuCount} GPU, ${parsed.data.memoryGb} GB RAM, about ${parsed.data.estimatedHours} h.`,
         'It is waiting to be scheduled.',
       ],
       action: { label: 'Open compute queue', path: '/compute' },
+      orgId: mail.orgId,
       template: 'compute-submitted',
       entityType: 'compute_job',
       entityId: data.id,
@@ -309,6 +313,7 @@ export async function updateComputeJobAction(
     try {
       const submitter = await profileRecipient(job.submitted_by)
       const refLabel = job.ref ?? job.id.slice(0, 8).toUpperCase()
+      const mail = await actionEmailOrg({ orgId: job.org_id ?? session.orgId })
       const schedule =
         scheduledStartIso || scheduledEndIso
           ? `Scheduled window: ${
@@ -318,7 +323,7 @@ export async function updateComputeJobAction(
 
       await sendPortalEmail({
         to: submitter ? [{ email: submitter.email, name: submitter.name }] : [],
-        subject: `[CQST/${refLabel}] Compute job ${parsed.data.status}`,
+        subject: `${actionSubjectTag(mail.org, refLabel)} Compute job ${parsed.data.status}`,
         eyebrow: 'Compute job',
         reference: refLabel,
         paragraphs: [
@@ -329,6 +334,7 @@ export async function updateComputeJobAction(
             : []),
         ],
         action: { label: 'Open compute queue', path: '/compute' },
+        orgId: mail.orgId,
         template: 'compute-status',
         entityType: 'compute_job',
         entityId: job.id,
@@ -446,13 +452,15 @@ export async function cancelComputeJobAction(
     try {
       const submitter = await profileRecipient(job.submitted_by)
       const refLabel = job.ref ?? job.id.slice(0, 8).toUpperCase()
+      const mail = await actionEmailOrg({ orgId: job.org_id ?? session.orgId })
       await sendPortalEmail({
         to: submitter ? [{ email: submitter.email, name: submitter.name }] : [],
-        subject: `[CQST/${refLabel}] Compute job cancelled`,
+        subject: `${actionSubjectTag(mail.org, refLabel)} Compute job cancelled`,
         eyebrow: 'Compute job',
         reference: refLabel,
         paragraphs: ['Your compute job was cancelled by a compute manager.'],
         action: { label: 'Open compute queue', path: '/compute' },
+        orgId: mail.orgId,
         template: 'compute-status',
         entityType: 'compute_job',
         entityId: job.id,

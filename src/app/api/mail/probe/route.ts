@@ -1,4 +1,6 @@
+import { appDisplayName } from '@/lib/branding'
 import { constantTimeEqual } from '@/lib/crypto'
+import { escapeHtml } from '@/lib/escape-html'
 import { env } from '@/lib/env'
 import { getEmailProvider } from '@/server/email'
 import { clientAddress, enforceRateLimit } from '@/server/security/rate-limit'
@@ -83,11 +85,12 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   try {
+    const deployment = appDisplayName()
     const result = await getEmailProvider().send({
       to: [{ email: to }],
-      subject: '[CQST Portal] End-to-end delivery test',
-      text: 'This message was sent by the CQST Portal application using its configured provider.',
-      html: '<p>This message was sent by the <strong>CQST Portal</strong> application using its configured provider.</p>',
+      subject: `[${deployment}] End-to-end delivery test`,
+      text: `This message was sent by the ${deployment} application using its configured provider.`,
+      html: `<p>This message was sent by the <strong>${escapeHtml(deployment)}</strong> application using its configured provider.</p>`,
     })
 
     return Response.json(result, { status: result.ok ? 200 : 502 })

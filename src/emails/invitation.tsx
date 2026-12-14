@@ -5,6 +5,7 @@ import {
   PORTAL_URL,
   emailStyles,
 } from './components'
+import { orgBranding, orgPortalLabel } from '@/lib/branding'
 
 export interface InvitationEmailProps {
   inviteeName?: string
@@ -13,6 +14,8 @@ export interface InvitationEmailProps {
   acceptUrl: string
   expiresAt: string
   portalUrl?: string
+  /** Active org for the letterhead and copy; neutral "Portal" when omitted. */
+  orgCode?: string | null
 }
 
 /**
@@ -26,20 +29,25 @@ export function InvitationEmail({
   acceptUrl,
   expiresAt,
   portalUrl,
+  orgCode,
 }: InvitationEmailProps) {
+  const org = orgBranding(orgCode)
+  const portalLabel = orgPortalLabel(orgCode)
+  const officeLabel = org.code ? `the ${org.shortName} office` : 'your office'
   return (
     <EmailShell
-      previewText={`${inviterName} invited you to the CQST Portal as ${roleLabel}.`}
+      previewText={`${inviterName} invited you to the ${portalLabel} as ${roleLabel}.`}
       eyebrow="Invitation"
-      heading="You are invited to the CQST Portal"
+      heading={`You are invited to the ${portalLabel}`}
+      orgCode={orgCode}
       portalUrl={portalUrl}
     >
       <p style={emailStyles.paragraph}>
         {inviteeName ? `Dear ${inviteeName},` : 'Hello,'}
       </p>
       <p style={emailStyles.paragraph}>
-        <strong style={emailStyles.strong}>{inviterName}</strong> has invited you to the
-        CQST Portal for academic leave, events and centre communications. Access is by
+        <strong style={emailStyles.strong}>{inviterName}</strong> has invited you to the{' '}
+        {portalLabel} for academic leave, events and portal communications. Access is by
         invitation only.
       </p>
 
@@ -55,11 +63,12 @@ export function InvitationEmail({
 
       <p style={emailStyles.paragraph}>
         You will be asked to set a password and enrol a second factor before the account
-        becomes active. Nobody at CQST will ever ask you for that password by email.
+        becomes active. Nobody at {org.code ? org.shortName : 'the portal'} will ever ask
+        you for that password by email.
       </p>
       <p style={emailStyles.small}>
         The invitation is single use. If you were not expecting it, ignore this message
-        and tell the CQST office.
+        and tell {officeLabel}.
       </p>
     </EmailShell>
   )
@@ -74,4 +83,5 @@ export const preview: InvitationEmailProps = {
   acceptUrl: `${PORTAL_URL}/invite/preview-token`,
   expiresAt: '12 Dec 2026, 18:00 IST',
   portalUrl: `${PORTAL_URL}/login`,
+  orgCode: 'CQST',
 }

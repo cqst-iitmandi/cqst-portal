@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { RotateCcw } from 'lucide-react'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { CircuitRule } from '@/components/ui/circuit-rule'
+import { appDisplayName } from '@/lib/branding'
 
 export default function ErrorPage({
   error,
@@ -26,7 +27,7 @@ export default function ErrorPage({
         </h1>
         <p className="mt-3 text-sm leading-relaxed text-ink-500">
           No data has been changed. Try the request again; if it keeps failing,
-          quote the reference below to the CQST office.
+          quote the reference below to your office.
         </p>
 
         {error.digest ? (
@@ -50,7 +51,7 @@ export default function ErrorPage({
 
         <CircuitRule className="mt-12" />
         <p className="mt-4 font-mono text-[11px] uppercase tracking-[0.14em] text-ink-300">
-          CQST · IIT Mandi
+          {appDisplayName()} · IIT Mandi
         </p>
       </div>
     </div>

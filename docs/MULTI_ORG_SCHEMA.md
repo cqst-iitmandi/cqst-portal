@@ -446,6 +446,14 @@ the whole policy inventory (0070), the app-layer helpers (0075) and
 `compute_jobs` (0076) all resolve the row's own org seat, and the suite asserts
 allow + cross-org deny + stale-global-role deny for each.
 
+**0081 closed the last tenant reads.** `prof_groups` now carries `org_id` (back
+filled CQST, org-scoped RLS, advisor rules keyed to the group's org), and
+`org_units_select` is limited to the caller's orgs; a narrow `org_units_public`
+view exposes id/code/name/kind/logo only. A new org created through the platform
+console starts with zero rows in the 12 tenant tables (proved in
+`tests/rls/tenant-isolation.mjs`), so it cannot inherit CQST's rooms, groups,
+projects, announcements or chat.
+
 **What is deliberately still global** (not a tenant leak):
 
 - delivery identity: `email_messages.message_id`,

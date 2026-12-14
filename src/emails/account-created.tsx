@@ -8,6 +8,7 @@ import {
   emailPalette,
   emailStyles,
 } from './components'
+import { orgBranding, orgPortalLabel } from '@/lib/branding'
 
 export interface AccountCreatedEmailProps {
   name?: string
@@ -19,6 +20,8 @@ export interface AccountCreatedEmailProps {
   roleLabel?: string
   expiresAt?: string
   portalUrl?: string
+  /** Active org for the letterhead and copy; neutral "Portal" when omitted. */
+  orgCode?: string | null
 }
 
 /**
@@ -37,18 +40,24 @@ export function AccountCreatedEmail({
   roleLabel,
   expiresAt,
   portalUrl,
+  orgCode,
 }: AccountCreatedEmailProps) {
+  const org = orgBranding(orgCode)
+  const portalLabel = orgPortalLabel(orgCode)
+  const officeLabel = org.code ? `the ${org.shortName} office` : 'your office'
   return (
     <EmailShell
-      previewText="Your CQST Portal account is ready. Sign in with the temporary password and change it."
+      previewText={`Your ${portalLabel} account is ready. Sign in with the temporary password and change it.`}
       eyebrow="Account created"
-      heading="Your CQST Portal account is ready"
+      heading={`Your ${portalLabel} account is ready`}
+      orgCode={orgCode}
       portalUrl={portalUrl ?? PORTAL_URL}
     >
       <p style={emailStyles.paragraph}>{name ? `Dear ${name},` : 'Hello,'}</p>
       <p style={emailStyles.paragraph}>
-        The CQST office has created an account for you. Use the details below to sign in
-        for the first time, then choose a new password immediately.
+        {org.code ? `The ${org.shortName} office has` : 'The office has'} created an
+        account for you. Use the details below to sign in for the first time, then choose
+        a new password immediately.
       </p>
 
       <DataTable
@@ -111,7 +120,7 @@ export function AccountCreatedEmail({
       <NoteBox
         label="Keep this message private"
         text={
-          'This password is temporary and single-use for the first sign-in. CQST will never ask you to send it, or an app password, by email. If you did not expect an account, tell the CQST office.'
+          `This password is temporary and single-use for the first sign-in. ${org.code ? org.shortName : 'The portal'} will never ask you to send it, or an app password, by email. If you did not expect an account, tell ${officeLabel}.`
         }
       />
 
@@ -136,4 +145,5 @@ export const preview: AccountCreatedEmailProps = {
   roleLabel: 'PhD Scholar',
   expiresAt: 'First sign-in',
   portalUrl: PORTAL_URL,
+  orgCode: 'CQST',
 }

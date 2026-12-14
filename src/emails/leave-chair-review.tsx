@@ -27,7 +27,7 @@ export interface LeaveChairReviewEmailProps {
   balance: EmailBalance
   actionUrl: string
   portalUrl: string
-  /** Active org code for the letterhead; CQST when omitted. */
+  /** Active org for the letterhead; neutral "Portal" when omitted. */
   orgCode?: string | null
 }
 
@@ -163,4 +163,5 @@ export const preview: LeaveChairReviewEmailProps = {
   balance: { entitled: 30, used: 9, pending: 3, available: 18 },
   actionUrl: `${PORTAL_URL}/api/action?t=preview-token`,
   portalUrl: `${PORTAL_URL}/leave/CQST-LV-2026-0042`,
+  orgCode: 'CQST',
 }

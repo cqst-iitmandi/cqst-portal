@@ -17,7 +17,7 @@ export default function AppNotFound() {
       </h1>
       <p className="mt-3 text-sm leading-relaxed text-ink-500">
         The link may be out of date, or the record may have moved. Nothing has been
-        deleted — use the navigation or ask the CQST office if you expected it here.
+        deleted — use the navigation or ask your office if you expected it here.
       </p>
 
       <div className="mt-8 flex flex-wrap items-center gap-2">

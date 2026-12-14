@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { describe, expect, it } from 'vitest'
 
 import { LeaveChairReviewEmail } from '@/emails/leave-chair-review'
-import { LeaveDecisionEmail } from '@/emails/leave-decision'
+import { LeaveDecisionEmail, previewApproved } from '@/emails/leave-decision'
 import { LeaveRequestEmail, preview as leavePreview } from '@/emails/leave-request'
 import { htmlToText, renderEmail } from '@/server/email/render'
 
@@ -118,5 +118,37 @@ describe('renderEmail', () => {
       'https://portal.example.edu/leave/CQST-LV-2026-0099/record',
     )
     expect(decision.text).toContain('View official decision record')
+  })
+
+  it('brands a message from the org it is given, never CQST', async () => {
+    const { html, text } = await renderEmail(
+      createElement(LeaveDecisionEmail, {
+        ...previewApproved,
+        reference: 'SCEE/LV/2027/0007',
+        orgCode: 'SCEE',
+        portalUrl: 'https://portal.example.edu/leave/SCEE-LV-2027-0007',
+        recordUrl: 'https://portal.example.edu/leave/SCEE-LV-2027-0007/record',
+      }),
+    )
+
+    expect(html).toContain('Chairperson, SCEE')
+    expect(html).toContain('This is an automated message from the SCEE Portal.')
+    expect(html).not.toContain('CQST')
+    expect(text).not.toContain('CQST')
+  })
+
+  it('is neutral when no org was resolved', async () => {
+    const props = {
+      ...previewApproved,
+      orgCode: null,
+      reference: 'LV/2027/0007',
+      portalUrl: 'https://portal.example.edu/leave/LV-2027-0007',
+      recordUrl: 'https://portal.example.edu/leave/LV-2027-0007/record',
+    }
+    const { html } = await renderEmail(createElement(LeaveDecisionEmail, props))
+
+    expect(html).toContain('Chairperson, Portal')
+    expect(html).toContain('This is an automated message from the Portal.')
+    expect(html).not.toContain('CQST')
   })
 })

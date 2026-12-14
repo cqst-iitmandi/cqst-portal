@@ -26,6 +26,8 @@ import {
   type PortalRecipient,
 } from '@/server/email/notify'
 
+import { actionEmailOrg } from './email-org'
+
 /**
  * Calendar mutations.
  *
@@ -273,6 +275,8 @@ interface PublishedEvent {
   /** Form preset when known; `null` once only the coarse column survives. */
   preset: AudiencePreset | null
   actorId: string
+  /** The event's org; the letterhead, tag and outbox row follow it. */
+  orgId: string | null
 }
 
 /**
@@ -314,13 +318,14 @@ async function notifyEventPublished(event: PublishedEvent): Promise<void> {
       dateStyle: 'medium',
       timeStyle: 'short',
     })
+    const mail = await actionEmailOrg({ orgId: event.orgId })
 
     await sendPortalEmail({
       to: recipients.map((recipient) => ({
         email: recipient.email,
         name: recipient.name,
       })),
-      subject: `[CQST/${event.slug}] Event: ${event.title}`,
+      subject: `[${mail.org.shortName}/${event.slug}] Event: ${event.title}`,
       eyebrow: 'Event published',
       reference: event.slug,
       paragraphs: [
@@ -329,6 +334,7 @@ async function notifyEventPublished(event: PublishedEvent): Promise<void> {
         ...(event.summary ? [event.summary] : []),
       ],
       action: { label: 'View event', path: `/calendar/${event.slug}` },
+      orgId: mail.orgId,
       template: 'event-published',
       entityType: 'event',
       entityId: event.id,
@@ -387,6 +393,7 @@ async function notifyEventCancelled(event: {
   slug: string
   title: string
   starts_at: string
+  orgId: string | null
 }): Promise<void> {
   try {
     const recipients = await eventRegistrationRecipients(event.id)
@@ -396,14 +403,16 @@ async function notifyEventCancelled(event: {
       dateStyle: 'medium',
       timeStyle: 'short',
     })
+    const mail = await actionEmailOrg({ orgId: event.orgId })
 
     await sendPortalEmail({
       to: recipients,
-      subject: `[CQST/${event.slug}] Event cancelled: ${event.title}`,
+      subject: `[${mail.org.shortName}/${event.slug}] Event cancelled: ${event.title}`,
       eyebrow: 'Event cancelled',
       reference: event.slug,
       paragraphs: [`"${event.title}" scheduled for ${when} IST has been cancelled.`],
       action: { label: 'Open calendar', path: '/calendar' },
+      orgId: mail.orgId,
       template: 'event-cancelled',
       entityType: 'event',
       entityId: event.id,
@@ -424,6 +433,7 @@ async function notifyEventUpdated(event: {
   title: string
   starts_at: string
   changes: readonly string[]
+  orgId: string | null
 }): Promise<void> {
   try {
     const recipients = await eventRegistrationRecipients(event.id)
@@ -434,10 +444,11 @@ async function notifyEventUpdated(event: {
       dateStyle: 'medium',
       timeStyle: 'short',
     })
+    const mail = await actionEmailOrg({ orgId: event.orgId })
 
     await sendPortalEmail({
       to: recipients,
-      subject: `[CQST/${event.slug}] Event updated: ${event.title}`,
+      subject: `[${mail.org.shortName}/${event.slug}] Event updated: ${event.title}`,
       eyebrow: 'Event updated',
       reference: event.slug,
       paragraphs: [
@@ -447,6 +458,7 @@ async function notifyEventUpdated(event: {
         'Open the event page for the current details.',
       ],
       action: { label: 'View event', path: `/calendar/${event.slug}` },
+      orgId: mail.orgId,
       eventKey: 'announcement.event',
       template: 'event-updated',
       entityType: 'event',
@@ -497,7 +509,7 @@ export async function createEvent(formData: FormData): Promise<EventActionResult
         published_at: published ? new Date().toISOString() : null,
         created_by: session.id,
       })
-      .select('id')
+      .select('id, org_id')
       .single()
 
     if (!error && created) {
@@ -514,6 +526,7 @@ export async function createEvent(formData: FormData): Promise<EventActionResult
           audienceRole,
           preset: audiencePreset,
           actorId: session.id,
+          orgId: created.org_id ?? session.orgId,
         })
       }
 
@@ -561,7 +574,7 @@ export async function updateEvent(
   const supabase = await createClient()
   const { data: existing } = await supabase
     .from('events')
-    .select('id, slug, status, created_by, starts_at, ends_at, location, join_url')
+    .select('id, slug, status, created_by, starts_at, ends_at, location, join_url, org_id')
     .eq('id', id)
     .maybeSingle()
 
@@ -626,6 +639,7 @@ export async function updateEvent(
       audienceRole,
       preset: audiencePreset,
       actorId: session.id,
+      orgId: existing.org_id ?? session.orgId,
     })
   } else if (existing.status === 'published') {
     // A published event that moved or changed venue must reach the people who
@@ -667,6 +681,7 @@ export async function updateEvent(
         title: fields.title,
         starts_at: fields.starts_at,
         changes,
+        orgId: existing.org_id ?? session.orgId,
       })
     }
   }
@@ -690,7 +705,7 @@ export async function publishEvent(formData: FormData): Promise<void> {
   const { data: event } = await supabase
     .from('events')
     .select(
-      'id, slug, title, summary, starts_at, ends_at, location, status, audience, audience_role, created_by',
+      'id, slug, title, summary, starts_at, ends_at, location, status, audience, audience_role, created_by, org_id',
     )
     .eq('id', id)
     .maybeSingle()
@@ -729,6 +744,7 @@ export async function publishEvent(formData: FormData): Promise<void> {
       audienceRole: event.audience_role,
       preset: null,
       actorId: session.id,
+      orgId: event.org_id ?? session.orgId,
     })
   }
 
@@ -749,7 +765,7 @@ export async function cancelEvent(formData: FormData): Promise<void> {
   const supabase = await createClient()
   const { data: event } = await supabase
     .from('events')
-    .select('id, slug, title, starts_at, status, created_by')
+    .select('id, slug, title, starts_at, status, created_by, org_id')
     .eq('id', id)
     .maybeSingle()
 
@@ -772,6 +788,7 @@ export async function cancelEvent(formData: FormData): Promise<void> {
       slug: event.slug,
       title: event.title,
       starts_at: event.starts_at,
+      orgId: event.org_id ?? session.orgId,
     })
   }
 

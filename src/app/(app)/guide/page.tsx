@@ -4,6 +4,8 @@ import Link from 'next/link'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { StatusStamp } from '@/components/ui/stamp'
 import { CircuitRule } from '@/components/ui/circuit-rule'
+import { orgBranding } from '@/lib/branding'
+import { isCqstOrg } from '@/lib/org-features'
 import {
   CAPABILITIES,
   ROLE_GUIDES,
@@ -33,6 +35,10 @@ export default async function GuidePage({
 }) {
   const session = await requirePageAccess('/guide')
   const { view } = await searchParams
+  // The server guide is CQST's own machine; the index card follows the nav gate
+  // so another org is never offered a page it cannot read.
+  const showServerGuide = isCqstOrg(session.orgCode)
+  const org = orgBranding({ code: session.orgCode, name: session.orgName })
 
   // The full reference is a super-admin view; everyone else is scoped to their
   // own grants. Holding several roles shows the union, never someone else's card.
@@ -66,27 +72,30 @@ export default async function GuidePage({
             Guide index
           </h2>
           <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-ink-500">
-            Two references beyond this page: the server and HPC guide, and how to install
-            the portal on your own device.
+            {showServerGuide
+              ? 'Two references beyond this page: the server and HPC guide, and how to install the portal on your own device.'
+              : 'One reference beyond this page: how to install the portal on your own device.'}
           </p>
         </div>
 
         <div className="grid gap-3 md:grid-cols-2">
-          <Link
-            href="/guide/server"
-            className="flex flex-wrap items-start justify-between gap-3 rounded-sm border border-line bg-surface px-4 py-3 transition-colors hover:border-line-strong hover:bg-paper"
-          >
-            <div>
-              <p className="text-[13px] font-semibold text-ink">
-                Server &amp; HPC access
-              </p>
-              <p className="mt-0.5 text-[12px] text-ink-500">
-                SSH, Pueue queues, NAS, fair-use limits, installed software and who
-                provisions accounts.
-              </p>
-            </div>
-            <span className="text-[12px] font-medium text-gold-700">Open guide →</span>
-          </Link>
+          {showServerGuide ? (
+            <Link
+              href="/guide/server"
+              className="flex flex-wrap items-start justify-between gap-3 rounded-sm border border-line bg-surface px-4 py-3 transition-colors hover:border-line-strong hover:bg-paper"
+            >
+              <div>
+                <p className="text-[13px] font-semibold text-ink">
+                  Server &amp; HPC access
+                </p>
+                <p className="mt-0.5 text-[12px] text-ink-500">
+                  SSH, Pueue queues, NAS, fair-use limits, installed software and who
+                  provisions accounts.
+                </p>
+              </div>
+              <span className="text-[12px] font-medium text-gold-700">Open guide →</span>
+            </Link>
+          ) : null}
 
           <Link
             href="/install"
@@ -387,7 +396,7 @@ export default async function GuidePage({
         </div>
       </section>
 
-      <CircuitRule label="CQST · IIT Mandi" />
+      <CircuitRule label={`${org.shortName} · IIT Mandi`} />
     </div>
   )
 }

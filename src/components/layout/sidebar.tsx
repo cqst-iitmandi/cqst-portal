@@ -49,7 +49,7 @@ export interface SidebarProps {
   /** Real unread chat total from the layout; the Chat item owns its refresh. */
   unreadChat?: number
   className?: string
-  /** Active org code; CQST when omitted. Labels the nav for assistive tech. */
+  /** Active org code; the neutral wordmark when omitted. Labels the nav for assistive tech. */
   orgCode?: string | null
   /** Active org name, when the session knows it. */
   orgName?: string | null
@@ -79,8 +79,9 @@ export function Sidebar({
         isOrgOffice,
         isOrgChair,
         isSuperAdmin,
+        orgCode,
       }),
-    [roles, studentAssignment, supervision, isOrgOffice, isOrgChair, isSuperAdmin],
+    [roles, studentAssignment, supervision, isOrgOffice, isOrgChair, isSuperAdmin, orgCode],
   )
   const org = orgBranding(orgCode)
   const orgLabel = orgName?.trim() || org.shortName

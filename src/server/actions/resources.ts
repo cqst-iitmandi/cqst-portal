@@ -12,6 +12,8 @@ import {
   sendPortalEmail,
 } from '@/server/email/notify'
 
+import { actionEmailOrg, actionSubjectTag } from './email-org'
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** Rows one org's team scan may page through. */
@@ -297,6 +299,8 @@ export async function requestResourceAction(
 
   try {
     const requester = await profileRecipient(session.id)
+    const mail = await actionEmailOrg({ orgId: resource.org_id ?? session.orgId })
+    const subjectTag = actionSubjectTag(mail.org, resource.code)
 
     if (status === 'pending') {
       const managers = await resourceManagersForOrg(resource.org_id)
@@ -307,15 +311,16 @@ export async function requestResourceAction(
             email: recipient.email,
             name: recipient.name,
           })),
-        subject: `[CQST/${resource.code}] Resource request awaiting a decision`,
+        subject: `${subjectTag} Resource request awaiting a decision`,
         eyebrow: 'Resource request',
         reference: resource.code,
         paragraphs: [
-          `${requester?.name ?? 'A CQST member'} requested ${resource.name} for ${window}.`,
+          `${requester?.name ?? `A ${mail.memberLabel}`} requested ${resource.name} for ${window}.`,
           `Purpose: ${parsed.data.purpose}`,
           'It is waiting for a decision in the resources queue.',
         ],
         action: { label: 'Open resources', path: '/resources' },
+        orgId: mail.orgId,
         template: 'resource-request',
         entityType: 'resource_request',
         entityId: data.id,
@@ -323,7 +328,7 @@ export async function requestResourceAction(
     } else {
       await sendPortalEmail({
         to: requester ? [{ email: requester.email, name: requester.name }] : [],
-        subject: `[CQST/${resource.code}] Resource access confirmed`,
+        subject: `${subjectTag} Resource access confirmed`,
         eyebrow: 'Resource access',
         reference: resource.code,
         paragraphs: [
@@ -331,6 +336,7 @@ export async function requestResourceAction(
           `Purpose recorded: ${parsed.data.purpose}`,
         ],
         action: { label: 'Open resources', path: '/resources' },
+        orgId: mail.orgId,
         template: 'resource-decision',
         entityType: 'resource_request',
         entityId: data.id,
@@ -387,11 +393,16 @@ export async function decideResourceRequestAction(
     }
   }
 
-  const { data: resource } = await supabase
+  const { data: resourceRows } = await supabase
     .from('resources')
-    .select('code, name')
+    .select('code, name, org_id')
     .eq('id', request.resource_id)
-    .maybeSingle()
+    .limit(1)
+    .overrideTypes<
+      { code: string; name: string; org_id: string | null }[],
+      { merge: false }
+    >()
+  const resource = resourceRows?.[0] ?? null
 
   const { data: changed, error } = await supabase
     .from('resource_requests')
@@ -419,11 +430,12 @@ export async function decideResourceRequestAction(
       const requester = await profileRecipient(request.requester_id)
       const reference = resource?.code ?? null
       const window = `${istStamp(request.starts_at)} to ${istStamp(request.ends_at)} IST`
+      const mail = await actionEmailOrg({
+        orgId: resource?.org_id ?? session.orgId,
+      })
       await sendPortalEmail({
         to: requester ? [{ email: requester.email, name: requester.name }] : [],
-        subject: reference
-          ? `[CQST/${reference}] Resource request ${parsed.data.status}`
-          : `[CQST] Resource request ${parsed.data.status}`,
+        subject: `${actionSubjectTag(mail.org, reference)} Resource request ${parsed.data.status}`,
         eyebrow: 'Resource decision',
         reference,
         paragraphs: [
@@ -431,6 +443,7 @@ export async function decideResourceRequestAction(
           ...(parsed.data.note ? [`Decision note: ${parsed.data.note}`] : []),
         ],
         action: { label: 'Open resources', path: '/resources' },
+        orgId: mail.orgId,
         template: 'resource-decision',
         entityType: 'resource_request',
         entityId: request.id,

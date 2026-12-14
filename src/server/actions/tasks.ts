@@ -16,6 +16,8 @@ import {
   type PortalRecipient,
 } from '@/server/email/notify'
 
+import { actionEmailOrg, actionSubjectTag } from './email-org'
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const createTaskSchema = z.object({
@@ -114,13 +116,16 @@ export async function createWorkspaceTaskAction(
       const recipients = [...direct, ...group, ...project].filter(
         (recipient) => recipient.id !== session.id,
       )
+      // A new task is written into the caller's active org (the `org_id`
+      // default), so that org is the record's org for its first message.
+      const mail = await actionEmailOrg({ orgId: session.orgId })
 
       await sendPortalEmail({
         to: recipients.map((recipient) => ({
           email: recipient.email,
           name: recipient.name,
         })),
-        subject: `[CQST Task] ${parsed.data.title}`,
+        subject: `${actionSubjectTag(mail.org, null)} Task: ${parsed.data.title}`,
         eyebrow: `New ${parsed.data.category}`,
         paragraphs: [
           `${session.fullName} posted a ${parsed.data.category}: "${parsed.data.title}".`,
@@ -129,6 +134,7 @@ export async function createWorkspaceTaskAction(
           ...(parsed.data.description ? [`Details: ${parsed.data.description}`] : []),
         ],
         action: { label: 'Open task board', path: '/tasks' },
+        orgId: mail.orgId,
         template: 'workspace-task',
         entityType: 'workspace_task',
         entityId: data.id,
@@ -191,13 +197,22 @@ export async function updateWorkspaceTaskAction(
 
   // The person who set the task hears a status change or a submission.
   try {
+    // `org_id` is not in the generated row type yet, so it is read separately
+    // rather than widening the shared type file.
+    const { data: orgRows } = await supabase
+      .from('workspace_tasks')
+      .select('id, org_id')
+      .eq('id', task.id)
+      .limit(1)
+      .overrideTypes<{ id: string; org_id: string | null }[], { merge: false }>()
+    const mail = await actionEmailOrg({ orgId: orgRows?.[0]?.org_id ?? session.orgId })
     const statusChanged =
       parsed.data.status !== undefined && parsed.data.status !== task.status
     if ((statusChanged || submitted) && task.created_by !== session.id) {
       const creator = await profileRecipient(task.created_by)
       await sendPortalEmail({
         to: creator ? [{ email: creator.email, name: creator.name }] : [],
-        subject: `[CQST Task] ${task.title}`,
+        subject: `${actionSubjectTag(mail.org, null)} Task: ${task.title}`,
         eyebrow: submitted ? 'Task submission' : 'Task status',
         paragraphs: [
           submitted
@@ -208,6 +223,7 @@ export async function updateWorkspaceTaskAction(
             : []),
         ],
         action: { label: 'Open task board', path: '/tasks' },
+        orgId: mail.orgId,
         template: 'workspace-task-update',
         entityType: 'workspace_task',
         entityId: task.id,

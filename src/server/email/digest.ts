@@ -2,6 +2,7 @@ import 'server-only'
 
 import { brandedEmail } from './brand'
 import { emailPalette } from '@/emails/theme'
+import { orgPortalLabel } from '@/lib/branding'
 import { env } from '@/lib/env'
 import { escapeHtml, escapeHtmlMultiline } from '@/lib/escape-html'
 import { UNSUBSCRIBE_PATH } from '@/lib/notification-policy'
@@ -24,6 +25,8 @@ export interface DigestInput {
   recipientName: string
   items: readonly DigestItem[]
   orgCode?: string | null
+  /** `org_units.name` when the sender resolved the row. */
+  orgName?: string | null
 }
 
 function absoluteUrl(path: string | null | undefined): string {
@@ -39,10 +42,11 @@ export function buildDigestEmail(input: DigestInput): {
   html: string
 } {
   const count = input.items.length
+  const portalLabel = orgPortalLabel({ code: input.orgCode, name: input.orgName })
   const subject =
     count === 1
-      ? 'Your CQST Portal digest: 1 update'
-      : `Your CQST Portal digest: ${count} updates`
+      ? `Your ${portalLabel} digest: 1 update`
+      : `Your ${portalLabel} digest: ${count} updates`
 
   const text = [
     `${input.recipientName}, here is what needs your attention.`,
@@ -73,6 +77,7 @@ export function buildDigestEmail(input: DigestInput): {
     {
       eyebrow: 'Digest',
       ...(input.orgCode ? { orgCode: input.orgCode } : {}),
+      ...(input.orgName ? { orgName: input.orgName } : {}),
       action: { label: 'Open your notifications', url: absoluteUrl('/notifications') },
     },
   )

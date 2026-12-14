@@ -25,6 +25,8 @@ import {
   type PortalRecipient,
 } from '@/server/email/notify'
 
+import { actionEmailOrg } from './email-org'
+
 /**
  * Announcement mutations.
  *
@@ -157,6 +159,8 @@ interface PublishedAnnouncement {
   body: string
   audience: string
   createdBy: string
+  /** The announcement's org; the letterhead and outbox row follow it. */
+  orgId: string | null
 }
 
 /**
@@ -206,6 +210,7 @@ async function notifyAnnouncementPublished(
       announcement.body.length > 400
         ? `${announcement.body.slice(0, 400).trimEnd()}…`
         : announcement.body
+    const mail = await actionEmailOrg({ orgId: announcement.orgId })
 
     await sendPortalEmail({
       to: recipients.map((recipient) => ({
@@ -213,12 +218,13 @@ async function notifyAnnouncementPublished(
         name: recipient.name,
       })),
       subject: announcement.slug
-        ? `[CQST/${announcement.slug}] ${announcementKindLabel(announcement.kind)}: ${announcement.title}`
-        : `[CQST] ${announcementKindLabel(announcement.kind)}: ${announcement.title}`,
+        ? `[${mail.org.shortName}/${announcement.slug}] ${announcementKindLabel(announcement.kind)}: ${announcement.title}`
+        : `[${mail.org.shortName}] ${announcementKindLabel(announcement.kind)}: ${announcement.title}`,
       eyebrow: 'Announcement',
       reference: announcement.slug,
       paragraphs: [excerpt, `Audience: ${audienceLabel(announcement.audience)}.`],
       action: { label: 'Read announcement', path: `/announcements/${announcement.id}` },
+      orgId: mail.orgId,
       template: 'announcement-published',
       entityType: 'announcement',
       entityId: announcement.id,
@@ -319,7 +325,7 @@ export async function createAnnouncement(
         published_at: published ? new Date().toISOString() : null,
         created_by: session.id,
       })
-      .select('id, slug')
+      .select('id, slug, org_id')
       .single()
 
     if (!error && created) {
@@ -340,6 +346,7 @@ export async function createAnnouncement(
           body: data.body,
           audience: audienceColumn(data.audience),
           createdBy: session.id,
+          orgId: created.org_id ?? session.orgId,
         })
       }
 
@@ -380,7 +387,7 @@ export async function updateAnnouncement(
   const supabase = await createClient()
   const { data: existing } = await supabase
     .from('announcements')
-    .select('id, slug, status, created_by, audience')
+    .select('id, slug, status, created_by, audience, org_id')
     .eq('id', id)
     .maybeSingle()
 
@@ -445,6 +452,7 @@ export async function updateAnnouncement(
       body: data.body,
       audience: audienceColumn(data.audience),
       createdBy: existing.created_by,
+      orgId: existing.org_id,
     })
   }
 
@@ -465,7 +473,7 @@ export async function publishAnnouncement(formData: FormData): Promise<void> {
   const supabase = await createClient()
   const { data: announcement } = await supabase
     .from('announcements')
-    .select('id, slug, title, body_md, kind, audience, status, created_by')
+    .select('id, slug, title, body_md, kind, audience, status, created_by, org_id')
     .eq('id', id)
     .maybeSingle()
 
@@ -495,6 +503,7 @@ export async function publishAnnouncement(formData: FormData): Promise<void> {
       body: announcement.body_md,
       audience: announcement.audience,
       createdBy: announcement.created_by,
+      orgId: announcement.org_id,
     })
   }
 

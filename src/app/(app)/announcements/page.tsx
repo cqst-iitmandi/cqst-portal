@@ -10,6 +10,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { CircuitRule } from '@/components/ui/circuit-rule'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp } from '@/components/ui/stamp'
+import { orgBranding } from '@/lib/branding'
 import { createClient } from '@/lib/supabase/server'
 import { hasAnyRole, requirePageAccess } from '@/server/auth/guard'
 import { publishAnnouncement } from '@/server/actions/announcements'
@@ -26,6 +27,7 @@ export default async function AnnouncementsPage({
 }) {
   const session = await requirePageAccess('/announcements')
   const { error } = await searchParams
+  const org = orgBranding({ code: session.orgCode, name: session.orgName })
 
   const canPublish = hasAnyRole(session.roles, PUBLISHERS)
   const banner = announcementError(error)
@@ -66,7 +68,7 @@ export default async function AnnouncementsPage({
       : []
 
   const authorName = (id: string) =>
-    authors.find((author) => author.id === id)?.full_name ?? 'CQST office'
+    authors.find((author) => author.id === id)?.full_name ?? `${org.shortName} office`
 
   return (
     <div className="space-y-7">
@@ -186,7 +188,7 @@ export default async function AnnouncementsPage({
         </Card>
       )}
 
-      <CircuitRule label="CQST · IIT Mandi" />
+      <CircuitRule label={`${org.shortName} · IIT Mandi`} />
     </div>
   )
 }

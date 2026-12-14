@@ -6,6 +6,7 @@ import {
   PORTAL_URL,
   emailStyles,
 } from './components'
+import { orgBranding } from '@/lib/branding'
 
 export interface HallBookingRequestEmailProps {
   reference: string
@@ -18,6 +19,8 @@ export interface HallBookingRequestEmailProps {
   /** Signed confirmation URL — a GET renders a confirmation page, POST mutates. */
   actionUrl: string
   portalUrl: string
+  /** Active org for the letterhead and copy; neutral "Portal" when omitted. */
+  orgCode?: string | null
 }
 
 /**
@@ -34,20 +37,24 @@ export function HallBookingRequestEmail({
   endsAt,
   actionUrl,
   portalUrl,
+  orgCode,
 }: HallBookingRequestEmailProps) {
+  const org = orgBranding(orgCode)
+  const spaceLabel = org.code ? `a ${org.shortName} space` : 'a room'
   return (
     <EmailShell
       previewText={`${requesterName} requested ${roomName} for ${title}.`}
       eyebrow="Hall booking · Action required"
       heading="A hall booking is waiting for a decision"
       reference={reference}
+      orgCode={orgCode}
       portalUrl={portalUrl}
     >
       <p style={emailStyles.paragraph}>Dear Chairperson,</p>
       <p style={emailStyles.paragraph}>
-        <strong style={emailStyles.strong}>{requesterName}</strong> has requested a CQST
-        space. The slot is not held until this request is decided, and the calendar does
-        not show it as confirmed.
+        <strong style={emailStyles.strong}>{requesterName}</strong> has requested{' '}
+        {spaceLabel}. The slot is not held until this request is decided, and the calendar
+        does not show it as confirmed.
       </p>
 
       <DataTable
@@ -91,4 +98,5 @@ export const preview: HallBookingRequestEmailProps = {
   endsAt: 'Thu 21 Jan 2027, 17:00 IST',
   actionUrl: `${PORTAL_URL}/api/action?t=preview-token`,
   portalUrl: `${PORTAL_URL}/bookings/CQST-HB-2027-0014`,
+  orgCode: 'CQST',
 }

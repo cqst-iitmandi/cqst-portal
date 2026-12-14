@@ -24,6 +24,8 @@ export interface HallBookingDecisionEmailProps {
   /** Booking page on the portal. */
   recordUrl: string
   portalUrl: string
+  /** Active org for the letterhead; neutral "Portal" when omitted. */
+  orgCode?: string | null
 }
 
 const COPY: Record<
@@ -55,7 +57,7 @@ const COPY: Record<
     heading: 'Your hall booking was cancelled',
     status: 'Cancelled',
     tone: 'warning',
-    body: 'The reservation has been released. If this was not expected, contact the CQST office.',
+    body: 'The reservation has been released. If this was not expected, contact the office that manages bookings.',
   },
 }
 
@@ -73,6 +75,7 @@ export function HallBookingDecisionEmail({
   decisionNote,
   recordUrl,
   portalUrl,
+  orgCode,
 }: HallBookingDecisionEmailProps) {
   const copy = COPY[decision]
 
@@ -82,6 +85,7 @@ export function HallBookingDecisionEmail({
       eyebrow={copy.eyebrow}
       heading={copy.heading}
       reference={reference}
+      orgCode={orgCode}
       portalUrl={portalUrl}
     >
       <p style={emailStyles.paragraph}>Dear {requesterName},</p>
@@ -132,4 +136,5 @@ export const preview: HallBookingDecisionEmailProps = {
   decisionNote: 'Approved. The projector is booked with the room.',
   recordUrl: `${PORTAL_URL}/bookings/CQST-HB-2027-0014`,
   portalUrl: `${PORTAL_URL}/bookings/CQST-HB-2027-0014`,
+  orgCode: 'CQST',
 }

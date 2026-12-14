@@ -4,9 +4,11 @@ import { redirect } from 'next/navigation'
 import { z } from 'zod'
 
 import { env } from '@/lib/env'
+import { escapeHtml } from '@/lib/escape-html'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { normalizeActionLink } from '@/server/email/action-link'
 import { brandedEmail } from '@/server/email/brand'
+import { emailOfficeLabel, emailPortalLabel, resolveEmailOrg } from '@/server/email/org-brand'
 import { queueAndSendEmail } from '@/server/email/queue'
 
 /**
@@ -50,7 +52,7 @@ export async function signInAction(input: {
 
   let { data: profile } = await supabase
     .from('profiles')
-    .select('status')
+    .select('status, org_id')
     .eq('id', data.user.id)
     .maybeSingle()
 
@@ -59,7 +61,7 @@ export async function signInAction(input: {
       const admin = createAdminClient()
       const { data: adminProfile } = await admin
         .from('profiles')
-        .select('status')
+        .select('status, org_id')
         .eq('id', data.user.id)
         .maybeSingle()
       profile = adminProfile
@@ -73,9 +75,12 @@ export async function signInAction(input: {
     await supabase.auth.signOut()
     return {
       ok: false,
-      message: 'Your account is not fully set up. Contact the CQST office.',
+      message: 'Your account is not fully set up. Contact your office.',
     }
   }
+
+  const org = await resolveEmailOrg({ orgId: profile.org_id })
+  const officeLabel = emailOfficeLabel(org)
 
   if (profile.status === 'blocked' || profile.status === 'suspended') {
     await supabase.auth.signOut()
@@ -83,8 +88,8 @@ export async function signInAction(input: {
       ok: false,
       message:
         profile.status === 'blocked'
-          ? 'This account is blocked. Contact the CQST office.'
-          : 'This account is suspended. Contact the CQST office.',
+          ? `This account is blocked. Contact ${officeLabel}.`
+          : `This account is suspended. Contact ${officeLabel}.`,
     }
   }
 
@@ -151,19 +156,36 @@ export async function requestPasswordResetAction(
     const actionLink = data?.properties?.action_link
     if (!error && actionLink) {
       const link = normalizeActionLink(actionLink)
+      // The reset belongs to the account's own org. A missing profile falls back
+      // to the neutral "Portal" label; the request result is unchanged either way.
+      const { data: profile } = await admin
+        .from('profiles')
+        .select('org_id')
+        .eq('email', parsed.data)
+        .maybeSingle()
+      const org = await resolveEmailOrg({ orgId: profile?.org_id })
+      const portalLabel = emailPortalLabel(org)
+      const officeLabel = emailOfficeLabel(org)
       await queueAndSendEmail({
         to: [{ email: parsed.data }],
-        subject: 'Reset your CQST Portal password',
+        subject: `Reset your ${portalLabel} password`,
         template: 'password-reset',
+        orgId: profile?.org_id ?? null,
         text:
-          'A password reset was requested for your CQST Portal account.\n\n' +
+          `A password reset was requested for your ${portalLabel} account.\n\n` +
           `Choose a new password with this single-use link:\n${link}\n\n` +
           'If you did not ask for this, ignore the message; your password is unchanged.',
         html: brandedEmail(
-          `<p>A password reset was requested for your CQST Portal account.</p>
+          `<p>A password reset was requested for your ${escapeHtml(portalLabel)} account.</p>
            <p><a href="${link}">Choose a new password</a> with this single-use link.</p>
-           <p>If you did not ask for this, ignore the message; your password is unchanged.</p>`,
-          { eyebrow: 'Account recovery', action: { label: 'Set a new password', url: link } },
+           <p>If you did not ask for this, ignore the message; your password is unchanged.</p>
+           <p style="color:#3E5670;font-size:12px">If you need help, contact ${escapeHtml(officeLabel)}.</p>`,
+          {
+            eyebrow: 'Account recovery',
+            action: { label: 'Set a new password', url: link },
+            ...(org.code ? { orgCode: org.code } : {}),
+            ...(org.name ? { orgName: org.name } : {}),
+          },
         ),
       })
     }

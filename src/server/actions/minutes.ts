@@ -17,6 +17,8 @@ import {
   sendPortalEmail,
 } from '@/server/email/notify'
 
+import { actionEmailOrg, actionSubjectTag } from './email-org'
+
 /**
  * Minutes of meeting.
  *
@@ -74,6 +76,8 @@ interface MinutesTarget {
   title: string
   conductorId: string
   path: string
+  /** Org of the meeting or event the minutes belong to. */
+  orgId: string | null
 }
 
 /** Loads the meeting or event the minutes belong to, with conductor details. */
@@ -86,7 +90,7 @@ async function loadTarget(input: {
   if (input.meetingId) {
     const { data: meeting } = await admin
       .from('meetings')
-      .select('id, ref, title, called_by, status, ends_at')
+      .select('id, ref, title, called_by, status, ends_at, org_id')
       .eq('id', input.meetingId)
       .maybeSingle()
 
@@ -110,12 +114,13 @@ async function loadTarget(input: {
       title: meeting.title,
       conductorId: meeting.called_by,
       path: `/meetings/${meeting.id}`,
+      orgId: meeting.org_id,
     }
   }
 
   const { data: event } = await admin
     .from('events')
-    .select('id, slug, title, created_by, status, ends_at, starts_at')
+    .select('id, slug, title, created_by, status, ends_at, starts_at, org_id')
     .eq('id', input.eventId ?? '')
     .maybeSingle()
 
@@ -138,6 +143,7 @@ async function loadTarget(input: {
     title: event.title,
     conductorId: event.created_by,
     path: `/calendar/${event.slug}`,
+    orgId: event.org_id,
   }
 }
 
@@ -196,12 +202,11 @@ async function notifyMinutesApprovers(options: {
   }
 
   const action = revision ? 'revised the minutes for' : 'submitted minutes for'
+  const mail = await actionEmailOrg({ orgId: target.orgId })
 
   await sendPortalEmail({
     to: recipients.map((person) => ({ email: person.email, name: person.name })),
-    subject: target.reference
-      ? `[CQST/${target.reference}] Minutes awaiting approval`
-      : '[CQST] Minutes awaiting approval',
+    subject: `${actionSubjectTag(mail.org, target.reference)} Minutes awaiting approval`,
     eyebrow: 'Minutes',
     reference: target.reference,
     paragraphs: [
@@ -211,6 +216,7 @@ async function notifyMinutesApprovers(options: {
         : 'They are waiting for your approval.',
     ],
     action: { label: 'Review minutes', path: target.path },
+    orgId: mail.orgId,
     template: 'minutes-submitted',
     entityType: 'meeting_minutes',
     entityId: minutesId,
@@ -567,31 +573,33 @@ export async function decideMinutesAction(
     try {
       let reference: string | null = null
       let path = '/meetings'
+      let orgId: string | null = null
 
       if (mom.meeting_id) {
         const { data: meeting } = await admin
           .from('meetings')
-          .select('ref')
+          .select('ref, org_id')
           .eq('id', mom.meeting_id)
           .maybeSingle()
         reference = meeting?.ref ?? null
+        orgId = meeting?.org_id ?? null
         path = `/meetings/${mom.meeting_id}`
       } else if (mom.event_id) {
         const { data: event } = await admin
           .from('events')
-          .select('slug')
+          .select('slug, org_id')
           .eq('id', mom.event_id)
           .maybeSingle()
         reference = event?.slug ?? null
+        orgId = event?.org_id ?? null
         path = event?.slug ? `/calendar/${event.slug}` : '/calendar'
       }
 
       const submitter = await profileRecipient(mom.submitted_by)
+      const mail = await actionEmailOrg({ orgId })
       await sendPortalEmail({
         to: submitter ? [{ email: submitter.email, name: submitter.name }] : [],
-        subject: reference
-          ? `[CQST/${reference}] Minutes ${parsed.data.decision}`
-          : `[CQST] Minutes ${parsed.data.decision}`,
+        subject: `${actionSubjectTag(mail.org, reference)} Minutes ${parsed.data.decision}`,
         eyebrow: 'Minutes decision',
         reference,
         paragraphs: [
@@ -599,6 +607,7 @@ export async function decideMinutesAction(
           ...(note.length > 0 ? [`Note: ${note}`] : []),
         ],
         action: { label: 'View minutes', path },
+        orgId: mail.orgId,
         template: 'minutes-decision',
         entityType: 'meeting_minutes',
         entityId: mom.id,

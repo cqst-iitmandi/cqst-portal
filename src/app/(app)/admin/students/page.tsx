@@ -126,8 +126,9 @@ export default async function AdminStudentAccessPage() {
         <p className="mt-1.5 max-w-2xl text-[13px] leading-relaxed text-ink-500">
           B.Tech, M.Sc. and intern accounts reach the portal only while an MTP or
           internship is active. Ending an assignment ends access at the end date; the
-          account and its records stay. An external intern without a CQST address gets an
-          account here with a name, an institution and an end date — never a mailbox.
+          account and its records stay. An external intern without an institute address
+          gets an account here with a name, an institution and an end date — never a
+          mailbox.
         </p>
       </header>
 

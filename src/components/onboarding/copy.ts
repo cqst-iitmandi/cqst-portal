@@ -8,9 +8,9 @@
  */
 
 export const JOIN_COPY = {
-  title: 'Join CQST',
+  title: 'Join the portal',
   intro:
-    'This form starts a CQST portal account. Faculty complete it directly; everyone else needs a CQST guide who approves the application before the office reviews it.',
+    'This form starts a portal account. Faculty complete it directly; everyone else needs a guide who approves the application before the office reviews it.',
   sections: {
     identity: {
       number: '01',
@@ -33,19 +33,19 @@ export const JOIN_COPY = {
       number: '03',
       title: 'Academic details',
       description:
-        'Your guide is the CQST faculty member who will approve this application.',
+        'Your guide is the faculty member who will approve this application.',
     },
     personal: {
       number: '04',
       title: 'Personal and emergency contact',
       description:
-        'Held privately; visible only to the CQST office and chair. Never shown in the directory.',
+        'Held privately; visible only to the office and chair. Never shown in the directory.',
     },
     access: {
       number: '05',
       title: 'Portal access and software',
       description:
-        'A CQST Internal Web Portal account is requested with this application. Tell us which software you use on the server so the right modules are available.',
+        'An internal web portal account is requested with this application. Tell us which software you use on the server so the right modules are available.',
     },
     files: {
       number: '06',
@@ -62,9 +62,9 @@ export const JOIN_COPY = {
   },
   declarations: {
     safety:
-      'I have read the CQST lab safety rules and will complete the safety induction before using any laboratory or equipment.',
+      'I have read the lab safety rules and will complete the safety induction before using any laboratory or equipment.',
     dataPolicy:
-      'I consent to CQST storing these details in the portal for account administration, and I will tell the office if any of them change.',
+      'I consent to these details being stored in the portal for account administration, and I will tell the office if any of them change.',
   },
   files: {
     photo:
@@ -75,7 +75,7 @@ export const JOIN_COPY = {
   notices: {
     closedTitle: 'Applications are closed',
     closedBody:
-      'The CQST onboarding form is not accepting applications right now. Contact the CQST office if you believe this is a mistake.',
+      'The onboarding form is not accepting applications right now. Contact the office if you believe this is a mistake.',
     duplicate: 'An application with this institute email is already in progress.',
   },
 } as const
@@ -89,7 +89,7 @@ export const VERIFY_COPY = {
   verifiedGuide:
     'Your email is verified. Your guide has been asked to approve the application; you will hear from the office after that.',
   verifiedOffice:
-    'Your email is verified. The CQST office will review the application next.',
+    'Your email is verified. The office will review the application next.',
   verifiedFaculty:
     'Your email is verified and your professor account has been created. Check your institute email for the single-use link to set your password.',
 } as const
@@ -118,7 +118,7 @@ export const GUIDE_QUEUE_COPY = {
   noteHint:
     'Required when rejecting, optional when approving. The applicant sees the note if the application is rejected.',
   rejectRequired: 'Add a note of at least 5 characters before rejecting.',
-  approved: 'Approved. The application is now with the CQST office.',
+  approved: 'Approved. The application is now with the office.',
   rejected: 'Rejected. The applicant has been told.',
   reference: 'Application',
   position: 'Position',

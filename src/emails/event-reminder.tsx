@@ -15,6 +15,8 @@ export interface EventReminderEmailProps {
   location?: string
   joinUrl?: string
   portalUrl?: string
+  /** Active org for the letterhead; neutral "Portal" when omitted. */
+  orgCode?: string | null
 }
 
 /** Reminder for a talk, seminar, defence, workshop or other calendar event. */
@@ -26,6 +28,7 @@ export function EventReminderEmail({
   location,
   joinUrl,
   portalUrl,
+  orgCode,
 }: EventReminderEmailProps) {
   const actionUrl = joinUrl ?? portalUrl
 
@@ -34,11 +37,12 @@ export function EventReminderEmail({
       previewText={`${title} — ${startsAt}${offsetLabel ? ` (${offsetLabel})` : ''}.`}
       eyebrow={offsetLabel ? `Reminder — ${offsetLabel}` : 'Reminder'}
       heading={title}
+      orgCode={orgCode}
       portalUrl={portalUrl}
     >
       <p style={emailStyles.paragraph}>Hello,</p>
       <p style={emailStyles.paragraph}>
-        This is a reminder for an upcoming CQST event. Details are below.
+        This is a reminder for an upcoming event. Details are below.
       </p>
 
       <DataTable
@@ -72,6 +76,7 @@ export const preview: EventReminderEmailProps = {
   kind: 'Seminar',
   startsAt: 'Thu 15 Jan 2027, 11:00 IST',
   offsetLabel: 'tomorrow',
-  location: 'Seminar Hall, CQST, IIT Mandi',
+  location: 'Seminar Hall, IIT Mandi',
   portalUrl: `${PORTAL_URL}/calendar/quantum-sensing-nv`,
+  orgCode: 'CQST',
 }

@@ -63,7 +63,7 @@ const PAGE_TITLES: readonly PageTitleRule[] = [
   { label: 'Committee review', segments: ['committee', '[token]'] },
   { label: 'Public event', segments: ['events', '[slug]'] },
   { label: 'Approval chain', segments: ['verify', '[token]'] },
-  { label: 'Join CQST', segments: ['join'] },
+  { label: 'Join', segments: ['join'] },
   { label: 'Guide', segments: ['join', 'guide', '[token]'] },
   { label: 'Verify your email', segments: ['join', 'verify'] },
 ]

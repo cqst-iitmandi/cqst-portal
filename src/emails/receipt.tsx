@@ -1,4 +1,5 @@
 import { DataTable, EmailShell, PORTAL_URL, StatusLine, emailStyles } from './components'
+import { orgBranding } from '@/lib/branding'
 
 export interface ReceiptEmailProps {
   recipientName?: string
@@ -8,6 +9,8 @@ export interface ReceiptEmailProps {
   at: string
   reference?: string
   portalUrl?: string
+  /** Active org for the letterhead and copy; neutral "Portal" when omitted. */
+  orgCode?: string | null
 }
 
 /**
@@ -22,20 +25,25 @@ export function ReceiptEmail({
   at,
   reference,
   portalUrl,
+  orgCode,
 }: ReceiptEmailProps) {
+  const org = orgBranding(orgCode)
+  const recordLabel = org.code ? `the ${org.shortName} record` : 'the portal record'
+  const officeLabel = org.code ? `the ${org.shortName} office` : 'your office'
   return (
     <EmailShell
       previewText={`Recorded as ${recorded} at ${at}. Receipt ${receiptId}.`}
       eyebrow="Recorded"
       heading="Your email has been recorded"
       reference={reference}
+      orgCode={orgCode}
       portalUrl={portalUrl}
     >
       <p style={emailStyles.paragraph}>
         {recipientName ? `Dear ${recipientName},` : 'Hello,'}
       </p>
       <p style={emailStyles.paragraph}>
-        Your message was received and entered into the CQST record. This receipt is your
+        Your message was received and entered into {recordLabel}. This receipt is your
         evidence that it arrived; the message itself, its headers and its hash are
         preserved.
       </p>
@@ -57,7 +65,7 @@ export function ReceiptEmail({
         signed confirmation.
       </p>
       <p style={emailStyles.small}>
-        Keep this receipt id if you need to ask the CQST office about this message.
+        Keep this receipt id if you need to ask {officeLabel} about this message.
       </p>
     </EmailShell>
   )
@@ -72,4 +80,5 @@ export const preview: ReceiptEmailProps = {
   at: '09 Dec 2026, 14:32 IST',
   reference: 'CQST/LV/2026/0042',
   portalUrl: `${PORTAL_URL}/leave/CQST-LV-2026-0042`,
+  orgCode: 'CQST',
 }

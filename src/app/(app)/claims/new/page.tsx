@@ -4,6 +4,7 @@ import { ArrowLeft } from 'lucide-react'
 
 import { ClaimForm } from '@/components/claims/claim-form'
 import { canRaiseFor as canRaiseForRole, canSubmitClaims } from '@/lib/access'
+import { orgBranding } from '@/lib/branding'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
 
@@ -14,6 +15,7 @@ export default async function NewClaimPage() {
   const canRaiseFor = canRaiseForRole(session.roles)
   const canSelfSubmit = canSubmitClaims(session.roles)
   const requireOnBehalfOf = canRaiseFor && !canSelfSubmit
+  const org = orgBranding({ code: session.orgCode, name: session.orgName })
 
   const supabase = await createClient()
   let people: Array<{ id: string; full_name: string; email: string }> = []
@@ -71,7 +73,7 @@ export default async function NewClaimPage() {
               className="border-l-2 border-warning bg-warning-soft/50 px-4 py-3 text-[12px] leading-relaxed text-warning"
             >
               The yearly contingency window is closed. A bill can still be submitted;
-              a contingency claim waits for the CQST office to open the window.
+              a contingency claim waits for the {org.shortName} office to open the window.
               Decisions on claims already submitted are not affected.
             </p>
           ) : null}

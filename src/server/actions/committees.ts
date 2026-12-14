@@ -20,6 +20,8 @@ import { getSession, type SessionUser } from '@/server/auth/session'
 import { brandedEmail } from '@/server/email/brand'
 import { queueAndSendEmail } from '@/server/email/queue'
 
+import { actionEmailOrg } from './email-org'
+
 /**
  * Scholar committees (DC / APC) and TA-guide assignment.
  *
@@ -159,7 +161,7 @@ async function loadScholar(scholarId: string) {
   const admin = createAdminClient()
   const { data } = await admin
     .from('profiles')
-    .select('id, full_name, email, status')
+    .select('id, full_name, email, status, org_id')
     .eq('id', scholarId)
     .maybeSingle()
   return data
@@ -224,9 +226,11 @@ async function sendInviteEmail(args: {
   guideName: string | null
   token: string
   committeeId: string
+  orgId: string | null
 }): Promise<boolean> {
   const role = committeeMemberRoleLabel(args.memberRole)
   const link = `${env.appUrl.replace(/\/+$/, '')}/committee/${args.token}`
+  const mail = await actionEmailOrg({ orgId: args.orgId })
 
   const guideLine = args.guideName
     ? `Academic guide: ${args.guideName}.`
@@ -243,7 +247,7 @@ async function sendInviteEmail(args: {
         link,
         '',
         'This link is personal. Please do not forward it.',
-        'CQST, IIT Mandi',
+        mail.signOff,
       ].join('\n')
     : [
         `Dear ${args.memberName},`,
@@ -254,7 +258,7 @@ async function sendInviteEmail(args: {
         'Use the private link below to read the progress reports the guide has approved. You can also open the committee from the portal if your role allows.',
         link,
         '',
-        'CQST, IIT Mandi',
+        mail.signOff,
       ].join('\n')
 
   const html = brandedEmail(
@@ -269,18 +273,21 @@ async function sendInviteEmail(args: {
     {
       eyebrow: 'Committee review',
       action: { label: 'Open review link', url: link },
+      ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+      ...(mail.org.name ? { orgName: mail.org.name } : {}),
     },
   )
 
   try {
     await queueAndSendEmail({
       to: [{ email: args.to, name: args.memberName }],
-      subject: `CQST progress committee — ${args.scholarName}`,
+      subject: `Progress committee — ${args.scholarName}`,
       text,
       html,
       template: 'committee.invite',
       entityType: 'committee',
       entityId: args.committeeId,
+      orgId: mail.orgId,
     })
     return true
   } catch (error) {
@@ -558,6 +565,7 @@ export async function addCommitteeMemberAction(
     guideName: guide?.full_name ?? null,
     token,
     committeeId: committee.id,
+    orgId: scholar.org_id ?? session.orgId,
   })
 
   await writeAudit(session, 'committee.member.add', 'committee', committee.id, null, {
@@ -874,6 +882,7 @@ export async function assignTaGuideAction(
   }
 
   const scholarLink = `${env.appUrl.replace(/\/+$/, '')}/progress`
+  const mail = await actionEmailOrg({ orgId: scholar.org_id ?? session.orgId })
   const guideText = [
     `Dear ${scholar.full_name},`,
     '',
@@ -882,7 +891,7 @@ export async function assignTaGuideAction(
     'Open your progress page in the portal to see your committee and reports.',
     scholarLink,
     '',
-    'CQST, IIT Mandi',
+    mail.signOff,
   ].join('\n')
 
   const guideHtml = brandedEmail(
@@ -892,6 +901,8 @@ export async function assignTaGuideAction(
     {
       eyebrow: 'TA guide',
       action: { label: 'Open progress reports', url: scholarLink },
+      ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+      ...(mail.org.name ? { orgName: mail.org.name } : {}),
     },
   )
 
@@ -904,7 +915,7 @@ export async function assignTaGuideAction(
     'The assignment is recorded in the portal.',
     taLink,
     '',
-    'CQST, IIT Mandi',
+    mail.signOff,
   ].join('\n')
 
   const taHtml = brandedEmail(
@@ -914,29 +925,33 @@ export async function assignTaGuideAction(
     {
       eyebrow: 'TA guide',
       action: { label: 'Open the portal', url: taLink },
+      ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+      ...(mail.org.name ? { orgName: mail.org.name } : {}),
     },
   )
 
   await Promise.all([
     queueAndSendEmail({
       to: [{ email: scholar.email, name: scholar.full_name }],
-      subject: `CQST — ${guide.full_name} is your TA guide`,
+      subject: `TA guide: ${guide.full_name}`,
       text: guideText,
       html: guideHtml,
       template: 'ta.guide.assign.scholar',
       entityType: 'profile',
       entityId: scholarId,
+      orgId: mail.orgId,
     }).catch((error: unknown) => {
       console.error('TA guide scholar email failed:', error)
     }),
     queueAndSendEmail({
       to: [{ email: guide.email, name: guide.full_name }],
-      subject: `CQST — TA guide for ${scholar.full_name}`,
+      subject: `TA guide for ${scholar.full_name}`,
       text: taText,
       html: taHtml,
       template: 'ta.guide.assign.guide',
       entityType: 'profile',
       entityId: taGuideId,
+      orgId: mail.orgId,
     }).catch((error: unknown) => {
       console.error('TA guide professor email failed:', error)
     }),

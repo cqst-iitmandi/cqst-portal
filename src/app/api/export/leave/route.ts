@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { exportFilename } from '@/app/api/export/_filename'
 import {
   buildLeaveExport,
   type LeaveExportResult,
@@ -240,7 +241,7 @@ export async function GET(request: Request): Promise<Response> {
     status: 200,
     headers: {
       'content-type': 'application/vnd.ms-excel; charset=utf-8',
-      'content-disposition': `attachment; filename="cqst-leave-${fileLabel}.xls"`,
+      'content-disposition': `attachment; filename="${exportFilename(exportData.meta.orgCode, 'leave', fileLabel)}"`,
       'cache-control': 'private, no-store',
       'x-content-type-options': 'nosniff',
       'x-robots-tag': 'noindex, nofollow',

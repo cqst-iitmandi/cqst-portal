@@ -28,6 +28,7 @@ document in the same change.
 | [MIGRATION_CLEANUP.md](./MIGRATION_CLEANUP.md)             | Plan for the `0001`–`0047` baseline, the generator and its pending snapshot (§8).                        | Database               |
 | [NOTIFICATIONS_AND_SCALE.md](./NOTIFICATIONS_AND_SCALE.md) | Notification taxonomy, per-category caps, quiet hours, digests, dedupe keys and the scale limits.          | Backend / email        |
 | [REDIS.md](./REDIS.md)                                     | Optional Redis layer: shared cache keys/TTLs, distributed rate limits, unread cache, invalidation and operations. | Backend / scale        |
+| [WHITE_LABEL.md](./WHITE_LABEL.md)                         | Per-org branding, new-org emptiness, what a new department can and cannot see, and the CQST-only content boundary. | Product / multi-org    |
 | [CHAT_TEAMS_REWRITE.md](./CHAT_TEAMS_REWRITE.md)           | Build contract and data/permission model for the in-portal Teams-style chat rewrite (`0078`/`0079`).        | Product / database     |
 | [ORDINANCE.md](./ORDINANCE.md)                             | The three IIT Mandi forms and ordinance clauses the portal must satisfy, field by field.                   | Domain                 |
 | [IIT_MANDI_CASE_STUDY.md](./IIT_MANDI_CASE_STUDY.md)       | How IIT Mandi actually works — units, committees, approval chains — and what this portal covers.           | Domain                 |

@@ -1,3 +1,4 @@
+import { appDisplayName } from '@/lib/branding'
 import { createAdminClient } from '@/lib/supabase/server'
 import { escapeHtml } from '@/lib/escape-html'
 import { getSession } from '@/server/auth/session'
@@ -224,9 +225,9 @@ function renderTicketHtml(args: {
     ? ''
     : `<form method="POST" action="/api/checkin?type=${args.type}&token=${encodeURIComponent(args.token)}"><button type="submit">Mark Attendance (Staff)</button></form>`
 
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CQST QR Ticket</title>
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(appDisplayName())} QR Ticket</title>
   <style>body{font-family:system-ui,sans-serif;background:#FBFAF7;color:#0B2545;padding:32px 16px;max-width:480px;margin:0 auto}.card{background:#fff;border:1px solid #E4E1D9;padding:24px}button{background:#C9A96E;color:#0B2545;border:0;padding:10px 18px;font-weight:600;cursor:pointer}</style></head>
-  <body><div class="card"><p style="font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#A9873F">CQST IIT Mandi · Attendance Ticket</p>
+  <body><div class="card"><p style="font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#A9873F">${escapeHtml(appDisplayName())} · Attendance Ticket</p>
   <h1 style="font-size:20px;margin:8px 0">${guestName}</h1>
   <p>Role: <strong>${role}</strong></p>
   <p>Status: <strong>${status}</strong></p>

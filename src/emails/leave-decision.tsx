@@ -34,7 +34,7 @@ export interface LeaveDecisionEmailProps {
   /** Optional direct link to `/leave/[ref]/record` on approval. */
   recordUrl?: string
   portalUrl: string
-  /** Active org code for the letterhead; CQST when omitted. */
+  /** Active org for the letterhead; neutral "Portal" when omitted. */
   orgCode?: string | null
 }
 
@@ -215,6 +215,7 @@ const basePreview: LeaveDecisionEmailProps = {
   taDutyHeld: false,
   balance: { entitled: 30, used: 12, pending: 0, available: 18 },
   portalUrl: `${PORTAL_URL}/leave/CQST-LV-2026-0042`,
+  orgCode: 'CQST',
 }
 
 export const preview: LeaveDecisionEmailProps = {

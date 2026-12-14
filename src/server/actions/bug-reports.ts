@@ -22,6 +22,8 @@ import { bugReportRecipients } from '@/server/email/recipients'
 import type { EmailAddress } from '@/server/email/types'
 import { writeAuditRow, type AuditClient } from '@/server/services/audit-writer'
 
+import { actionEmailOrg } from './email-org'
+
 /**
  * In-portal bug reports — the portal's own issue tracker.
  *
@@ -89,6 +91,7 @@ async function notify(args: {
   text: string
   html: string
   reportId: string
+  orgId: string | null
 }): Promise<void> {
   if (args.to.length === 0) return
   try {
@@ -100,10 +103,29 @@ async function notify(args: {
       template: 'bug-report',
       entityType: 'bug_report',
       entityId: args.reportId,
+      orgId: args.orgId,
     })
   } catch (error) {
     console.error('bug report email failed:', error)
   }
+}
+
+/**
+ * The org a report belongs to. `bug_reports.org_id` arrived with 0060 but is
+ * not in the generated row type, so it is read explicitly rather than widening
+ * the shared type file.
+ */
+async function bugReportOrgId(
+  client: Awaited<ReturnType<typeof createClient>>,
+  reportId: string,
+): Promise<string | null> {
+  const { data } = await client
+    .from('bug_reports')
+    .select('id, org_id')
+    .eq('id', reportId)
+    .limit(1)
+    .overrideTypes<{ id: string; org_id: string | null }[], { merge: false }>()
+  return data?.[0]?.org_id ?? null
 }
 
 async function writeAudit(args: {
@@ -180,6 +202,9 @@ export async function createBugReportAction(input: unknown): Promise<CreateBugRe
 
   const ref = created.ref ?? 'CQST/BUG'
   const url = `${env.appUrl}/bugs/${created.id}`
+  const mail = await actionEmailOrg({
+    orgId: (await bugReportOrgId(supabase, created.id)) ?? session.orgId,
+  })
   const lines = [
     `${session.fullName} <${session.email}> reported a portal problem.`,
     '',
@@ -207,6 +232,8 @@ export async function createBugReportAction(input: unknown): Promise<CreateBugRe
     {
       eyebrow: `New bug report · ${ref}`,
       action: { label: 'Open in the portal', url },
+      ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+      ...(mail.org.name ? { orgName: mail.org.name } : {}),
     },
   )
 
@@ -218,6 +245,7 @@ export async function createBugReportAction(input: unknown): Promise<CreateBugRe
       text: lines.join('\n'),
       html,
       reportId: created.id,
+      orgId: mail.orgId,
     })
   } catch (error) {
     // Notification is best effort: the report is saved either way.
@@ -340,6 +368,9 @@ export async function updateBugReportAction(input: unknown): Promise<BugReportAc
       .maybeSingle()
 
     if (reporter?.status === 'active') {
+      const mail = await actionEmailOrg({
+        orgId: (await bugReportOrgId(supabase, reportId)) ?? session.orgId,
+      })
       const text = [
         `Your bug report "${existing.title}" is now ${statusLabel}.`,
         '',
@@ -359,6 +390,8 @@ ${note ? `<p style="margin:12px 0 0"><strong>Note from the office:</strong><br /
         {
           eyebrow: 'Bug report update',
           action: { label: 'Open the report', url },
+          ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+          ...(mail.org.name ? { orgName: mail.org.name } : {}),
         },
       )
 
@@ -368,6 +401,7 @@ ${note ? `<p style="margin:12px 0 0"><strong>Note from the office:</strong><br /
         text,
         html,
         reportId,
+        orgId: mail.orgId,
       })
     }
   } catch (error) {

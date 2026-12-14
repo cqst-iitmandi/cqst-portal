@@ -7,6 +7,7 @@ import { Info, LogOut, ShieldCheck } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Field, fieldDescribedBy } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { appDisplayName } from '@/lib/branding'
 import { createClient } from '@/lib/supabase/client'
 
 export interface MfaFormProps {
@@ -72,7 +73,7 @@ export function MfaForm({
 
         const { data: enrolled, error: enrollError } = await supabase.auth.mfa.enroll({
           factorType: 'totp',
-          friendlyName: 'CQST Portal Authenticator',
+          friendlyName: `${appDisplayName()} Authenticator`,
         })
 
         if (cancelled) return

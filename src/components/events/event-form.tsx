@@ -250,7 +250,7 @@ export function EventForm({
             type="url"
             value={draft.joinUrl}
             onChange={(event) => set('joinUrl', event.target.value)}
-            placeholder="https://meet.example.com/cqst-talk"
+            placeholder="https://meet.example.com/talk"
             invalid={Boolean(fields['joinUrl'])}
           />
         </Field>

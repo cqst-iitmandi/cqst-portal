@@ -18,6 +18,8 @@ import {
   profileRecipient,
   roleRecipients,
 } from '@/server/email/recipients'
+
+import { actionEmailOrg } from './email-org'
 import type { PortalRecipient } from '@/server/email/types'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -153,12 +155,15 @@ export async function createAcademicCalendarItemAction(
       )
 
       if (recipients.length > 0) {
+        // The item is written into the caller's active org.
+        const mail = await actionEmailOrg({ orgId: session.orgId })
         await queueAndSendEmail({
           to: recipients,
-          subject: `[CQST Academic ${parsed.data.itemType.toUpperCase()}] ${parsed.data.title}`,
+          subject: `[${mail.org.shortName} Academic ${parsed.data.itemType.toUpperCase()}] ${parsed.data.title}`,
           template: 'academic-calendar',
           entityType: 'academic_calendar_item',
           entityId: data.id,
+          orgId: mail.orgId,
           text: `${parsed.data.title} (${parsed.data.startsOn} to ${parsed.data.endsOn})\n\n${parsed.data.description ?? ''}\n\nCalendar: ${env.appUrl}/calendar/academic`,
           html: `<p><strong>${escapeHtml(parsed.data.title)}</strong> (${parsed.data.startsOn} to ${parsed.data.endsOn})</p>${parsed.data.description ? `<p>${escapeHtmlMultiline(parsed.data.description)}</p>` : ''}<p><a href="${env.appUrl}/calendar/academic">View Academic Calendar</a></p>`,
         })

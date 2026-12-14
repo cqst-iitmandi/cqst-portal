@@ -4,6 +4,8 @@ import Link from 'next/link'
 import { BrandHeader } from '@/components/layout/brand-header'
 import { VERIFY_COPY } from '@/components/onboarding/copy'
 import { VerifyEmailForm } from '@/components/onboarding/verify-email-form'
+import { orgBranding } from '@/lib/branding'
+import { ONBOARDING_ORG_UNITS } from '@/lib/onboarding'
 
 export const dynamic = 'force-dynamic'
 
@@ -12,8 +14,17 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false, nocache: true },
 }
 
-/** Must match the reference format `app.set_onboarding_ref()` mints. */
-const APP_REF = /^CQST\/APP\/\d{4}\/\d{4}$/
+/** The public form onboards one unit, read from the shared taxonomy. */
+const ONBOARDING_ORG = orgBranding({
+  code: ONBOARDING_ORG_UNITS[0].code,
+  name: ONBOARDING_ORG_UNITS[0].name,
+})
+
+/**
+ * Must match the reference format `app.set_onboarding_ref()` mints. Built from
+ * the onboarding org's code rather than typed, so the sample and the check agree.
+ */
+const APP_REF = new RegExp(`^${ONBOARDING_ORG.code}/APP/\\d{4}/\\d{4}$`)
 
 export default async function VerifyEmailPage({
   searchParams,
@@ -39,7 +50,7 @@ export default async function VerifyEmailPage({
         />
 
         <main className="mx-auto mt-10 max-w-md sm:mt-14">
-          <p className="text-stamp text-gold-700">CQST Portal</p>
+          <p className="text-stamp text-gold-700">{ONBOARDING_ORG.shortName} Portal</p>
           <h1 className="mt-3 font-display text-[28px] leading-tight text-ink">
             {VERIFY_COPY.title}
           </h1>
@@ -56,7 +67,9 @@ export default async function VerifyEmailPage({
                 <p className="mt-2 text-[13px] leading-relaxed text-ink-600">
                   Open the link from the verification email, or start the application
                   again. References look like{' '}
-                  <span className="font-mono text-[12px]">CQST/APP/2026/0001</span>.
+                  <span className="font-mono text-[12px]">
+                    {ONBOARDING_ORG.code}/APP/2026/0001
+                  </span>.
                 </p>
                 <Link
                   href="/join"

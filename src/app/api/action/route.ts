@@ -6,6 +6,7 @@ import {
   type ActionTokenPayload,
   type SecretSource,
 } from '@/lib/crypto'
+import { appDisplayName, appShortName } from '@/lib/branding'
 import { env } from '@/lib/env'
 import { createAdminClient } from '@/lib/supabase/server'
 import type { Database } from '@/types/database'
@@ -64,7 +65,6 @@ const PAGE_STYLE = `
     font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
   .bar { background: #0B2545; padding: 22px 24px; }
   .wordmark { color: #FFFFFF; font-size: 19px; font-weight: 700; letter-spacing: 0.18em; }
-  .wordmark span { color: #C9A96E; }
   .org { margin-top: 6px; color: #B6C6DA; font-size: 11px; letter-spacing: 0.02em; }
   .accent { height: 3px; background: #C9A96E; }
   main { max-width: 560px; margin: 0 auto; padding: 32px 20px 64px; }
@@ -106,8 +106,8 @@ function renderPage(args: {
 </head>
 <body>
   <div class="bar">
-    <div class="wordmark">C<span>Q</span>ST</div>
-    <div class="org">Centre for Quantum Science and Technologies, IIT Mandi</div>
+    <div class="wordmark">${escapeHtml(appShortName())}</div>
+    <div class="org">${escapeHtml(appDisplayName())}</div>
   </div>
   <div class="accent"></div>
   <main>
@@ -117,7 +117,7 @@ function renderPage(args: {
       ${args.body}
     </div>
     <p class="muted" style="margin-top:18px">
-      This is an automated page from the CQST Portal. Do not forward the link it came from.
+      This is an automated page from the ${escapeHtml(appDisplayName())}. Do not forward the link it came from.
     </p>
   </main>
 </body>
@@ -221,7 +221,7 @@ export async function GET(request: Request): Promise<Response> {
         eyebrow: isExpired ? 'Expired link' : 'Invalid link',
         heading: 'This link cannot be used',
         body: `<p>${escapeHtml(failureReason(verified.reason))}</p>
-          <p><a href="${escapeHtml(portalUrl)}">Open the CQST Portal</a></p>`,
+          <p><a href="${escapeHtml(portalUrl)}">Open the portal</a></p>`,
       }),
       isExpired ? 410 : 400,
     )
@@ -243,7 +243,7 @@ export async function GET(request: Request): Promise<Response> {
         eyebrow: 'Invalid link',
         heading: 'This link is not recognised',
         body: `<p>No matching approval token exists in our records. Open the portal to review the request.</p>
-          <p><a href="${escapeHtml(portalUrl)}">Open the CQST Portal</a></p>`,
+          <p><a href="${escapeHtml(portalUrl)}">Open the portal</a></p>`,
       }),
       404,
     )
@@ -256,7 +256,7 @@ export async function GET(request: Request): Promise<Response> {
         eyebrow: 'Already processed',
         heading: 'This link has already been used',
         body: `<p>A decision was already recorded using this single-use link. Open the portal to view the current status.</p>
-          <p><a href="${escapeHtml(portalUrl)}">Open the CQST Portal</a></p>`,
+          <p><a href="${escapeHtml(portalUrl)}">Open the portal</a></p>`,
       }),
       410,
     )
@@ -274,7 +274,7 @@ export async function GET(request: Request): Promise<Response> {
         eyebrow: 'Expired or mismatched link',
         heading: 'This link cannot be used',
         body: `<p>This link has expired or no longer matches the recorded approval token. Sign in to the portal to review the request.</p>
-          <p><a href="${escapeHtml(portalUrl)}">Open the CQST Portal</a></p>`,
+          <p><a href="${escapeHtml(portalUrl)}">Open the portal</a></p>`,
       }),
       410,
     )
@@ -300,7 +300,7 @@ export async function GET(request: Request): Promise<Response> {
         eyebrow: 'Request moved',
         heading: 'This request is no longer awaiting this decision',
         body: `<p>Request <strong>${escapeHtml(payload.r)}</strong> has already moved past this stage, been decided, or been withdrawn.</p>
-          <p><a href="${escapeHtml(portalUrl)}">Open the CQST Portal</a></p>`,
+          <p><a href="${escapeHtml(portalUrl)}">Open the portal</a></p>`,
       }),
       409,
     )
@@ -318,8 +318,8 @@ export async function GET(request: Request): Promise<Response> {
         title: 'Account inactive',
         eyebrow: 'Access denied',
         heading: 'Your account is not active',
-        body: `<p>Only active accounts can record leave decisions. Contact the CQST office if you believe this is an error.</p>
-          <p><a href="${escapeHtml(portalUrl)}">Open the CQST Portal</a></p>`,
+        body: `<p>Only active accounts can record leave decisions. Contact the office if you believe this is an error.</p>
+          <p><a href="${escapeHtml(portalUrl)}">Open the portal</a></p>`,
       }),
       403,
     )
@@ -334,7 +334,7 @@ export async function GET(request: Request): Promise<Response> {
         eyebrow: 'Access denied',
         heading: 'You cannot decide this request',
         body: `<p>You no longer hold live approval authority for this stage, the request has moved, or leave is frozen for the applicant.</p>
-          <p><a href="${escapeHtml(portalUrl)}">Open the CQST Portal</a></p>`,
+          <p><a href="${escapeHtml(portalUrl)}">Open the portal</a></p>`,
       }),
       403,
     )
@@ -392,7 +392,7 @@ function respondPostError(
         eyebrow: 'Action not applied',
         heading,
         body: `<p>${escapeHtml(message)}</p>
-          <p><a href="${escapeHtml(env.appUrl)}">Open the CQST Portal</a></p>`,
+          <p><a href="${escapeHtml(env.appUrl)}">Open the portal</a></p>`,
       }),
       status,
     )
@@ -652,7 +652,7 @@ export async function POST(request: Request): Promise<Response> {
         body: `<div class="ok">Your decision (<strong>${escapeHtml(pastLabel)}</strong>) at the <strong>${escapeHtml(stageLabel(payload.s))}</strong> stage has been recorded and hash-chained.</div>
           <div class="plate">${escapeHtml(payload.r).split('/').join('<em>/</em>')}</div>
           <p class="muted">Current request status: <strong>${escapeHtml(decidedStatus)}</strong>.</p>
-          <p><a href="${escapeHtml(env.appUrl)}/leave">Open CQST Portal</a></p>`,
+          <p><a href="${escapeHtml(env.appUrl)}/leave">Open the portal</a></p>`,
       }),
       200,
     )

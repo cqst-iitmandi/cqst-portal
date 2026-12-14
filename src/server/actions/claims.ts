@@ -24,6 +24,8 @@ import {
 import { claimDeciderRecipients } from '@/server/claims/deciders'
 import type { ClaimStatus, TablesUpdate } from '@/types/database'
 
+import { actionEmailOrg, actionSubjectTag } from './email-org'
+
 /**
  * Bill submission and decisioning.
  *
@@ -337,7 +339,7 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
       status: 'submitted',
       submitted_at: new Date().toISOString(),
     })
-    .select('id, ref')
+    .select('id, ref, org_id')
     .single()
 
   if (claimError || !claim) {
@@ -403,6 +405,8 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
   try {
     const claimant = await profileRecipient(claimantId)
     const refLabel = claim.ref ?? claim.id
+    const mail = await actionEmailOrg({ orgId: claim.org_id ?? session.orgId })
+    const subjectTag = actionSubjectTag(mail.org, refLabel)
     const approvers = await claimDeciderRecipients(
       claimRouteFor(header.data.kind, claimantRoles),
       1,
@@ -411,15 +415,15 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
 
     await sendPortalEmail({
       to: claimant ? [{ email: claimant.email, name: claimant.name }] : [],
-      subject: `[CQST/${refLabel}] Reimbursement claim submitted`,
+      subject: `${subjectTag} Reimbursement claim submitted`,
       eyebrow: 'Claim submitted',
       reference: refLabel,
       paragraphs: [
         `Your claim "${header.data.title}" was submitted for review.`,
-        ...(isProxy ? ['The CQST office raised this claim on your behalf.'] : []),
+        ...(isProxy ? [`This claim was raised on your behalf by ${mail.officeLabel}.`] : []),
       ],
       action: { label: 'View claim', path: '/claims' },
-      orgCode: session.orgCode,
+      orgId: mail.orgId,
       template: 'claim-submitted',
       entityType: 'claim',
       entityId: claim.id,
@@ -432,15 +436,15 @@ export async function createClaimAction(formData: FormData): Promise<ClaimResult
           email: recipient.email,
           name: recipient.name,
         })),
-      subject: `[CQST/${refLabel}] Claim awaiting your decision`,
+      subject: `${subjectTag} Claim awaiting your decision`,
       eyebrow: 'Claim approval',
       reference: refLabel,
       paragraphs: [
-        `${claimant?.name ?? 'A CQST member'} submitted the claim "${header.data.title}".`,
+        `${claimant?.name ?? `A ${mail.memberLabel}`} submitted the claim "${header.data.title}".`,
         'It is waiting for a decision in the approvals queue.',
       ],
       action: { label: 'Open approvals', path: '/approvals' },
-      orgCode: session.orgCode,
+      orgId: mail.orgId,
       template: 'claim-approval',
       entityType: 'claim',
       entityId: claim.id,
@@ -656,6 +660,8 @@ export async function decideClaim(
   try {
     const claimant = await profileRecipient(claim.claimant_id)
     const refLabel = claim.ref ?? claim.id
+    const mail = await actionEmailOrg({ orgId: claim.org_id ?? session.orgId })
+    const subjectTag = actionSubjectTag(mail.org, refLabel)
     const verb =
       input.decision === 'approve'
         ? updated.status === 'approved'
@@ -667,7 +673,7 @@ export async function decideClaim(
 
     await sendPortalEmail({
       to: claimant ? [{ email: claimant.email, name: claimant.name }] : [],
-      subject: `[CQST/${refLabel}] Claim ${verb}`,
+      subject: `${subjectTag} Claim ${verb}`,
       eyebrow: 'Claim decision',
       reference: refLabel,
       paragraphs: [
@@ -675,7 +681,7 @@ export async function decideClaim(
         ...(input.comments ? [`Approver comments: ${input.comments}`] : []),
       ],
       action: { label: 'View claim', path: `/claims/${claim.id}` },
-      orgCode: session.orgCode,
+      orgId: mail.orgId,
       template: 'claim-decision',
       entityType: 'claim',
       entityId: claim.id,
@@ -694,15 +700,15 @@ export async function decideClaim(
             email: recipient.email,
             name: recipient.name,
           })),
-        subject: `[CQST/${refLabel}] Claim awaiting your decision`,
+        subject: `${subjectTag} Claim awaiting your decision`,
         eyebrow: 'Claim approval',
         reference: refLabel,
         paragraphs: [
-          `${claimant?.name ?? 'A CQST member'}'s claim "${claim.title}" was recommended by the previous approver.`,
+          `${claimant?.name ?? `A ${mail.memberLabel}`}'s claim "${claim.title}" was recommended by the previous approver.`,
           'It is waiting for the next decision in the approvals queue.',
         ],
         action: { label: 'Open approvals', path: '/approvals' },
-        orgCode: session.orgCode,
+        orgId: mail.orgId,
         template: 'claim-approval',
         entityType: 'claim',
         entityId: claim.id,
@@ -828,7 +834,7 @@ export async function resubmitClaimAction(
   const { data: claim } = await supabase
     .from('claims')
     .select(
-      'id, claimant_id, raised_by, status, stage, route, kind, returned_at, resubmitted_at, attempt, ref, title',
+      'id, org_id, claimant_id, raised_by, status, stage, route, kind, returned_at, resubmitted_at, attempt, ref, title',
     )
     .eq('id', claimId)
     .maybeSingle()
@@ -1047,6 +1053,7 @@ export async function resubmitClaimAction(
     const recipients = await claimDeciderRecipients(claim.route, 1, claim.claimant_id)
     const claimant = await profileRecipient(claim.claimant_id)
     const refLabel = claim.ref ?? claim.id
+    const mail = await actionEmailOrg({ orgId: claim.org_id ?? session.orgId })
 
     await sendPortalEmail({
       to: recipients
@@ -1055,16 +1062,16 @@ export async function resubmitClaimAction(
             recipient.id !== session.id && recipient.id !== claim.claimant_id,
         )
         .map((recipient) => ({ email: recipient.email, name: recipient.name })),
-      subject: `[CQST/${refLabel}] Corrected claim, attempt ${nextAttempt}, awaiting your decision`,
+      subject: `${actionSubjectTag(mail.org, refLabel)} Corrected claim, attempt ${nextAttempt}, awaiting your decision`,
       eyebrow: 'Claim resubmitted',
       reference: refLabel,
       paragraphs: [
-        `${claimant?.name ?? 'A CQST member'} corrected and resubmitted the claim "${claim.title}".`,
+        `${claimant?.name ?? `A ${mail.memberLabel}`} corrected and resubmitted the claim "${claim.title}".`,
         `This is attempt ${nextAttempt} after the claim was returned for correction.`,
         'It is waiting for a fresh decision.',
       ],
       action: { label: 'Open the claim', path: `/claims/${claim.id}` },
-      orgCode: session.orgCode,
+      orgId: mail.orgId,
       template: 'claim-resubmitted',
       // The registry key is the submission workflow event; the template name
       // keeps the resubmission distinct in the mail ledger.

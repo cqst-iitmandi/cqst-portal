@@ -217,7 +217,7 @@ export function MeetingForm({
             type="url"
             value={joinUrl}
             onChange={(event) => setJoinUrl(event.target.value)}
-            placeholder="https://meet.example.org/cqst-reading-group"
+            placeholder="https://meet.example.org/reading-group"
             maxLength={500}
           />
         </Field>

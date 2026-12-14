@@ -372,7 +372,7 @@ export function RequestForm({
 
     if (isScholar && !isSupervised) {
       setError(
-        'No active primary Faculty Advisor is assigned to this scholar. Contact the CQST office.',
+        'No active primary Faculty Advisor is assigned to this scholar. Contact the office.',
       )
       return
     }
@@ -594,7 +594,7 @@ export function RequestForm({
         {isScholar && !isSupervised ? (
           <Notice tone="danger">
             No active primary Faculty Advisor is assigned to this scholar. Leave cannot be
-            submitted until the CQST office assigns an advisor.
+            submitted until the office assigns an advisor.
           </Notice>
         ) : null}
 
@@ -1090,14 +1090,14 @@ export function RequestForm({
                   ? 'Project PI decides in one stage (final).'
                   : isScholar
                     ? 'Faculty Advisor recommends.'
-                    : 'CQST Office verifies.'}
+                    : 'Office verifies.'}
               </li>
               {!isProjectMember ? (
                 <li>
                   2.{' '}
                   {sanctioningAuthority === 'dean_academics'
                     ? 'Chairperson endorses and forwards for Dean (Academics) sanction.'
-                    : 'Chairperson, CQST sanctions.'}
+                    : 'Chairperson sanctions.'}
                 </li>
               ) : null}
               <li>

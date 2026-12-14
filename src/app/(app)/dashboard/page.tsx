@@ -17,6 +17,7 @@ import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
 import { EventRow } from '@/components/dashboard/event-row'
 import { KpiTile } from '@/components/dashboard/kpi-tile'
 import { PushOptIn } from '@/components/pwa/push-opt-in'
+import { orgBranding } from '@/lib/branding'
 import { istDayMonth, istDayShort, istHour, istLongDate, istTime } from '@/lib/datetime'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
@@ -88,6 +89,7 @@ export default async function DashboardPage({
   const { denied } = await searchParams
   const session = await requirePageAccess('/dashboard')
   const supabase = await createClient()
+  const org = orgBranding({ code: session.orgCode, name: session.orgName })
 
   const currentAy = currentAcademicYearKey()
   const now = new Date().toISOString()
@@ -178,7 +180,7 @@ export default async function DashboardPage({
           className="border-l-2 border-warning bg-warning-soft/50 px-4 py-3 text-[12px] leading-relaxed text-warning"
         >
           Your role does not have access to that page. If you believe this is a mistake,
-          contact the CQST office.
+          contact the {org.shortName} office.
         </div>
       ) : null}
 
@@ -350,7 +352,7 @@ export default async function DashboardPage({
         <div className="space-y-6 lg:col-span-4">
           <Card>
             <CardHeader className="flex-row items-center justify-between gap-3">
-              <CardTitle className="text-base">Next at CQST</CardTitle>
+              <CardTitle className="text-base">Next at {org.shortName}</CardTitle>
               <Badge>{events.length}</Badge>
             </CardHeader>
             <CardContent className="divide-y divide-line px-5 py-2">
@@ -369,7 +371,7 @@ export default async function DashboardPage({
                       title={event.title}
                       kind={event.kind}
                       time={time(event.starts_at)}
-                      venue={event.location ?? 'CQST'}
+                      venue={event.location ?? org.shortName}
                     />
                   )
                 })
@@ -411,7 +413,7 @@ export default async function DashboardPage({
         </div>
       </div>
 
-      <CircuitRule label="CQST · IIT Mandi" />
+      <CircuitRule label={`${org.shortName} · IIT Mandi`} />
     </div>
   )
 }

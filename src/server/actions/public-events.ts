@@ -15,6 +15,8 @@ import { clientAddress, enforceRateLimit } from '@/server/security/rate-limit'
 import { withOrgId } from '@/server/services/org-scope'
 import type { TablesInsert } from '@/types/database'
 
+import { actionEmailOrg } from './email-org'
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const publicOptInSchema = z.object({
@@ -67,6 +69,7 @@ async function sendEventInviteEmail(args: {
   inviteRole: 'viewer' | 'public' | 'speaker' | 'dc'
   qrToken: string | null
 }) {
+  const mail = await actionEmailOrg({ orgId: args.event.org_id })
   const gcal = googleCalendarUrl({
     title: args.event.title,
     startsAt: args.event.starts_at,
@@ -74,7 +77,7 @@ async function sendEventInviteEmail(args: {
     location: args.event.location ?? args.event.join_url,
     details:
       args.event.summary ??
-      `CQST IIT Mandi Event: ${env.appUrl}/events/${args.event.slug}`,
+      `${mail.signOff} Event: ${env.appUrl}/events/${args.event.slug}`,
   })
 
   // QR is only for viewers or public attendees (not speakers or DC members).
@@ -132,7 +135,7 @@ async function sendEventInviteEmail(args: {
 
   await queueAndSendEmail({
     to: [{ email: args.guestEmail, name: args.guestName }],
-    subject: `[CQST Event] ${singleLine(args.event.title)}`,
+    subject: `[${mail.org.shortName}/${args.event.slug}] Event invitation: ${singleLine(args.event.title)}`,
     template: 'event-invite',
     entityType: 'event',
     entityId: args.event.id,

@@ -4,15 +4,27 @@ import Link from 'next/link'
 import { BrandHeader } from '@/components/layout/brand-header'
 import { JOIN_COPY } from '@/components/onboarding/copy'
 import { OnboardingForm } from '@/components/onboarding/onboarding-form'
+import { orgBranding } from '@/lib/branding'
+import { ONBOARDING_ORG_UNITS } from '@/lib/onboarding'
 import { createAdminClient } from '@/lib/supabase/server'
 import { clientAddress, enforceRateLimit } from '@/server/security/rate-limit'
 
 export const dynamic = 'force-dynamic'
 
+/**
+ * The onboarding org is fixed by the taxonomy rather than the cookie: this is a
+ * public page with no session, and the form creates a record for one unit. It
+ * is read from the same constant the form uses, so the name on the page and the
+ * `affiliation` it stores cannot drift.
+ */
+const ONBOARDING_ORG = orgBranding({
+  code: ONBOARDING_ORG_UNITS[0].code,
+  name: ONBOARDING_ORG_UNITS[0].name,
+})
+
 export const metadata: Metadata = {
-  title: 'Join CQST',
-  description:
-    'Apply for a CQST portal account: faculty complete the form directly, everyone else needs a CQST guide.',
+  title: `Join ${ONBOARDING_ORG.shortName}`,
+  description: `Apply for a ${ONBOARDING_ORG.shortName} portal account: faculty complete the form directly, everyone else needs a guide from the ${ONBOARDING_ORG.shortName} faculty.`,
 }
 
 /**
@@ -69,12 +81,18 @@ export default async function JoinPage() {
 
         <main className="mt-10 sm:mt-14">
           <header className="max-w-2xl">
-            <p className="text-stamp text-gold-700">CQST Portal</p>
+            <p className="text-stamp text-gold-700">{ONBOARDING_ORG.shortName} Portal</p>
             <h1 className="mt-3 font-display text-[32px] leading-tight text-ink sm:text-[38px]">
               {JOIN_COPY.title}
             </h1>
             <p className="mt-3 text-[13px] leading-relaxed text-ink-500 sm:text-sm">
               {JOIN_COPY.intro}
+            </p>
+            {/* The form creates one org's record, so it says so instead of
+                implying that every org on the deployment onboards here. */}
+            <p className="mt-3 text-[12px] leading-relaxed text-ink-400">
+              This form is for {ONBOARDING_ORG.name} ({ONBOARDING_ORG.code}) at IIT
+              Mandi. Members of another organisation apply through their own office.
             </p>
           </header>
 
@@ -90,12 +108,16 @@ export default async function JoinPage() {
                   {JOIN_COPY.notices.closedBody}
                 </p>
                 <p className="mt-4 text-[12px] text-ink-400">
-                  <a
-                    href="mailto:cqstoffice@iitmandi.ac.in"
-                    className="font-mono text-ink-600 underline decoration-line underline-offset-4 hover:text-ink"
-                  >
-                    cqstoffice@iitmandi.ac.in
-                  </a>
+                  {ONBOARDING_ORG.office?.email ? (
+                    <a
+                      href={`mailto:${ONBOARDING_ORG.office.email}`}
+                      className="font-mono text-ink-600 underline decoration-line underline-offset-4 hover:text-ink"
+                    >
+                      {ONBOARDING_ORG.office.email}
+                    </a>
+                  ) : (
+                    'Contact the office for help with an application.'
+                  )}
                 </p>
               </div>
             )}
@@ -104,8 +126,7 @@ export default async function JoinPage() {
 
         <footer className="mt-16 border-t border-line pt-6">
           <p className="text-[11px] leading-relaxed text-ink-400">
-            Centre for Quantum Science and Technologies · A14, 3rd Floor, North Campus,
-            IIT Mandi, Kamand 175075
+            {ONBOARDING_ORG.name} · IIT Mandi, Kamand 175075
           </p>
         </footer>
       </div>

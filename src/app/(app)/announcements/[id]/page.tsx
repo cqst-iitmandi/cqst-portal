@@ -14,6 +14,7 @@ import { announcementDate } from '@/components/announcements/format'
 import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
+import { orgBranding } from '@/lib/branding'
 import { createClient } from '@/lib/supabase/server'
 import { hasAnyRole, requirePageAccess } from '@/server/auth/guard'
 import { archiveAnnouncement, publishAnnouncement } from '@/server/actions/announcements'
@@ -47,6 +48,7 @@ export default async function AnnouncementDetailPage({
 }) {
   const session = await requirePageAccess('/announcements')
   const [{ id }, { error }] = await Promise.all([params, searchParams])
+  const org = orgBranding({ code: session.orgCode, name: session.orgName })
 
   if (!UUID.test(id)) notFound()
 
@@ -103,7 +105,7 @@ export default async function AnnouncementDetailPage({
               {announcement.title}
             </h1>
             <p className="mt-1.5 text-[12px] text-ink-500">
-              {author?.full_name ?? 'CQST office'} ·{' '}
+              {author?.full_name ?? `${org.shortName} office`} ·{' '}
               {announcement.published_at
                 ? announcementDate(announcement.published_at)
                 : 'Not published'}{' '}
@@ -162,7 +164,7 @@ export default async function AnnouncementDetailPage({
               <div>
                 <p className="text-stamp text-ink-400">Author</p>
                 <p className="mt-1 text-[12px] text-ink-600">
-                  {author?.full_name ?? 'CQST office'}
+                  {author?.full_name ?? `${org.shortName} office`}
                 </p>
               </div>
               <div>

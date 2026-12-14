@@ -108,16 +108,16 @@ export function sanctioningAuthorityLabel(
     return 'Dean (Academics) — out of scope; institute sanction recorded by the office'
   }
   return authority === 'dean_academics'
-    ? 'Dean (Academics) — endorsed & forwarded via Chairperson, CQST'
-    : 'Chairperson, CQST'
+    ? 'Dean (Academics) — endorsed & forwarded via Chairperson'
+    : 'Chairperson'
 }
 
 export function sanctioningStampText(
   authority: SanctioningAuthority | string,
 ): string {
   return authority === 'dean_academics'
-    ? 'Endorsed & Forwarded by Chairperson, CQST for Dean (Academics) Sanction'
-    : 'Sanctioned by Chairperson, CQST'
+    ? 'Endorsed & Forwarded by Chairperson for Dean (Academics) Sanction'
+    : 'Sanctioned by Chairperson'
 }
 
 /** `2026-27` -> `2026–27`. */

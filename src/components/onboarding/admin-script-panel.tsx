@@ -31,7 +31,7 @@ export function OnboardingScriptPanel({ script, reference }: OnboardingScriptPan
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = `cqst-provision-${reference.replace(/[^A-Za-z0-9_-]+/g, '-')}.sh`
+    anchor.download = `provision-${reference.replace(/[^A-Za-z0-9_-]+/g, '-')}.sh`
     document.body.append(anchor)
     anchor.click()
     anchor.remove()

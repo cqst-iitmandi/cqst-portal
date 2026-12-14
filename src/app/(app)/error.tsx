@@ -34,7 +34,7 @@ export default function AppError({
       </h1>
       <p className="mt-3 text-sm leading-relaxed text-ink-500">
         Nothing has been changed. Try the request again; if it keeps failing, quote the
-        reference below to the CQST office.
+        reference below to your office.
       </p>
 
       {error.digest ? (

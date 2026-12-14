@@ -10,6 +10,7 @@ import { whenLabel } from '@/components/events/format'
 import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
+import { orgBranding } from '@/lib/branding'
 import { createClient } from '@/lib/supabase/server'
 import { hasAnyRole, requirePageAccess } from '@/server/auth/guard'
 import { cancelEvent, publishEvent } from '@/server/actions/events'
@@ -42,6 +43,7 @@ export default async function EventDetailPage({
 }) {
   const session = await requirePageAccess('/calendar')
   const [{ slug }, { error }] = await Promise.all([params, searchParams])
+  const org = orgBranding({ code: session.orgCode, name: session.orgName })
 
   const supabase = await createClient()
   // Slugs are unique per org (0069). Resolve the slug inside the org the person
@@ -213,7 +215,7 @@ export default async function EventDetailPage({
                 <div className="min-w-0">
                   <p className="text-stamp text-ink-400">Organiser</p>
                   <p className="mt-1 text-[12px] leading-relaxed text-ink-600">
-                    {organiser?.full_name ?? 'CQST office'}
+                    {organiser?.full_name ?? `${org.shortName} office`}
                   </p>
                   {registered !== null ? (
                     <p className="tnum mt-1 text-[11px] text-ink-400">

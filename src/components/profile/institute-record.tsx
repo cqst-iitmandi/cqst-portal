@@ -25,6 +25,11 @@ export interface InstituteRecordData {
   taGuideName: string | null
 }
 
+/**
+ * Display names for the stored `profiles.affiliation` values. These label a
+ * database enum, not the active tenant: `cqst` is the stored value that means
+ * "this centre", so it keeps its own name rather than inheriting another org's.
+ */
 const AFFILIATION_LABELS: Record<string, string> = {
   cqst: 'CQST',
   sps: 'School of Physical Sciences',

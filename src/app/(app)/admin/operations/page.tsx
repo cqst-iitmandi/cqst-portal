@@ -16,6 +16,7 @@ import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp } from '@/components/ui/stamp'
+import { orgBranding } from '@/lib/branding'
 import type { RoleKey } from '@/lib/rbac'
 import { requirePageAccess } from '@/server/auth/guard'
 import { loadOperationsData, loadUpcomingEvents } from '@/server/queries/operations'
@@ -55,6 +56,7 @@ function stateVariant(value: string): 'approved' | 'pending' | 'neutral' | 'reje
 export default async function AdminOperationsPage() {
   const session = await requirePageAccess('/admin')
   const today = todayIso()
+  const org = orgBranding({ code: session.orgCode, name: session.orgName })
 
   const [data, accounts, events] = await Promise.all([
     loadOperationsData(),
@@ -146,7 +148,7 @@ export default async function AdminOperationsPage() {
           role="status"
           className="border-l-2 border-warning bg-warning-soft/40 px-4 py-3 text-[12px] leading-relaxed text-ink"
         >
-          Read-only: only the CQST office or the Chairperson may change windows, cycles
+          Read-only: only the {org.shortName} office or the Chairperson may change windows, cycles
           or TA duties.
         </p>
       ) : null}

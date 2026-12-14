@@ -20,7 +20,7 @@ export interface InlineErrorProps {
  */
 export function InlineError({
   title = 'This could not be loaded',
-  description = 'Nothing has been changed. Try again; if it keeps failing, tell the CQST office.',
+  description = 'Nothing has been changed. Try again; if it keeps failing, tell your office.',
   retryHref,
   retryLabel = 'Try again',
   className,

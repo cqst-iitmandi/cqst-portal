@@ -28,6 +28,7 @@ import { WeekGrid } from '@/components/calendar/week-grid'
 import { buttonVariants } from '@/components/ui/button'
 import { CircuitRule } from '@/components/ui/circuit-rule'
 import { InlineError } from '@/components/ui/inline-error'
+import { orgBranding } from '@/lib/branding'
 import { cn } from '@/lib/utils'
 import { hasAnyRole, requirePageAccess } from '@/server/auth/guard'
 import { loadCalendarItems } from '@/server/queries/calendar'
@@ -65,6 +66,7 @@ export default async function CalendarPage({
 }) {
   const session = await requirePageAccess('/calendar')
   const params = await searchParams
+  const org = orgBranding({ code: session.orgCode, name: session.orgName })
 
   const view = resolveView(params.view)
   const anchor = normaliseDateKey(params.date) ?? todayIst()
@@ -292,7 +294,7 @@ export default async function CalendarPage({
         ) : null}
       </div>
 
-      <CircuitRule label="CQST · IIT Mandi" />
+      <CircuitRule label={`${org.shortName} · IIT Mandi`} />
     </div>
   )
 }

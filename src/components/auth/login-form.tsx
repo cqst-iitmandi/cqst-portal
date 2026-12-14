@@ -36,12 +36,12 @@ function initialNoticeFor(errorCode?: string): Notice | null {
     case 'blocked':
       return {
         tone: 'error',
-        text: 'This account has been blocked. Contact the CQST office.',
+        text: 'This account has been blocked. Contact the office.',
       }
     case 'suspended':
       return {
         tone: 'error',
-        text: 'This account is suspended. Contact the CQST office.',
+        text: 'This account is suspended. Contact the office.',
       }
     case 'link':
       return {
@@ -196,7 +196,7 @@ export function LoginForm({ action, initialError }: LoginFormProps) {
       </Button>
 
       <p className="border-t border-line pt-4 text-[12px] leading-relaxed text-ink-400">
-        Access is by invitation from the CQST office.
+        Access is by invitation from the office.
       </p>
     </form>
   )

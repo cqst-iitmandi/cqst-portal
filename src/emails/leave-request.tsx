@@ -26,7 +26,7 @@ export interface LeaveRequestEmailProps {
   balance: EmailBalance
   actionUrl: string
   portalUrl: string
-  /** Active org code for the letterhead; CQST when omitted. */
+  /** Active org for the letterhead; neutral "Portal" when omitted. */
   orgCode?: string | null
 }
 
@@ -72,7 +72,8 @@ export function LeaveRequestEmail({
       <p style={emailStyles.paragraph}>
         <strong style={emailStyles.strong}>{applicantName}</strong> has submitted a leave
         request that needs your Stage 1 review. Under IIT Mandi leave rules, every request
-        is recommended or verified at Stage 1 before moving to the Chairperson of CQST.
+        is recommended or verified at Stage 1 before moving to the Chairperson of{' '}
+        {org.shortName}.
       </p>
 
       <DataTable
@@ -120,7 +121,8 @@ export function LeaveRequestEmail({
       </p>
       <p style={emailStyles.small}>
         This link is bound to your account and expires in seven days. If you are not the
-        advisor for this request, forward it to the CQST office and ignore the button.
+        advisor for this request, forward it to the {org.shortName} office and ignore the
+        button.
       </p>
       <p style={emailStyles.small}>
         Portal:{' '}
@@ -149,4 +151,5 @@ export const preview: LeaveRequestEmailProps = {
   balance: { entitled: 30, used: 9, pending: 3, available: 18 },
   actionUrl: `${PORTAL_URL}/api/action?t=preview-token`,
   portalUrl: `${PORTAL_URL}/leave/CQST-LV-2026-0042`,
+  orgCode: 'CQST',
 }

@@ -21,6 +21,8 @@ import {
 } from '@/server/email/notify'
 import type { BookingWindow } from '@/server/services/booking-policy'
 
+import { actionEmailOrg, actionSubjectTag } from './email-org'
+
 /**
  * Meetings: called by academic staff, answered by invitees.
  *
@@ -410,24 +412,26 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
       : parsed.data.joinUrl
         ? 'The meeting is online; the join link is on the meeting page.'
         : null
+    // The meeting was created in the caller's active org (`app.create_meeting`
+    // lets the column default resolve), so that org is the record's org.
+    const mail = await actionEmailOrg({ orgId: session.orgId })
 
     await sendPortalEmail({
       to: invitees.map((recipient) => ({
         email: recipient.email,
         name: recipient.name,
       })),
-      subject: meeting.ref
-        ? `[CQST/${meeting.ref}] Meeting invitation`
-        : '[CQST] Meeting invitation',
+      subject: `${actionSubjectTag(mail.org, meeting.ref)} Meeting invitation`,
       eyebrow: 'Meeting invitation',
       reference: meeting.ref,
       paragraphs: [
-        `${caller?.name ?? 'A CQST member'} called "${parsed.data.title}" for ${when} IST.`,
+        `${caller?.name ?? `A ${mail.memberLabel}`} called "${parsed.data.title}" for ${when} IST.`,
         ...(where ? [where] : []),
         ...(parsed.data.agenda ? [`Agenda: ${parsed.data.agenda}`] : []),
         'Open the meeting page to accept, decline or mark tentative.',
       ],
       action: { label: 'Open meeting', path: `/meetings/${meeting.id}` },
+      orgId: mail.orgId,
       template: 'meeting-invitation',
       entityType: 'meeting',
       entityId: meeting.id,
@@ -676,6 +680,8 @@ export async function updateMeeting(
     if (changes.includes('room') || changes.includes('link')) diffLines.push(where)
 
     const subjectTag = updated.ref ?? meeting.ref
+    const mail = await actionEmailOrg({ orgId: meeting.org_id ?? session.orgId })
+    const subjectPrefix = actionSubjectTag(mail.org, subjectTag)
 
     const [currentInviteeRows, caller] = await Promise.all([
       supabase
@@ -707,9 +713,7 @@ export async function updateMeeting(
           email: recipient.email,
           name: recipient.name,
         })),
-        subject: subjectTag
-          ? `[CQST/${subjectTag}] Meeting updated`
-          : '[CQST] Meeting updated',
+        subject: `${subjectPrefix} Meeting updated`,
         eyebrow: 'Meeting updated',
         reference: subjectTag,
         paragraphs: [
@@ -718,6 +722,7 @@ export async function updateMeeting(
           'Your reply stands. If the new time does not suit you, open the meeting and answer again.',
         ],
         action: { label: 'Open meeting', path: `/meetings/${updated.id}` },
+        orgId: mail.orgId,
         template: 'meeting-updated',
         // The notification policy owns the event keys; a meeting change is the
         // same immediate workflow class as an invitation, so it reuses that
@@ -735,18 +740,17 @@ export async function updateMeeting(
           email: recipient.email,
           name: recipient.name,
         })),
-        subject: subjectTag
-          ? `[CQST/${subjectTag}] Meeting invitation`
-          : '[CQST] Meeting invitation',
+        subject: `${subjectPrefix} Meeting invitation`,
         eyebrow: 'Meeting invitation',
         reference: subjectTag,
         paragraphs: [
-          `${caller?.name ?? 'A CQST member'} added you to "${after.title}" for ${when} IST.`,
+          `${caller?.name ?? `A ${mail.memberLabel}`} added you to "${after.title}" for ${when} IST.`,
           where,
           ...(after.agenda ? [`Agenda: ${after.agenda}`] : []),
           'Open the meeting page to accept, decline or mark tentative.',
         ],
         action: { label: 'Open meeting', path: `/meetings/${updated.id}` },
+        orgId: mail.orgId,
         template: 'meeting-invitation',
         eventKey: 'meeting.invite',
         entityType: 'meeting',
@@ -761,9 +765,7 @@ export async function updateMeeting(
           email: recipient.email,
           name: recipient.name,
         })),
-        subject: subjectTag
-          ? `[CQST/${subjectTag}] Removed from the guest list`
-          : '[CQST] Removed from the guest list',
+        subject: `${subjectPrefix} Removed from the guest list`,
         eyebrow: 'Meeting updated',
         reference: subjectTag,
         paragraphs: [
@@ -771,6 +773,7 @@ export async function updateMeeting(
           `If that is unexpected, ask ${caller?.name ?? 'the organiser'} for a fresh invitation.`,
         ],
         action: { label: 'Open meetings', path: '/meetings' },
+        orgId: mail.orgId,
         template: 'meeting-updated',
         eventKey: 'meeting.invite',
         entityType: 'meeting',
@@ -959,19 +962,19 @@ export async function cancelMeeting(id: string): Promise<ActionResult> {
       dateStyle: 'medium',
       timeStyle: 'short',
     })
+    const mail = await actionEmailOrg({ orgId: meeting.org_id ?? session.orgId })
 
     await sendPortalEmail({
       to: recipients.map((recipient) => ({
         email: recipient.email,
         name: recipient.name,
       })),
-      subject: meeting.ref
-        ? `[CQST/${meeting.ref}] Meeting cancelled`
-        : '[CQST] Meeting cancelled',
+      subject: `${actionSubjectTag(mail.org, meeting.ref)} Meeting cancelled`,
       eyebrow: 'Meeting cancelled',
       reference: meeting.ref,
       paragraphs: [`"${meeting.title}" scheduled for ${when} IST has been cancelled.`],
       action: { label: 'Open meetings', path: '/meetings' },
+      orgId: mail.orgId,
       template: 'meeting-cancelled',
       entityType: 'meeting',
       entityId: meeting.id,

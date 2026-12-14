@@ -34,13 +34,14 @@ export default async function ComputePage() {
   return (
     <div className="space-y-8">
       <header className="border-b border-line pb-6">
-        <p className="text-stamp text-gold-700">CQST GPU Workstation · 172.18.72.31</p>
+        <p className="text-stamp text-gold-700">Shared GPU Workstation</p>
         <h1 className="mt-2 font-display text-3xl leading-tight text-ink">
           HPC Computation Jobs
         </h1>
         <p className="mt-1.5 max-w-2xl text-[13px] text-ink-500">
-          Submit, schedule, and monitor CPU/GPU workloads on the CQST server (AMD EPYC
-          9534 128 threads, 30 GiB RAM, NVIDIA RTX A1000 8 GB) via Pueue fair-use queues.
+          Submit, schedule, and monitor CPU/GPU workloads on the shared compute server
+          (AMD EPYC 9534 128 threads, 30 GiB RAM, NVIDIA RTX A1000 8 GB) via Pueue
+          fair-use queues.
         </p>
       </header>
 

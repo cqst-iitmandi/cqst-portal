@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 
 import { AcademicCalendarForm } from '@/components/calendar/academic-calendar-form'
 import { StatusStamp } from '@/components/ui/stamp'
+import { orgBranding } from '@/lib/branding'
 import { hasAnyRole } from '@/lib/rbac'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
@@ -12,6 +13,7 @@ export default async function AcademicCalendarPage() {
   const session = await requirePageAccess('/calendar')
   const supabase = await createClient()
   const canManage = hasAnyRole(session.roles, ['office', 'chair', 'super_admin'])
+  const org = orgBranding({ code: session.orgCode, name: session.orgName })
 
   const [{ data: items }, { data: groups }] = await Promise.all([
     supabase
@@ -29,7 +31,7 @@ export default async function AcademicCalendarPage() {
   return (
     <div className="space-y-8">
       <header className="border-b border-line pb-6">
-        <p className="text-stamp text-gold-700">IIT Mandi · CQST</p>
+        <p className="text-stamp text-gold-700">IIT Mandi · {org.shortName}</p>
         <h1 className="mt-2 font-display text-3xl leading-tight text-ink">
           Academic Calendar &amp; Deadlines
         </h1>

@@ -11,6 +11,7 @@ import { canCreateRole } from '@/components/admin/permissions'
 import { getEmailProvider } from '@/server/email'
 import { normalizeActionLink } from '@/server/email/action-link'
 import { portalAccessHtml, portalAccessText } from '@/server/email/access-hint'
+import { emailOfficeLabel, emailPortalLabel, resolveEmailOrg } from '@/server/email/org-brand'
 import { canManageOrg, hasRequiredAal } from '@/server/auth/authority'
 import { requirePageAccess } from '@/server/auth/guard'
 import type { SessionUser } from '@/server/auth/session'
@@ -522,29 +523,34 @@ async function sendRecoveryEmail(
 
   const name = profile.full_name?.trim() || profile.email
   const isWelcome = purpose === 'welcome'
+  // The message belongs to the account's own org; a platform account (no home
+  // org) gets the neutral "Portal" label, never CQST's.
+  const org = await resolveEmailOrg({ orgId: profile.org_id })
+  const portalLabel = emailPortalLabel(org)
+  const officeLabel = emailOfficeLabel(org)
 
   try {
     await getEmailProvider().send({
       to: [{ email: profile.email, name: profile.full_name }],
       subject: isWelcome
-        ? 'Your CQST Portal account is ready'
-        : 'Reset your CQST Portal password',
+        ? `Your ${portalLabel} account is ready`
+        : `Reset your ${portalLabel} password`,
       text: isWelcome
         ? `Hello ${name},\n\n` +
-          `Your CQST Portal account is ready. Choose a password with this single-use link:\n` +
+          `Your ${portalLabel} account is ready. Choose a password with this single-use link:\n` +
           `${link}\n\n` +
-          `If you were not expecting this account, contact the CQST office.\n\n` +
+          `If you were not expecting this account, contact ${officeLabel}.\n\n` +
           portalAccessText()
-        : `A password reset was requested for your CQST Portal account.\n\n` +
+        : `A password reset was requested for your ${portalLabel} account.\n\n` +
           `Open this single-use link to choose a new password:\n${link}\n\n` +
           `If you did not ask for this, ignore the message; your password is unchanged.`,
       html: isWelcome
         ? `<p>Hello ${escapeHtml(name)},</p>` +
-          `<p>Your <strong>CQST Portal</strong> account is ready. ` +
+          `<p>Your <strong>${escapeHtml(portalLabel)}</strong> account is ready. ` +
           `<a href="${link}">Choose a password</a> with this single-use link.</p>` +
-          `<p>If you were not expecting this account, contact the CQST office.</p>` +
+          `<p>If you were not expecting this account, contact ${escapeHtml(officeLabel)}.</p>` +
           portalAccessHtml()
-        : `<p>A password reset was requested for your <strong>CQST Portal</strong> account.</p>` +
+        : `<p>A password reset was requested for your <strong>${escapeHtml(portalLabel)}</strong> account.</p>` +
           `<p><a href="${link}">Choose a new password</a> (single use).</p>` +
           `<p>If you did not ask for this, ignore the message; your password is unchanged.</p>`,
     })

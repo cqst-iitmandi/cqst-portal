@@ -20,6 +20,8 @@ import { brandedEmail } from '@/server/email/brand'
 import { queueAndSendEmail } from '@/server/email/queue'
 import { writeAuditRow, type AuditClient } from '@/server/services/audit-writer'
 
+import { actionEmailOrg } from './email-org'
+
 /**
  * Six-monthly / annual progress reports.
  *
@@ -343,6 +345,9 @@ export async function submitProgressReportAction(
 
   if (guide) {
     const link = `${env.appUrl.replace(/\/+$/, '')}/progress?scholar=${session.id}`
+    // A report the scholar submits from their own account belongs to the org
+    // they are acting in.
+    const mail = await actionEmailOrg({ orgId: session.orgId })
     const text = [
       `Dear ${guide.full_name},`,
       '',
@@ -351,7 +356,7 @@ export async function submitProgressReportAction(
       'Open the report in the portal to approve it or return it with a note.',
       link,
       '',
-      'CQST, IIT Mandi',
+      mail.signOff,
     ].join('\n')
 
     const html = brandedEmail(
@@ -361,6 +366,8 @@ export async function submitProgressReportAction(
       {
         eyebrow: 'Progress report',
         action: { label: 'Open progress reports', url: link },
+        ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+        ...(mail.org.name ? { orgName: mail.org.name } : {}),
       },
     )
 
@@ -374,12 +381,13 @@ export async function submitProgressReportAction(
       if (guideProfile?.email) {
         await queueAndSendEmail({
           to: [{ email: guideProfile.email, name: guide.full_name }],
-          subject: `CQST — progress report from ${session.fullName}`,
+          subject: `Progress report from ${session.fullName}`,
           text,
           html,
           template: 'progress.submit',
           entityType: 'progress_report',
           entityId: created.id,
+          orgId: mail.orgId,
         })
       }
     } catch (error_) {
@@ -680,6 +688,7 @@ export async function resubmitProgressReportAction(
   const guide = await currentGuide(session.id)
   if (guide) {
     const link = `${env.appUrl.replace(/\/+$/, '')}/progress?scholar=${session.id}`
+    const mail = await actionEmailOrg({ orgId: session.orgId })
     const text = [
       `Dear ${guide.full_name},`,
       '',
@@ -688,7 +697,7 @@ export async function resubmitProgressReportAction(
       'Open the report in the portal to approve it or return it with a note.',
       link,
       '',
-      'CQST, IIT Mandi',
+      mail.signOff,
     ].join('\n')
 
     const html = brandedEmail(
@@ -698,6 +707,8 @@ export async function resubmitProgressReportAction(
       {
         eyebrow: 'Progress report resubmitted',
         action: { label: 'Open progress reports', url: link },
+        ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+        ...(mail.org.name ? { orgName: mail.org.name } : {}),
       },
     )
 
@@ -711,12 +722,13 @@ export async function resubmitProgressReportAction(
       if (guideProfile?.email) {
         await queueAndSendEmail({
           to: [{ email: guideProfile.email, name: guide.full_name }],
-          subject: `CQST — corrected progress report from ${session.fullName}`,
+          subject: `Corrected progress report from ${session.fullName}`,
           text,
           html,
           template: 'progress.submit',
           entityType: 'progress_report',
           entityId: report.id,
+          orgId: mail.orgId,
         })
       }
     } catch (error_) {
@@ -754,11 +766,14 @@ async function notifyCommittee(
       .select('id')
       .eq('scholar_id', scholarId)
       .eq('status', 'active'),
-    admin.from('profiles').select('id, full_name').eq('id', scholarId).maybeSingle(),
+    admin.from('profiles').select('id, full_name, org_id').eq('id', scholarId).maybeSingle(),
   ])
 
   const committeeIds = (committees ?? []).map((committee) => committee.id)
   if (committeeIds.length === 0 || !scholar) return
+
+  // The report belongs to the scholar's org, not to whoever approved it.
+  const mail = await actionEmailOrg({ orgId: scholar.org_id })
 
   const { data: members } = await admin
     .from('scholar_committee_members')
@@ -822,7 +837,7 @@ async function notifyCommittee(
         'Open the private review link below. It shows only the approved reports.',
         link,
         '',
-        'CQST, IIT Mandi',
+        mail.signOff,
       )
       const text = lines.join('\n')
 
@@ -834,18 +849,21 @@ ${guideLine ? `<p>${escapeHtml(guideLine)}</p>` : ''}
         {
           eyebrow: 'Progress approved',
           action: { label: 'Open review link', url: link },
+          ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+          ...(mail.org.name ? { orgName: mail.org.name } : {}),
         },
       )
 
       try {
         await queueAndSendEmail({
           to: [{ email, name }],
-          subject: `CQST — approved progress report for ${scholar.full_name}`,
+          subject: `Approved progress report for ${scholar.full_name}`,
           text,
           html,
           template: 'progress.decision',
           entityType: 'progress_report',
           entityId: reportId,
+          orgId: mail.orgId,
         })
       } catch (error) {
         console.error('progress decision email failed:', error)

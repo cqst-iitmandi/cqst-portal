@@ -3,6 +3,7 @@ import Link from 'next/link'
 
 import { NewTicketForm } from '@/components/tickets/ticket-client'
 import { StatusStamp } from '@/components/ui/stamp'
+import { orgBranding } from '@/lib/branding'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
 
@@ -11,6 +12,7 @@ export const metadata: Metadata = { title: 'Tickets' }
 export default async function TicketsPage() {
   const session = await requirePageAccess('/tickets')
   const supabase = await createClient()
+  const org = orgBranding({ code: session.orgCode, name: session.orgName })
 
   const { data: tickets } = await supabase
     .from('tickets')
@@ -29,7 +31,7 @@ export default async function TicketsPage() {
         </h1>
         <p className="mt-1.5 max-w-2xl text-[13px] text-ink-500">
           Raise complaints, facility issues, or improvement proposals. Track resolution
-          progress with the CQST office and resources team.
+          progress with the {org.shortName} office and resources team.
         </p>
       </header>
 

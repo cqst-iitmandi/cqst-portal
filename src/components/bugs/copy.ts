@@ -90,7 +90,7 @@ export const bugCopy = {
     eyebrow: 'Support / Feedback',
     title: 'Report a bug',
     description:
-      'Something broken, slow, or missing? Tell the CQST office what happened and where. Bug reports are visible to you and to the office team only.',
+      'Something broken, slow, or missing? Tell the office what happened and where. Bug reports are visible to you and to the office team only.',
     formTitle: 'Describe the problem',
     yourReports: 'Your reports',
     emptyTitle: 'No bug reports yet',

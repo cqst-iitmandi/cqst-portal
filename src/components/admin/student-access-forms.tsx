@@ -191,7 +191,7 @@ export function NewInternshipForm({ faculty }: { faculty: readonly FacultyOption
         <Field id="intern-kind" label="Kind" required>
           <Select id="intern-kind" name="kind" defaultValue="external">
             <option value="external">External (temporary intern role)</option>
-            <option value="internal">Internal (existing CQST student)</option>
+            <option value="internal">Internal (existing student)</option>
           </Select>
         </Field>
         <Field

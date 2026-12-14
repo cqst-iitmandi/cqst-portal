@@ -14,6 +14,8 @@ import { brandedEmail } from '@/server/email/brand'
 import { queueAndSendEmail } from '@/server/email/queue'
 import { writeAuditRow, type AuditClient } from '@/server/services/audit-writer'
 
+import { actionEmailOrg, actionSubjectTag } from './email-org'
+
 /**
  * Arrangement / procurement requests to the CQST office.
  *
@@ -187,11 +189,6 @@ function databaseMessage(
   return fallback
 }
 
-/** `CQST/REQ/2026/0001` is already a full tag; a bare number still tags cleanly. */
-function subjectTag(ref: string): string {
-  return ref.startsWith('CQST/') ? `[${ref}]` : `[CQST/REQ/${ref}]`
-}
-
 /** A title must not inject line breaks into a subject header. */
 function subjectSafe(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').slice(0, 120)
@@ -335,6 +332,7 @@ async function sendMailSafe(args: {
   html: string
   entityId: string
   template: string
+  orgId: string | null
 }): Promise<void> {
   if (args.to.length === 0) return
   try {
@@ -346,6 +344,7 @@ async function sendMailSafe(args: {
       template: args.template,
       entityType: 'office_request',
       entityId: args.entityId,
+      orgId: args.orgId,
     })
   } catch (error) {
     // Notification is best effort: the ledger row is what matters.
@@ -437,6 +436,7 @@ export async function createOfficeRequestAction(
   })
 
   const recipients = await loadOfficeRecipients(session.orgId).catch(() => [])
+  const mail = await actionEmailOrg({ orgId: session.orgId })
   const text = [
     `${session.fullName} raised a ${requestCategoryLabel(created.category).toLowerCase()} request.`,
     '',
@@ -453,7 +453,7 @@ export async function createOfficeRequestAction(
     data.justification ? '' : null,
     `Open: ${env.appUrl}/requests/${created.id}`,
     '',
-    'CQST, IIT Mandi',
+    mail.signOff,
   ]
     .filter((line): line is string => line !== null)
     .join('\n')
@@ -475,16 +475,19 @@ export async function createOfficeRequestAction(
     {
       eyebrow: 'New office request',
       action: { label: 'Review the request', url: `${env.appUrl}/requests/${created.id}` },
+      ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+      ...(mail.org.name ? { orgName: mail.org.name } : {}),
     },
   )
 
   await sendMailSafe({
     to: recipients,
-    subject: `${subjectTag(ref)} New ${created.category} request: ${subjectSafe(created.title)}`,
+    subject: `${actionSubjectTag(mail.org, ref)} New ${created.category} request: ${subjectSafe(created.title)}`,
     text,
     html,
     entityId: created.id,
     template: 'office_request.created',
+    orgId: mail.orgId,
   })
 
   revalidateRequest(created.id)
@@ -538,6 +541,7 @@ export async function supportOfficeRequestAction(
   if (requester) {
     const ref = request.ref ?? request.id.slice(0, 8)
     const comment = parsed.data.comment
+    const mail = await actionEmailOrg({ orgId: session.orgId })
 
     const text = [
       `${session.fullName} recorded support for your request.`,
@@ -548,7 +552,7 @@ export async function supportOfficeRequestAction(
       '',
       `Open: ${env.appUrl}/requests/${request.id}`,
       '',
-      'CQST, IIT Mandi',
+      mail.signOff,
     ].join('\n')
 
     const html = brandedEmail(
@@ -558,16 +562,19 @@ export async function supportOfficeRequestAction(
       {
         eyebrow: 'Support recorded',
         action: { label: 'Open the request', url: `${env.appUrl}/requests/${request.id}` },
+        ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+        ...(mail.org.name ? { orgName: mail.org.name } : {}),
       },
     )
 
     await sendMailSafe({
       to: [requester],
-      subject: `${subjectTag(ref)} ${subjectSafe(session.fullName)} supports your request`,
+      subject: `${actionSubjectTag(mail.org, ref)} ${subjectSafe(session.fullName)} supports your request`,
       text,
       html,
       entityId: request.id,
       template: 'office_request.support',
+      orgId: mail.orgId,
     })
   }
 
@@ -679,23 +686,24 @@ export async function decideOfficeRequestAction(
 
   const recipients = requester ? dedupeRecipients([...supporters, requester]) : supporters
   const statusLabel = requestStatusLabel(status)
+  const mail = await actionEmailOrg({ orgId: session.orgId })
 
   const text = [
     requester ? `Hello ${requester.name},` : 'Hello,',
     '',
-    `The CQST office recorded a decision on ${ref} — ${updated.title}.`,
+    `${mail.officeSentenceLabel} recorded a decision on ${ref} — ${updated.title}.`,
     `Decision: ${statusLabel}.`,
     updated.office_note ? `Note: ${updated.office_note}` : null,
     updated.office_note ? '' : null,
     `Open: ${env.appUrl}/requests/${updated.id}`,
     '',
-    'CQST, IIT Mandi',
+    mail.signOff,
   ]
     .filter((line): line is string => line !== null)
     .join('\n')
 
   const html = brandedEmail(
-    `<p>The CQST office recorded a decision on <strong>${escapeHtml(updated.title)}</strong> ` +
+    `<p>${escapeHtml(mail.officeSentenceLabel)} recorded a decision on <strong>${escapeHtml(updated.title)}</strong> ` +
       `(${escapeHtml(ref)}).</p>` +
       `<p><strong>Decision:</strong> ${escapeHtml(statusLabel)}</p>` +
       (updated.office_note
@@ -704,16 +712,19 @@ export async function decideOfficeRequestAction(
     {
       eyebrow: 'Office decision',
       action: { label: 'Open the request', url: `${env.appUrl}/requests/${updated.id}` },
+      ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+      ...(mail.org.name ? { orgName: mail.org.name } : {}),
     },
   )
 
   await sendMailSafe({
     to: recipients,
-    subject: `${subjectTag(ref)} ${statusLabel}: ${subjectSafe(updated.title)}`,
+    subject: `${actionSubjectTag(mail.org, ref)} ${statusLabel}: ${subjectSafe(updated.title)}`,
     text,
     html,
     entityId: updated.id,
     template: 'office_request.decision',
+    orgId: mail.orgId,
   })
 
   revalidateRequest(updated.id)

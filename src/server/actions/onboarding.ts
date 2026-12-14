@@ -45,6 +45,8 @@ import {
 } from '@/server/services/onboarding-admin-policy'
 import type { Json, TablesInsert } from '@/types/database'
 
+import { actionEmailOrg } from './email-org'
+
 /**
  * Public onboarding intake.
  *
@@ -637,6 +639,8 @@ async function removeUploads(
 
 interface ApplicantSummary {
   ref: string
+  /** The application's org; every mail about the application follows it. */
+  orgId: string | null
   fullName: string
   roleKey: string
   affiliation: string
@@ -654,11 +658,12 @@ async function sendOtpEmail(applicant: ApplicantSummary, otp: string): Promise<v
   const name = escapeHtml(applicant.fullName)
   const ref = escapeHtml(applicant.ref)
   const code = escapeHtml(otp)
+  const mail = await actionEmailOrg({ orgId: applicant.orgId })
 
   const text = [
     `Hello ${applicant.fullName},`,
     '',
-    `Your CQST onboarding application ${applicant.ref} has been received.`,
+    `Your onboarding application ${applicant.ref} has been received.`,
     '',
     `Verification code: ${otp}`,
     'This code is valid for 15 minutes and can be used once.',
@@ -671,15 +676,17 @@ async function sendOtpEmail(applicant: ApplicantSummary, otp: string): Promise<v
   const html = brandedEmail(
     `
       <p>Hello ${name},</p>
-      <p>We received your CQST onboarding application <strong>${ref}</strong>.</p>
+      <p>We received your onboarding application <strong>${ref}</strong>.</p>
       <p>Your verification code is:</p>
       <p style="margin:14px 0;font:700 26px/1.2 Helvetica,Arial,sans-serif;letter-spacing:.28em">${code}</p>
       <p>The code is valid for 15 minutes and can be used once. Enter it on the verification page to continue.</p>
-      <p>If you did not start this application, ignore this message and tell the CQST office.</p>
+      <p>If you did not start this application, ignore this message and tell ${escapeHtml(mail.officeLabel)}.</p>
     `,
     {
       eyebrow: 'Verify your email',
       action: { label: 'Enter your code', url: verifyUrl(applicant.ref) },
+      ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+      ...(mail.org.name ? { orgName: mail.org.name } : {}),
     },
   )
 
@@ -689,6 +696,7 @@ async function sendOtpEmail(applicant: ApplicantSummary, otp: string): Promise<v
     template: 'onboarding-otp',
     entityType: 'onboarding_application',
     entityId: applicant.ref,
+    orgId: applicant.orgId,
     text,
     html,
     // The code must not be readable from the mail ledger by office/chair.
@@ -700,20 +708,24 @@ async function sendOtpEmail(applicant: ApplicantSummary, otp: string): Promise<v
   const personalText = [
     `Hello ${applicant.fullName},`,
     '',
-    `We received a CQST onboarding application under ${applicant.ref}.`,
+    `We received an onboarding application under ${applicant.ref}.`,
     `The verification code was sent to ${applicant.instituteEmail}.`,
     '',
-    'If this was not you, ignore this message and tell the CQST office.',
+    `If this was not you, ignore this message and tell ${mail.officeLabel}.`,
   ].join('\n')
 
   const personalHtml = brandedEmail(
     `
       <p>Hello ${name},</p>
-      <p>We received a CQST onboarding application under <strong>${ref}</strong>.</p>
+      <p>We received an onboarding application under <strong>${ref}</strong>.</p>
       <p>The verification code was sent to <strong>${escapeHtml(applicant.instituteEmail)}</strong>. Only that address can complete verification.</p>
-      <p>If this was not you, ignore this message and tell the CQST office.</p>
+      <p>If this was not you, ignore this message and tell ${escapeHtml(mail.officeLabel)}.</p>
     `,
-    { eyebrow: 'Application received' },
+    {
+      eyebrow: 'Application received',
+      ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+      ...(mail.org.name ? { orgName: mail.org.name } : {}),
+    },
   )
 
   await queueAndSendEmail({
@@ -722,6 +734,7 @@ async function sendOtpEmail(applicant: ApplicantSummary, otp: string): Promise<v
     template: 'onboarding-received',
     entityType: 'onboarding_application',
     entityId: applicant.ref,
+    orgId: applicant.orgId,
     text: personalText,
     html: personalHtml,
   })
@@ -748,11 +761,12 @@ async function sendGuideInviteEmail(args: {
   const url = `${env.appUrl}/join/guide/${args.token}`
   const lines = applicantLines(args.applicant)
   const validFor = `${GUIDE_TOKEN_TTL_MS / (24 * 60 * 60 * 1000)} days`
+  const mail = await actionEmailOrg({ orgId: args.applicant.orgId })
 
   const text = [
     `Hello ${args.guideName},`,
     '',
-    `${args.applicant.fullName} has applied to join CQST and named you as their guide.`,
+    `${args.applicant.fullName} has applied to join ${mail.orgLabel} and named you as their guide.`,
     '',
     ...lines,
     '',
@@ -766,13 +780,15 @@ async function sendGuideInviteEmail(args: {
   const html = brandedEmail(
     `
       <p>Hello ${escapeHtml(args.guideName)},</p>
-      <p><strong>${escapeHtml(args.applicant.fullName)}</strong> has applied to join CQST and named you as their guide.</p>
+      <p><strong>${escapeHtml(args.applicant.fullName)}</strong> has applied to join ${escapeHtml(mail.orgLabel)} and named you as their guide.</p>
       <p>${lines.map((line) => escapeHtml(line)).join('<br />')}</p>
       <p>Use the button below to approve or reject the application. The link is personal to this application, expires in ${escapeHtml(validFor)}, and the same decision is available under <strong>Approvals</strong> after you sign in.</p>
     `,
     {
       eyebrow: 'Guide approval needed',
       action: { label: 'Review application', url },
+      ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+      ...(mail.org.name ? { orgName: mail.org.name } : {}),
     },
   )
 
@@ -782,6 +798,7 @@ async function sendGuideInviteEmail(args: {
     template: 'onboarding-guide-invite',
     entityType: 'onboarding_application',
     entityId: args.applicant.ref,
+    orgId: args.applicant.orgId,
     text,
     html,
   })
@@ -801,21 +818,25 @@ async function sendOfficeNotification(args: {
   ].filter((line): line is string => line !== null)
 
   const text = [
-    'A CQST application is ready for office review.',
+    'An application is ready for office review.',
     '',
     ...lines,
     '',
     `Open the portal: ${env.appUrl}/dashboard`,
   ].join('\n')
 
+  const mail = await actionEmailOrg({ orgId: args.applicant.orgId })
+
   const html = brandedEmail(
     `
-      <p>A CQST application is ready for office review.</p>
+      <p>An application is ready for office review.</p>
       <p>${lines.map((line) => escapeHtml(line)).join('<br />')}</p>
     `,
     {
       eyebrow: 'Office review',
       action: { label: 'Open the portal', url: `${env.appUrl}/dashboard` },
+      ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+      ...(mail.org.name ? { orgName: mail.org.name } : {}),
     },
   )
 
@@ -834,6 +855,7 @@ async function sendOfficeNotification(args: {
     template: 'onboarding-office-review',
     entityType: 'onboarding_application',
     entityId: args.applicant.ref,
+    orgId: args.applicant.orgId,
     text,
     html,
   })
@@ -843,14 +865,16 @@ async function sendApplicantRejectionEmail(args: {
   applicant: ApplicantSummary
   note: string | null
 }): Promise<void> {
+  const mail = await actionEmailOrg({ orgId: args.applicant.orgId })
+
   const text = [
     `Hello ${args.applicant.fullName},`,
     '',
-    `Your CQST onboarding application ${args.applicant.ref} was not approved by your guide.`,
+    `Your onboarding application ${args.applicant.ref} was not approved by your guide.`,
     args.note ? '' : null,
     args.note ?? null,
     '',
-    'Contact the CQST office if you believe this is a mistake or you have a new guide.',
+    `Contact ${mail.officeLabel} if you believe this is a mistake or you have a new guide.`,
   ]
     .filter((line): line is string => line !== null)
     .join('\n')
@@ -858,11 +882,15 @@ async function sendApplicantRejectionEmail(args: {
   const html = brandedEmail(
     `
       <p>Hello ${escapeHtml(args.applicant.fullName)},</p>
-      <p>Your CQST onboarding application <strong>${escapeHtml(args.applicant.ref)}</strong> was not approved by your guide.</p>
+      <p>Your onboarding application <strong>${escapeHtml(args.applicant.ref)}</strong> was not approved by your guide.</p>
       ${args.note ? `<p>${escapeHtml(args.note)}</p>` : ''}
-      <p>Contact the CQST office if you believe this is a mistake or you have a new guide.</p>
+      <p>Contact ${escapeHtml(mail.officeLabel)} if you believe this is a mistake or you have a new guide.</p>
     `,
-    { eyebrow: 'Application update' },
+    {
+      eyebrow: 'Application update',
+      ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+      ...(mail.org.name ? { orgName: mail.org.name } : {}),
+    },
   )
 
   await queueAndSendEmail({
@@ -871,6 +899,7 @@ async function sendApplicantRejectionEmail(args: {
     template: 'onboarding-decision',
     entityType: 'onboarding_application',
     entityId: args.applicant.ref,
+    orgId: args.applicant.orgId,
     text,
     html,
   })
@@ -878,6 +907,7 @@ async function sendApplicantRejectionEmail(args: {
 
 function summaryOf(row: {
   ref: string | null
+  org_id: string | null
   full_name: string
   role_key: string
   affiliation: string
@@ -888,6 +918,7 @@ function summaryOf(row: {
 }): ApplicantSummary {
   return {
     ref: row.ref ?? 'CQST/APP',
+    orgId: row.org_id,
     fullName: row.full_name,
     roleKey: row.role_key,
     affiliation: row.affiliation,
@@ -1201,7 +1232,7 @@ export async function submitOnboardingAction(
       admin
         .from('onboarding_applications')
         .insert(row as unknown as TablesInsert<'onboarding_applications'>)
-        .select('ref')
+        .select('ref, org_id')
         .single()
 
     let { data: created, error: insertError } = await insertApplication()
@@ -1229,6 +1260,7 @@ export async function submitOnboardingAction(
 
     const applicant: ApplicantSummary = {
       ref: created.ref,
+      orgId: created.org_id ?? orgUnit.id ?? null,
       fullName: data.fullName,
       roleKey: data.roleKey,
       affiliation: data.affiliation,
@@ -1290,7 +1322,7 @@ export async function verifyOnboardingEmailAction(
   const { data: application } = await admin
     .from('onboarding_applications')
     .select(
-      'id, ref, status, role_key, affiliation, full_name, institute_email, personal_email, joined_on, tenure_end, guide_id, email_otp_hash, email_otp_expires_at, email_otp_attempts',
+      'id, ref, org_id, status, role_key, affiliation, full_name, institute_email, personal_email, joined_on, tenure_end, guide_id, email_otp_hash, email_otp_expires_at, email_otp_attempts',
     )
     .eq('ref', reference)
     .maybeSingle()
@@ -1446,7 +1478,7 @@ export async function resendOnboardingOtpAction(
   const { data: application } = await admin
     .from('onboarding_applications')
     .select(
-      'id, ref, status, role_key, affiliation, full_name, institute_email, personal_email, joined_on, tenure_end, email_otp_expires_at',
+      'id, ref, org_id, status, role_key, affiliation, full_name, institute_email, personal_email, joined_on, tenure_end, email_otp_expires_at',
     )
     .eq('ref', reference)
     .maybeSingle()
@@ -1502,6 +1534,7 @@ export async function resendOnboardingOtpAction(
 interface GuideDecisionApplication {
   id: string
   ref: string | null
+  org_id: string | null
   status: string
   role_key: string
   affiliation: string
@@ -1634,7 +1667,7 @@ export async function decideOnboardingGuideAction(
   const { data: application } = await admin
     .from('onboarding_applications')
     .select(
-      'id, ref, status, role_key, affiliation, full_name, institute_email, personal_email, joined_on, tenure_end, guide_id, guide_approved_at, guide_token_expires_at',
+      'id, ref, org_id, status, role_key, affiliation, full_name, institute_email, personal_email, joined_on, tenure_end, guide_id, guide_approved_at, guide_token_expires_at',
     )
     .eq('guide_token', value)
     .maybeSingle()
@@ -1710,7 +1743,7 @@ export async function decideOnboardingGuideInPortalAction(
   const { data: application } = await admin
     .from('onboarding_applications')
     .select(
-      'id, ref, status, role_key, affiliation, full_name, institute_email, personal_email, joined_on, tenure_end, guide_id, guide_approved_at',
+      'id, ref, org_id, status, role_key, affiliation, full_name, institute_email, personal_email, joined_on, tenure_end, guide_id, guide_approved_at',
     )
     .eq('id', parsed.data.applicationId)
     .maybeSingle()

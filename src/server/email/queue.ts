@@ -29,6 +29,7 @@ import { resolveCcRecipients } from './cc'
 import { buildDigestEmail } from './digest'
 import { recordEmailEvent, suppressBouncedRecipient, suppressedEmails } from './events'
 import { getEmailProvider } from './index'
+import { emailOfficeLabel, resolveEmailOrg } from './org-brand'
 import {
   countEmailsSentToday,
   emptyMeta,
@@ -854,15 +855,22 @@ export async function drainNotificationDigestQueue(limit = 100): Promise<{
         payload.body ?? payload.title ?? 'Your portal access changed.',
         `Review your account: ${url}`,
       ].join('\n\n')
-    const html =
-      payload.html ??
-      brandedEmail(
-        `<p style="margin:0 0 12px">${escapeHtmlMultiline(payload.body ?? payload.title ?? 'Your portal access changed.')}</p><p style="margin:0;color:#3E5670;font-size:12px">If you did not expect this, contact the CQST office.</p>`,
+
+    // The shell belongs to the row's org; a tenant with no office reads a
+    // neutral sign-off rather than another org's office.
+    let html = payload.html
+    if (!html) {
+      const org = await resolveEmailOrg({ orgId: row.org_id })
+      html = brandedEmail(
+        `<p style="margin:0 0 12px">${escapeHtmlMultiline(payload.body ?? payload.title ?? 'Your portal access changed.')}</p><p style="margin:0;color:#3E5670;font-size:12px">If you did not expect this, contact ${emailOfficeLabel(org)}.</p>`,
         {
           eyebrow: 'Security',
           action: { label: 'Review your account', url },
+          ...(org.code ? { orgCode: org.code } : {}),
+          ...(org.name ? { orgName: org.name } : {}),
         },
       )
+    }
 
     const deferredKey = payload.template
       ? eventKeyForTemplate(payload.template)
@@ -922,7 +930,7 @@ export async function drainNotificationDigestQueue(limit = 100): Promise<{
       userRows[0]?.org_id
         ? admin
             .from('org_units')
-            .select('code')
+            .select('code, name')
             .eq('id', userRows[0].org_id)
             .maybeSingle()
         : Promise.resolve({ data: null }),
@@ -934,6 +942,7 @@ export async function drainNotificationDigestQueue(limit = 100): Promise<{
       recipientName: profile.display_name?.trim() || profile.full_name,
       items,
       orgCode: org?.code ?? null,
+      orgName: org?.name ?? null,
     })
 
     const digestUnsubscribe = unsubscribeUrlFor(userId)

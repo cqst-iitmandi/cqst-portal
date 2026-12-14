@@ -147,12 +147,12 @@ export function isRequestQueueFilter(
 // ── Strings ────────────────────────────────────────────────────────────────
 
 export const REQUEST_COPY = {
-  eyebrow: 'To the CQST office',
+  eyebrow: 'To the office',
   title: 'Arrangement & procurement requests',
   intro:
-    'Ask the office for something the centre can arrange or buy. Every CQST member can record support on a request; the office decides and records the outcome here.',
+    'Ask the office for something the organisation can arrange or buy. Every member can record support on a request; the office decides and records the outcome here.',
   supportNote:
-    'The office reviews each request. All CQST members may add their support with an optional comment; support is visible to everyone in the centre.',
+    'The office reviews each request. All members may add their support with an optional comment; support is visible to everyone in the organisation.',
 
   list: {
     heading: 'Requests',
@@ -193,7 +193,7 @@ export const REQUEST_COPY = {
     neededBy: 'Needed by',
     estimate: 'Estimated cost',
     notNeeded: 'Not specified',
-    unknownMember: 'CQST member',
+    unknownMember: 'Member',
     you: 'you',
     description: 'The request',
     justification: 'Justification',
@@ -243,11 +243,11 @@ export const REQUEST_COPY = {
     eyebrow: 'Office queue',
     title: 'Office requests',
     intro:
-      'Every arrangement and procurement request raised by CQST members, newest first.',
+      'Every arrangement and procurement request raised by members, newest first.',
     back: 'Administration',
     emptyTitle: 'Nothing in this view',
     emptyDescription: 'No request matches the selected status.',
-    unknownMember: 'CQST member',
+    unknownMember: 'Member',
     open: 'Open',
     resultCount: 'requests',
     columns: {

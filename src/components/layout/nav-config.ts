@@ -25,6 +25,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 
+import { isCqstOrg } from '@/lib/org-features'
 import { pageTitleForPath } from './page-titles'
 
 export type Role =
@@ -67,7 +68,7 @@ export interface NavItem {
 export type NavBadge = 'chat-unread'
 
 /** Session facts the shell resolves once and passes to the nav. */
-export type NavCondition = 'student-assignment' | 'supervision'
+export type NavCondition = 'student-assignment' | 'supervision' | 'cqst-server'
 
 export interface NavFlags {
   /** A live MTP or internship for the signed-in course-based student. */
@@ -78,6 +79,11 @@ export interface NavFlags {
   isOrgOffice?: boolean
   isOrgChair?: boolean
   isSuperAdmin?: boolean
+  /**
+   * Active org code. Only the CQST branch shows the Server & HPC guide: it
+   * documents one tenant's machine, addresses and fair-use limits.
+   */
+  orgCode?: string | null
 }
 
 export interface NavSection {
@@ -227,7 +233,13 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     // instead of competing with it in the rail (audit: duplicate guides).
     items: [
       { href: '/guide', label: 'Roles & guide', icon: BookOpen, roles: EVERYONE },
-      { href: '/guide/server', label: 'Server & HPC', icon: Server, roles: EVERYONE },
+      {
+        href: '/guide/server',
+        label: 'Server & HPC',
+        icon: Server,
+        roles: EVERYONE,
+        when: 'cqst-server',
+      },
     ],
   },
 ]
@@ -256,6 +268,7 @@ function navConditionMet(
 ): boolean {
   if (condition === undefined) return true
   if (condition === 'student-assignment') return flags.studentAssignment === true
+  if (condition === 'cqst-server') return isCqstOrg(flags.orgCode)
   return flags.supervision === true
 }
 

@@ -1,3 +1,4 @@
+import { appDisplayName, appShortName } from '@/lib/branding'
 import { env } from '@/lib/env'
 import { escapeHtml } from '@/lib/escape-html'
 import { clientAddress, enforceRateLimit } from '@/server/security/rate-limit'
@@ -29,7 +30,6 @@ const PAGE_STYLE = `
     font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
   .bar { background: #0B2545; padding: 22px 24px; }
   .wordmark { color: #FFFFFF; font-size: 19px; font-weight: 700; letter-spacing: 0.18em; }
-  .wordmark span { color: #C9A96E; }
   .org { margin-top: 6px; color: #B6C6DA; font-size: 11px; letter-spacing: 0.02em; }
   .accent { height: 3px; background: #C9A96E; }
   main { max-width: 560px; margin: 0 auto; padding: 32px 20px 64px; }
@@ -62,8 +62,8 @@ function renderPage(input: {
 </head>
 <body>
   <div class="bar">
-    <div class="wordmark">C<span>Q</span>ST</div>
-    <div class="org">Centre for Quantum Science and Technologies, IIT Mandi</div>
+    <div class="wordmark">${escapeHtml(appShortName())}</div>
+    <div class="org">${escapeHtml(appDisplayName())}</div>
   </div>
   <div class="accent"></div>
   <main>

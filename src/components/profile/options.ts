@@ -56,7 +56,7 @@ export const NOTIFICATION_CATEGORIES: readonly NotificationCategory[] = [
   {
     key: 'announcements',
     label: 'Announcements',
-    hint: 'Notices published by the CQST office.',
+    hint: 'Notices published by the office.',
   },
 ]
 

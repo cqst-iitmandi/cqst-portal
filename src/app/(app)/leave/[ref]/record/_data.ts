@@ -107,8 +107,8 @@ export async function loadLeaveRecordReport(
   const record = await getLeaveByRef(supabase, ref)
   if (!record) return null
 
-  // The record's org context for the letterhead. Today this is CQST for every
-  // row; the caller never invents a code.
+  // The record's org context for the letterhead, resolved from the active org;
+  // the caller never invents a code.
   const org = await getActiveOrg()
 
   const year =
@@ -250,7 +250,7 @@ export async function loadLeaveRecordReport(
     chainValid,
     proxy: isProxyRequest(record)
       ? {
-          raiserName: raiser?.fullName ?? 'CQST Office',
+          raiserName: raiser?.fullName ?? 'Office',
           note: record.raisedByNote,
         }
       : null,

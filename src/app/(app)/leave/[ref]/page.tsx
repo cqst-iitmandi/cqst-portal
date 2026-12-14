@@ -40,6 +40,7 @@ import {
   readBalance,
 } from '@/components/leave/data'
 import { TimelineRail, type TimelineStep } from '@/components/leave/timeline-rail'
+import { orgBranding } from '@/lib/branding'
 import { createClient } from '@/lib/supabase/server'
 import { pluralise } from '@/lib/utils'
 import { requirePageAccess } from '@/server/auth/guard'
@@ -72,6 +73,7 @@ export default async function LeaveDetailPage({
   const session = await requirePageAccess('/leave')
   const { ref } = await params
   const supabase = await createClient()
+  const org = orgBranding({ code: session.orgCode, name: session.orgName })
 
   const record = await getLeaveByRef(supabase, ref)
   if (!record) notFound()
@@ -131,7 +133,7 @@ export default async function LeaveDetailPage({
       actor: proxy
         ? `${raiser?.fullName ?? 'Office'} for ${applicant?.fullName ?? 'the applicant'}`
         : (applicant?.fullName ?? 'Applicant'),
-      actorRole: proxy ? 'CQST office' : (applicant?.roleTitle ?? undefined),
+      actorRole: proxy ? `${org.shortName} office` : (applicant?.roleTitle ?? undefined),
       at: formatMoment(record.submittedAt ?? record.createdAt),
       state: 'done',
     },

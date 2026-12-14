@@ -11,7 +11,7 @@ export const PROFILE_COPY = {
     'Your name appears on every record you sign. Keep it accurate, and store payment details here rather than in email.',
 
   identityTitle: 'Identity',
-  identityHint: 'Held by the CQST office. Contact them to correct these entries.',
+  identityHint: 'Held by the office. Contact them to correct these entries.',
   email: 'Email',
   roll: 'Roll number',
   programme: 'Programme',
@@ -61,7 +61,7 @@ export const PROFILE_COPY = {
   settingsLink: 'Settings',
 
   guidesTitle: 'Guides & group',
-  guidesHint: 'Assigned by the CQST office. A guide who has not yet accepted is marked pending.',
+  guidesHint: 'Assigned by the office. A guide who has not yet accepted is marked pending.',
   group: 'Research group',
   groupNone: 'You have not been placed in a group yet.',
   noGuides: 'No guide has been assigned yet.',
@@ -71,7 +71,7 @@ export const PROFILE_COPY = {
   until: 'until',
   status: 'Status',
   rolesTitle: 'Roles held',
-  rolesHint: 'Granted by the CQST office. A role with an expiry lapses automatically.',
+  rolesHint: 'Granted by the office. A role with an expiry lapses automatically.',
 } as const
 
 export const SETTINGS_COPY = {

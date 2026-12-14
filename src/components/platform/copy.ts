@@ -17,7 +17,7 @@ export const platformCopy = {
   orgs: {
     title: 'Organisations',
     description:
-      'Every organisation on the portal. CQST is the only one seeded by the installer; any other row was created through the setup wizard.',
+      'Every organisation on the portal. The home organisation is the one seeded by the installer; any other row was created through the setup wizard.',
     boundary:
       'Setup creates the organisation, its office and chair seats, and a membership for each holder. It does not create an account, a password or a mailbox — the holders must already have active accounts.',
     columns: {
@@ -34,7 +34,7 @@ export const platformCopy = {
     setupComplete: 'Setup complete',
     setupIncomplete: 'Not through the wizard',
     seededNote:
-      'CQST was created by the installer and predates the setup wizard. Its seats are managed under Seats & organisation.',
+      'Created by the installer, this organisation predates the setup wizard. Its seats are managed under Seats & organisation.',
     activate: 'Activate',
     deactivate: 'Deactivate',
     activateTitle: 'Activate this organisation?',
@@ -83,7 +83,7 @@ export const platformCopy = {
       'This creates the organisation, two seats and up to two memberships. It cannot be re-run for the same code.',
     created: (code: string) => `${code} was set up. No account, password or mailbox was created.`,
     empty: 'No organisation was found.',
-    emptyHint: 'CQST should exist after a fresh install; check the database.',
+    emptyHint: 'The home organisation should exist after a fresh install; check the database.',
   },
   accounts: {
     title: 'Accounts & office',

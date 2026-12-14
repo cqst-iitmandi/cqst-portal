@@ -524,7 +524,7 @@ export function OnboardingForm() {
             REQUESTED_RESOURCES.find((entry) => entry.value === resource)?.label ??
             resource,
         )
-        .join(', ') || 'CQST Internal Web Portal',
+        .join(', ') || 'Internal Web Portal',
     ],
     [
       'Software',
@@ -877,7 +877,7 @@ export function OnboardingForm() {
             <Field
               id="guideId"
               label="Guide"
-              hint="Your CQST faculty supervisor."
+              hint="Your faculty supervisor."
               required
             >
               <Select
@@ -1200,7 +1200,7 @@ export function OnboardingForm() {
         <div className="flex flex-col gap-2">
           <p className="text-[13px] font-medium text-ink">Requested access</p>
           <p className="text-[12px] leading-relaxed text-ink-400">
-            Included with every CQST application.
+            Included with every application.
           </p>
           <div className="grid gap-1.5 sm:grid-cols-2">
             {REQUESTED_RESOURCES.map((resource) => (

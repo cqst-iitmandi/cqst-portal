@@ -41,7 +41,7 @@ test.describe('public onboarding', () => {
     })
 
     await page.getByRole('checkbox', { name: /lab safety rules/i }).check()
-    await page.getByRole('checkbox', { name: /consent to CQST storing/i }).check()
+    await page.getByRole('checkbox', { name: /consent to these details/i }).check()
 
     const submit = page.getByRole('button', { name: 'Submit application' })
     await waitForAction(submit)

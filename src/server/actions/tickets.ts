@@ -13,6 +13,8 @@ import { notifyUsersPush } from '@/server/push/send'
 import { env } from '@/lib/env'
 import { escapeHtml } from '@/lib/escape-html'
 
+import { actionEmailOrg, actionSubjectTag } from './email-org'
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** Rows one org's queue scan may page through; a centre's staff is far smaller. */
@@ -178,17 +180,21 @@ export async function createTicketAction(input: unknown): Promise<TicketActionRe
 
   // Notify the ticket's own office and resources managers, not every tenant's.
   try {
-    const staff = await ticketStaffForOrg(
-      (await ticketOrgId(supabase, ticket.id)) ?? session.orgId,
-    )
+    // A ticket lives in the org that owns its row (`tickets.org_id`, 0070);
+    // the creator's active org is only the fallback for a pre-backfill row.
+    const ticketOrg = (await ticketOrgId(supabase, ticket.id)) ?? session.orgId
+    const mail = await actionEmailOrg({ orgId: ticketOrg })
+    const staff = await ticketStaffForOrg(ticketOrg)
+    const subjectTag = actionSubjectTag(mail.org, ticket.ref ?? ref)
 
     if (staff.length > 0) {
       await queueAndSendEmail({
         to: staff.map((person) => ({ email: person.email, name: person.name })),
-        subject: `[CQST/${ticket.ref ?? ref}] New ${parsed.data.category} ticket: ${parsed.data.subject}`,
+        subject: `${subjectTag} New ${parsed.data.category} ticket: ${parsed.data.subject}`,
         template: 'ticket-created',
         entityType: 'ticket',
         entityId: ticket.id,
+        orgId: mail.orgId,
         text: `${session.fullName} raised a ${parsed.data.priority} priority ${parsed.data.category} ticket.\n\n${parsed.data.description}\n\nOpen: ${env.appUrl}/tickets/${ticket.id}`,
         html: `<p><strong>${escapeHtml(session.fullName)}</strong> raised a <strong>${escapeHtml(parsed.data.priority)}</strong> priority <strong>${escapeHtml(parsed.data.category)}</strong> ticket.</p><p>${escapeHtml(parsed.data.description)}</p><p><a href="${env.appUrl}/tickets/${ticket.id}">View ticket</a></p>`,
       })
@@ -205,14 +211,15 @@ export async function createTicketAction(input: unknown): Promise<TicketActionRe
     const requester = await profileRecipient(session.id)
     await sendPortalEmail({
       to: requester ? [{ email: requester.email, name: requester.name }] : [],
-      subject: `[CQST/${ticket.ref ?? ref}] Ticket received`,
+      subject: `${subjectTag} Ticket received`,
       eyebrow: 'Ticket received',
       reference: ticket.ref ?? ref,
       paragraphs: [
-        `Your ${parsed.data.category} ticket "${parsed.data.subject}" was received by the CQST office.`,
+        `Your ${parsed.data.category} ticket "${parsed.data.subject}" was received by ${mail.officeLabel}.`,
         'You will be notified when its status changes or someone replies.',
       ],
       action: { label: 'View ticket', path: `/tickets/${ticket.id}` },
+      orgId: mail.orgId,
       template: 'ticket-created',
       entityType: 'ticket',
       entityId: ticket.id,
@@ -315,6 +322,10 @@ export async function updateTicketStatusAction(
   // The creator hears every progress change; a new assignee hears it is theirs.
   try {
     const refLabel = ticket.ref ?? ticket.id
+    const mail = await actionEmailOrg({
+      orgId: (await ticketOrgId(supabase, ticket.id)) ?? session.orgId,
+    })
+    const subjectTag = actionSubjectTag(mail.org, refLabel)
     const statusNote = parsed.data.resolutionNote
       ? [`Note: ${parsed.data.resolutionNote}`]
       : []
@@ -327,7 +338,7 @@ export async function updateTicketStatusAction(
       const creator = await profileRecipient(ticket.created_by)
       await sendPortalEmail({
         to: creator ? [{ email: creator.email, name: creator.name }] : [],
-        subject: `[CQST/${refLabel}] Ticket ${parsed.data.status.replace('_', ' ')}`,
+        subject: `${subjectTag} Ticket ${parsed.data.status.replace('_', ' ')}`,
         eyebrow: 'Ticket update',
         reference: refLabel,
         paragraphs: [
@@ -335,6 +346,7 @@ export async function updateTicketStatusAction(
           ...statusNote,
         ],
         action: { label: 'View ticket', path: `/tickets/${ticket.id}` },
+        orgId: mail.orgId,
         template: 'ticket-status',
         entityType: 'ticket',
         entityId: ticket.id,
@@ -346,7 +358,7 @@ export async function updateTicketStatusAction(
       if (assignee && assignee.id !== session.id && assignee.id !== ticket.created_by) {
         await sendPortalEmail({
           to: [{ email: assignee.email, name: assignee.name }],
-          subject: `[CQST/${refLabel}] Ticket assigned to you`,
+          subject: `${subjectTag} Ticket assigned to you`,
           eyebrow: 'Ticket assignment',
           reference: refLabel,
           paragraphs: [
@@ -355,6 +367,7 @@ export async function updateTicketStatusAction(
             ...statusNote,
           ],
           action: { label: 'View ticket', path: `/tickets/${ticket.id}` },
+          orgId: mail.orgId,
           template: 'ticket-assigned',
           entityType: 'ticket',
           entityId: ticket.id,
@@ -410,6 +423,10 @@ export async function addTicketCommentAction(
   // internal note never leaves the staff side.
   try {
     const refLabel = ticket.ref ?? ticket.id
+    const mail = await actionEmailOrg({
+      orgId: (await ticketOrgId(supabase, ticket.id)) ?? session.orgId,
+    })
+    const subjectTag = actionSubjectTag(mail.org, refLabel)
 
     if (ticket.created_by === session.id) {
       const assignee = await profileRecipient(ticket.assigned_to)
@@ -418,7 +435,7 @@ export async function addTicketCommentAction(
           assignee && assignee.id !== session.id
             ? [{ email: assignee.email, name: assignee.name }]
             : [],
-        subject: `[CQST/${refLabel}] New comment on ticket: ${ticket.subject}`,
+        subject: `${subjectTag} New comment on ticket: ${ticket.subject}`,
         eyebrow: 'Ticket comment',
         reference: refLabel,
         paragraphs: [
@@ -426,6 +443,7 @@ export async function addTicketCommentAction(
           `Comment: ${excerpt(parsed.data.body)}`,
         ],
         action: { label: 'View ticket', path: `/tickets/${ticket.id}` },
+        orgId: mail.orgId,
         template: 'ticket-comment',
         entityType: 'ticket',
         entityId: ticket.id,
@@ -434,14 +452,15 @@ export async function addTicketCommentAction(
       const creator = await profileRecipient(ticket.created_by)
       await sendPortalEmail({
         to: creator ? [{ email: creator.email, name: creator.name }] : [],
-        subject: `[CQST/${refLabel}] New comment on your ticket: ${ticket.subject}`,
+        subject: `${subjectTag} New comment on your ticket: ${ticket.subject}`,
         eyebrow: 'Ticket comment',
         reference: refLabel,
         paragraphs: [
-          'The CQST office added a comment to your ticket.',
+          `${mail.officeSentenceLabel} added a comment to your ticket.`,
           `Comment: ${excerpt(parsed.data.body)}`,
         ],
         action: { label: 'View ticket', path: `/tickets/${ticket.id}` },
+        orgId: mail.orgId,
         template: 'ticket-comment',
         entityType: 'ticket',
         entityId: ticket.id,

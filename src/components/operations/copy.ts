@@ -12,12 +12,12 @@ export const operationsCopy = {
   freeze: {
     title: 'Leave freeze windows',
     description:
-      'Freeze leave submission for one person, one research group or the whole centre. A freeze makes the record read-only until it is lifted or a grace window ends.',
+      'Freeze leave submission for one person, one research group or the whole organisation. A freeze makes the record read-only until it is lifted or a grace window ends.',
     formTitle: 'Set a freeze',
     scope: 'Applies to',
     scopeIndividual: 'One person',
     scopeGroup: 'One research group',
-    scopeOrg: 'Whole centre (CQST)',
+    scopeOrg: 'Whole organisation',
     person: 'Person',
     group: 'Research group',
     endsAt: 'Frozen until',
@@ -223,7 +223,7 @@ export const orgCopy = {
   eyebrow: 'Administration / Seats',
   title: 'Seats and organisation',
   description:
-    'CQST holds one office seat and one chair seat. Changing a holder is a seat transfer: the record moves to the new holder, the previous tenure is closed, and the holder history is kept.',
+    'The organisation holds one office seat and one chair seat. Changing a holder is a seat transfer: the record moves to the new holder, the previous tenure is closed, and the holder history is kept.',
   backToAdmin: 'Administration',
   boundary:
     'A seat transfer does not create an account, change a password, or change anybody’s address. It does not configure a mailbox. The seat is authority; the person is a holder.',
@@ -252,7 +252,7 @@ export const orgCopy = {
   officeTransferNote:
     'The office seat may be transferred by the office or the chair of this org.',
   chairTransferNote:
-    'The chair seat may be transferred by the current chair. The incoming chair must be an active professor and member of CQST.',
+    'The chair seat may be transferred by the current chair. The incoming chair must be an active professor and member of this organisation.',
   historyTitle: 'Holder history',
   historyColumns: {
     role: 'Seat',

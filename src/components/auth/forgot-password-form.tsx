@@ -109,8 +109,7 @@ export function ForgotPasswordForm() {
       </Button>
 
       <p className="border-t border-line pt-4 text-[12px] leading-relaxed text-ink-400">
-        Reset requests are rate-limited. If nothing arrives, contact the CQST
-        office.
+        Reset requests are rate-limited. If nothing arrives, contact the office.
       </p>
 
       <Link

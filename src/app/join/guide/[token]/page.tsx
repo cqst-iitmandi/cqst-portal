@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { BrandHeader } from '@/components/layout/brand-header'
 import { GUIDE_COPY } from '@/components/onboarding/copy'
 import { GuideDecision } from '@/components/onboarding/guide-decision'
+import { orgBranding } from '@/lib/branding'
 import { affiliationLabel, roleLabel } from '@/lib/onboarding'
 import { createAdminClient } from '@/lib/supabase/server'
 import { guideTokenOpen } from '@/server/services/onboarding-admin-policy'
@@ -108,6 +109,12 @@ export default async function GuideDecisionPage({
   }
 
   const open = application.status === 'guide_pending' && !application.guide_approved_at
+  // The application names the org it belongs to; brand the page from that row,
+  // never from a compiled-in tenant.
+  const org = orgBranding({ code: application.affiliation })
+  const orgLabel = application.affiliation
+    ? affiliationLabel(application.affiliation).split(' — ')[0]
+    : org.shortName
 
   return (
     <div className="min-h-dvh bg-paper">
@@ -115,13 +122,13 @@ export default async function GuideDecisionPage({
         <BrandHeader />
 
         <main className="mt-10 sm:mt-14">
-          <p className="text-stamp text-gold-700">CQST Portal</p>
+          <p className="text-stamp text-gold-700">{orgLabel} Portal</p>
           <h1 className="mt-3 font-display text-[28px] leading-tight text-ink">
             {GUIDE_COPY.title}
           </h1>
           <p className="mt-2 text-[13px] leading-relaxed text-ink-500">
             You have been named as the guide for this application. Approving it sends the
-            application to the CQST office; rejecting it closes the application.
+            application to the {orgLabel} office; rejecting it closes the application.
           </p>
 
           <div className="mt-8 rounded-sm border border-line bg-surface p-5 sm:p-6">
@@ -188,7 +195,7 @@ export default async function GuideDecisionPage({
                   href="/"
                   className="mt-4 inline-block text-[13px] font-medium text-ink underline decoration-gold underline-offset-4"
                 >
-                  CQST Portal
+                  {orgLabel} Portal
                 </Link>
               </div>
             )}

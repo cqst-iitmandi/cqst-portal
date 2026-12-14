@@ -20,6 +20,8 @@ export interface MeetingInvitationEmailProps {
   /** RSVP / details page. Defaults to the portal root when omitted. */
   actionUrl?: string
   portalUrl?: string
+  /** Active org for the letterhead; neutral "Portal" when omitted. */
+  orgCode?: string | null
 }
 
 /**
@@ -37,6 +39,7 @@ export function MeetingInvitationEmail({
   joinUrl,
   actionUrl,
   portalUrl = PORTAL_URL,
+  orgCode,
 }: MeetingInvitationEmailProps) {
   const target = actionUrl ?? joinUrl ?? portalUrl
 
@@ -46,13 +49,14 @@ export function MeetingInvitationEmail({
       eyebrow="Meeting invitation"
       heading={title}
       reference={reference}
+      orgCode={orgCode}
       portalUrl={portalUrl}
     >
       <p style={emailStyles.paragraph}>Dear colleague,</p>
       <p style={emailStyles.paragraph}>
-        <strong style={emailStyles.strong}>{calledByName}</strong> has called a CQST
-        meeting and you are invited. Please record your response in the portal so the
-        office has an accurate attendance list.
+        <strong style={emailStyles.strong}>{calledByName}</strong> has called a meeting
+        and you are invited. Please record your response in the portal so the office has an
+        accurate attendance list.
       </p>
 
       <DataTable
@@ -88,9 +92,10 @@ export const preview: MeetingInvitationEmailProps = {
   calledByName: 'Prof. Meera Iyer, Chairperson',
   startsAt: 'Tue 19 Jan 2027, 15:00 IST',
   endsAt: 'Tue 19 Jan 2027, 16:00 IST',
-  location: 'CQST Conference Room, IIT Mandi',
+  location: 'Conference Room, IIT Mandi',
   agenda:
     '1. Progress reports from each group.\n2. Equipment purchase status.\n3. Conference travel approvals for the spring semester.',
   actionUrl: `${PORTAL_URL}/meetings/CQST-MTG-2027-0007`,
   portalUrl: `${PORTAL_URL}/meetings/CQST-MTG-2027-0007`,
+  orgCode: 'CQST',
 }

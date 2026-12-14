@@ -151,7 +151,7 @@ export function ProfileForm(props: ProfileFormProps) {
       {disabled ? (
         <p className="flex items-start gap-2 border-l-2 border-warning bg-warning-soft/40 px-3 py-2 text-[12px] leading-relaxed text-ink">
           <Lock aria-hidden="true" strokeWidth={1.75} className="mt-px size-3.5 shrink-0" />
-          Personal details are read-only while your account is not active. Contact the CQST
+          Personal details are read-only while your account is not active. Contact the
           office to make a correction.
         </p>
       ) : null}

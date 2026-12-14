@@ -29,7 +29,7 @@ export class NotConfiguredError extends Error {
   constructor(adapter: string) {
     super(
       `Email adapter "${adapter}" is not implemented. It is reserved for the domain upgrade: ` +
-        'Resend and Postmark require a verified sending domain, which CQST does not own yet. ' +
+        'Resend and Postmark require a verified sending domain, which this deployment does not own yet. ' +
         'The launch transport is Gmail — set EMAIL_PROVIDER=gmail and configure ' +
         'GMAIL_USER / GMAIL_APP_PASSWORD.',
     )

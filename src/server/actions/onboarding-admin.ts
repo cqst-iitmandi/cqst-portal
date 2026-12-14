@@ -53,6 +53,7 @@ import type {
   ProfileStatus,
   TablesInsert,
 } from '@/types/database'
+import { actionEmailOrg, actionSubjectTag } from './email-org'
 
 /**
  * Office decisions on the public onboarding intake.
@@ -209,11 +210,6 @@ function todayISO(): string {
 
 function applicationRef(row: OnboardingApplicationRow): string {
   return row.ref ?? row.id.slice(0, 8)
-}
-
-/** `CQST/APP/2026/0001` is already a full tag; older rows may be a bare number. */
-function subjectTag(ref: string): string {
-  return ref.startsWith('CQST/') ? `[${ref}]` : `[CQST/APP/${ref}]`
 }
 
 /** A name in a subject header must not carry line breaks. */
@@ -419,28 +415,33 @@ async function sendApplicantWelcome(args: {
   name: string
   ref: string
   link: string
+  orgId: string | null
 }): Promise<void> {
   const { email, name, ref, link } = args
+  const mail = await actionEmailOrg({ orgId: args.orgId })
+  const subject = `${actionSubjectTag(mail.org, ref)} Your ${mail.portalLabel} account`
   const bodyHtml =
     `<p>Hello ${escapeHtml(name)},</p>` +
     `<p>Your application <strong>${escapeHtml(ref)}</strong> has been approved. ` +
-    `Your CQST Portal account uses <strong>${escapeHtml(email)}</strong>.</p>` +
+    `Your ${escapeHtml(mail.portalLabel)} account uses <strong>${escapeHtml(email)}</strong>.</p>` +
     `<p>Choose a password with the single-use link below. If it has expired, ` +
-    `open the portal and request a reset, or ask the CQST office.</p>`
+    `open the portal and request a reset, or ask ${escapeHtml(mail.officeLabel)}.</p>`
 
   await getEmailProvider().send({
     to: [{ email, name }],
-    subject: `${subjectTag(ref)} Your CQST Portal account`,
+    subject,
     text:
       `Hello ${name},\n\n` +
       `Your application ${ref} has been approved.\n` +
-      `Your CQST Portal account uses ${email}.\n\n` +
+      `Your ${mail.portalLabel} account uses ${email}.\n\n` +
       `Choose a password with this single-use link:\n${link}\n\n` +
       `If the link has expired, open the portal and request a reset.\n\n` +
       portalAccessText(),
     html: brandedEmail(bodyHtml, {
       eyebrow: 'Application approved',
       action: { label: 'Choose a password', url: link },
+      ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+      ...(mail.org.name ? { orgName: mail.org.name } : {}),
     }),
   })
 }
@@ -450,27 +451,31 @@ async function sendApplicantRejection(args: {
   name: string
   ref: string
   note: string
+  orgId: string | null
 }): Promise<void> {
   const { email, name, ref, note } = args
+  const mail = await actionEmailOrg({ orgId: args.orgId })
   const bodyHtml =
     `<p>Hello ${escapeHtml(name)},</p>` +
     `<p>Your application <strong>${escapeHtml(ref)}</strong> was reviewed and ` +
     `could not be approved at this time.</p>` +
     `<p><strong>Recorded reason:</strong><br>${escapeHtml(note).replace(/\r?\n/g, '<br>')}</p>` +
-    `<p>If you think this is a mistake, contact the CQST office with the reference above.</p>`
+    `<p>If you think this is a mistake, contact ${escapeHtml(mail.officeLabel)} with the reference above.</p>`
 
   await getEmailProvider().send({
     to: [{ email, name }],
-    subject: `${subjectTag(ref)} Your application was not approved`,
+    subject: `${actionSubjectTag(mail.org, ref)} Your application was not approved`,
     text:
       `Hello ${name},\n\n` +
       `Your application ${ref} was reviewed and could not be approved at this time.\n\n` +
       `Recorded reason: ${note}\n\n` +
-      `If you think this is a mistake, contact the CQST office with the reference above.\n\n` +
+      `If you think this is a mistake, contact ${mail.officeLabel} with the reference above.\n\n` +
       portalAccessText(),
     html: brandedEmail(bodyHtml, {
       eyebrow: 'Application not approved',
       action: { label: 'Open the portal', url: `${env.appUrl}/login` },
+      ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+      ...(mail.org.name ? { orgName: mail.org.name } : {}),
     }),
   })
 }
@@ -481,11 +486,13 @@ async function sendGuideWelcome(args: {
   memberName: string
   memberRole: string
   ref: string
+  orgId: string | null
 }): Promise<void> {
   const { email, name, memberName, memberRole, ref } = args
+  const mail = await actionEmailOrg({ orgId: args.orgId })
   const bodyHtml =
     `<p>Hello ${escapeHtml(name)},</p>` +
-    `<p><strong>${escapeHtml(memberName)}</strong> has joined CQST as ` +
+    `<p><strong>${escapeHtml(memberName)}</strong> has joined ${escapeHtml(mail.orgLabel)} as ` +
     `${escapeHtml(memberRole)} and is recorded with you as their guide ` +
     `(application <strong>${escapeHtml(ref)}</strong>).</p>` +
     `<p>Their profile is now in your advisee list. Guide requests and committee ` +
@@ -493,16 +500,18 @@ async function sendGuideWelcome(args: {
 
   await getEmailProvider().send({
     to: [{ email, name }],
-    subject: `${subjectTag(ref)} New advisee: ${subjectSafe(memberName)}`,
+    subject: `${actionSubjectTag(mail.org, ref)} New advisee: ${subjectSafe(memberName)}`,
     text:
       `Hello ${name},\n\n` +
-      `${memberName} has joined CQST as ${memberRole} and is recorded with you as their guide ` +
+      `${memberName} has joined ${mail.orgLabel} as ${memberRole} and is recorded with you as their guide ` +
       `(application ${ref}).\n\n` +
       `Their profile is now in your advisee list.\n\n` +
       portalAccessText(),
     html: brandedEmail(bodyHtml, {
       eyebrow: 'New advisee',
       action: { label: 'Open advisees', url: `${env.appUrl}/admin/advisees` },
+      ...(mail.org.code ? { orgCode: mail.org.code } : {}),
+      ...(mail.org.name ? { orgName: mail.org.name } : {}),
     }),
   })
 }
@@ -1322,6 +1331,7 @@ export async function approveOnboardingApplication(
           name: row.full_name,
           ref,
           link,
+          orgId: row.org_id,
         })
       } catch {
         mailWarning = 'The account was created, but the welcome email could not be sent.'
@@ -1343,6 +1353,7 @@ export async function approveOnboardingApplication(
             memberName: row.full_name,
             memberRole: roleLabel(row.role_key),
             ref,
+            orgId: row.org_id ?? orgId,
           })
         }
       } catch {
@@ -1460,6 +1471,7 @@ export async function rejectOnboardingApplication(
       name: row.full_name,
       ref: applicationRef(row),
       note,
+      orgId: row.org_id,
     })
   } catch {
     mailWarning = 'The rejection was recorded, but the email could not be sent.'

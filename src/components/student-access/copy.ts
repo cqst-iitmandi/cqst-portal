@@ -17,7 +17,7 @@ export const STUDENT_ACCESS_COPY = {
     eyebrow: 'Student access',
     title: 'My MTP & internship',
     description:
-      'The assignment recorded for you by the CQST office. It is read-only here; the office records, extends and ends it. Your portal access is exactly this record.',
+      'The assignment recorded for you by the office. It is read-only here; the office records, extends and ends it. Your portal access is exactly this record.',
     currentTitle: 'Current assignment',
     upcomingTitle: 'Starting soon',
     pastTitle: 'Earlier assignments',
@@ -25,7 +25,7 @@ export const STUDENT_ACCESS_COPY = {
     noLiveAssignment: 'No live assignment is recorded for your account.',
     emptyTitle: 'No assignment recorded',
     emptyDescription:
-      'The CQST office records the MTP or internship that opens the portal. Contact the office if this is unexpected.',
+      'The office records the MTP or internship that opens the portal. Contact the office if this is unexpected.',
     officeNote:
       'Access ends on the assignment end date. The account and its records are kept; nothing is deleted.',
     manageLink: 'Office: student access',
@@ -70,7 +70,7 @@ export function supervisionSummary(
  */
 export function accessEndsMessage(endsOn: string | null, today: string): string {
   if (endsOn === null) {
-    return 'Access is open-ended; the CQST office will confirm an end date.'
+    return 'Access is open-ended; the office will confirm an end date.'
   }
 
   if (endsOn < today) {

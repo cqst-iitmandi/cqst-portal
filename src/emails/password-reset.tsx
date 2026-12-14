@@ -5,12 +5,15 @@ import {
   PORTAL_URL,
   emailStyles,
 } from './components'
+import { orgBranding, orgPortalLabel } from '@/lib/branding'
 
 export interface PasswordResetEmailProps {
   name?: string
   resetUrl: string
   expiresAt: string
   portalUrl?: string
+  /** Active org for the letterhead and copy; neutral "Portal" when omitted. */
+  orgCode?: string | null
 }
 
 /**
@@ -22,12 +25,16 @@ export function PasswordResetEmail({
   resetUrl,
   expiresAt,
   portalUrl,
+  orgCode,
 }: PasswordResetEmailProps) {
+  const org = orgBranding(orgCode)
+  const portalLabel = orgPortalLabel(orgCode)
   return (
     <EmailShell
-      previewText="Use the single-use link to choose a new CQST Portal password."
+      previewText={`Use the single-use link to choose a new ${portalLabel} password.`}
       eyebrow="Password reset"
-      heading="Reset your CQST Portal password"
+      heading={`Reset your ${portalLabel} password`}
+      orgCode={orgCode}
       portalUrl={portalUrl}
     >
       <p style={emailStyles.paragraph}>{name ? `Dear ${name},` : 'Hello,'}</p>
@@ -45,8 +52,8 @@ export function PasswordResetEmail({
         and the link can be ignored.
       </p>
       <p style={emailStyles.small}>
-        CQST will never ask you to send a password, an app password or a one-time code by
-        email.
+        {org.code ? org.shortName : 'The portal'} will never ask you to send a password, an
+        app password or a one-time code by email.
       </p>
     </EmailShell>
   )
@@ -59,4 +66,5 @@ export const preview: PasswordResetEmailProps = {
   resetUrl: `${PORTAL_URL}/reset-password?token=preview-token`,
   expiresAt: '09 Dec 2026, 15:02 IST',
   portalUrl: `${PORTAL_URL}/login`,
+  orgCode: 'CQST',
 }

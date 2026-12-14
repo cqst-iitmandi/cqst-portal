@@ -27,6 +27,8 @@ import {
   type BookingWindow,
 } from '@/server/services/booking-policy'
 
+import { actionEmailOrg, actionSubjectTag } from './email-org'
+
 /**
  * Hall booking mutations.
  *
@@ -156,7 +158,7 @@ export async function createBooking(formData: FormData): Promise<CreateBookingRe
 
   const { data: room } = await supabase
     .from('rooms')
-    .select('id, name, buffer_minutes, active')
+    .select('id, name, buffer_minutes, active, org_id')
     .eq('id', parsed.data.roomId)
     .maybeSingle()
 
@@ -301,7 +303,7 @@ export async function createBooking(formData: FormData): Promise<CreateBookingRe
   // so a clash on any occurrence rolls every row back. The old loop inserted
   // the parent first and silently ignored child conflicts.
   const insertSeries = (status: 'requested' | 'confirmed') =>
-    supabase.from('hall_bookings').insert(buildRows(status)).select('id, ref')
+    supabase.from('hall_bookings').insert(buildRows(status)).select('id, ref, org_id')
 
   let { data: inserted, error } = await insertSeries(
     autoConfirmed ? 'confirmed' : 'requested',
@@ -353,19 +355,23 @@ export async function createBooking(formData: FormData): Promise<CreateBookingRe
       occurrences.length > 1 && first && last
         ? ` The series has ${occurrences.length} occurrences, from ${bookingDay(first.startsAt)} to ${bookingDay(last.startsAt)}.`
         : ''
+    // The booking and its room both carry the org; the row is authoritative.
+    const mail = await actionEmailOrg({
+      orgId: parent?.org_id ?? room.org_id ?? session.orgId,
+    })
+    const subjectTag = actionSubjectTag(mail.org, refLabel)
 
     if (confirmed) {
       await sendPortalEmail({
         to: requester ? [{ email: requester.email, name: requester.name }] : [],
-        subject: refLabel
-          ? `[CQST/${refLabel}] Hall booking confirmed`
-          : '[CQST] Hall booking confirmed',
+        subject: `${subjectTag} Hall booking confirmed`,
         eyebrow: 'Hall booking',
         reference: refLabel,
         paragraphs: [
           `"${parsed.data.title}" in ${room.name} is confirmed for ${when}.${seriesNote}`,
         ],
         action: { label: 'View booking', path: '/bookings' },
+        orgId: mail.orgId,
         template: 'booking-confirmed',
         entityType: 'hall_booking',
         entityId: parent?.id ?? parentId,
@@ -377,16 +383,15 @@ export async function createBooking(formData: FormData): Promise<CreateBookingRe
           email: recipient.email,
           name: recipient.name,
         })),
-        subject: refLabel
-          ? `[CQST/${refLabel}] Hall booking awaiting a decision`
-          : '[CQST] Hall booking awaiting a decision',
+        subject: `${subjectTag} Hall booking awaiting a decision`,
         eyebrow: 'Hall booking',
         reference: refLabel,
         paragraphs: [
-          `${requester?.name ?? 'A CQST member'} requested "${parsed.data.title}" in ${room.name} for ${when}.${seriesNote}`,
+          `${requester?.name ?? `A ${mail.memberLabel}`} requested "${parsed.data.title}" in ${room.name} for ${when}.${seriesNote}`,
           'It is waiting for a decision in the bookings queue.',
         ],
         action: { label: 'Open bookings', path: '/bookings' },
+        orgId: mail.orgId,
         template: 'booking-requested',
         entityType: 'hall_booking',
         entityId: parent?.id ?? parentId,
@@ -526,12 +531,11 @@ export async function decideBooking(
     const requester = await profileRecipient(booking.requested_by)
     const refLabel = booking.ref
     const when = `${bookingDay(booking.starts_at)} · ${bookingTimeRange(booking.starts_at, booking.ends_at)} IST`
+    const mail = await actionEmailOrg({ orgId: booking.org_id ?? session.orgId })
 
     await sendPortalEmail({
       to: requester ? [{ email: requester.email, name: requester.name }] : [],
-      subject: refLabel
-        ? `[CQST/${refLabel}] Hall booking ${decision}`
-        : `[CQST] Hall booking ${decision}`,
+      subject: `${actionSubjectTag(mail.org, refLabel)} Hall booking ${decision}`,
       eyebrow: 'Hall booking',
       reference: refLabel,
       paragraphs: [
@@ -539,6 +543,7 @@ export async function decideBooking(
         ...(trimmed ? [`Decision note: ${trimmed}`] : []),
       ],
       action: { label: 'View booking', path: `/bookings/${seriesId}` },
+      orgId: mail.orgId,
       template: 'booking-decision',
       entityType: 'hall_booking',
       entityId: booking.id,
@@ -670,6 +675,8 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
   try {
     const refLabel = booking.ref
     const when = `${bookingDay(booking.starts_at)} · ${bookingTimeRange(booking.starts_at, booking.ends_at)} IST`
+    const mail = await actionEmailOrg({ orgId: booking.org_id ?? session.orgId })
+    const subjectTag = actionSubjectTag(mail.org, refLabel)
 
     if (booking.requested_by === session.id) {
       // The requester withdrew it; the office should release the slot.
@@ -679,13 +686,12 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
           email: recipient.email,
           name: recipient.name,
         })),
-        subject: refLabel
-          ? `[CQST/${refLabel}] Hall booking withdrawn`
-          : '[CQST] Hall booking withdrawn',
+        subject: `${subjectTag} Hall booking withdrawn`,
         eyebrow: 'Hall booking',
         reference: refLabel,
         paragraphs: [`"${booking.title}" for ${when} was withdrawn by the requester.`],
         action: { label: 'Open bookings', path: '/bookings' },
+        orgId: mail.orgId,
         template: 'booking-withdrawn',
         entityType: 'hall_booking',
         entityId: booking.id,
@@ -694,13 +700,12 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
       const requester = await profileRecipient(booking.requested_by)
       await sendPortalEmail({
         to: requester ? [{ email: requester.email, name: requester.name }] : [],
-        subject: refLabel
-          ? `[CQST/${refLabel}] Hall booking cancelled`
-          : '[CQST] Hall booking cancelled',
+        subject: `${subjectTag} Hall booking cancelled`,
         eyebrow: 'Hall booking',
         reference: refLabel,
         paragraphs: [`"${booking.title}" for ${when} was cancelled by the office.`],
         action: { label: 'Open bookings', path: '/bookings' },
+        orgId: mail.orgId,
         template: 'booking-cancelled',
         entityType: 'hall_booking',
         entityId: booking.id,
@@ -741,15 +746,14 @@ export async function cancelBooking(id: string): Promise<BookingActionResult> {
       const people = await profileRecipients(adjacentIds)
       await sendPortalEmail({
         to: people.map((person) => ({ email: person.email, name: person.name })),
-        subject: refLabel
-          ? `[CQST/${refLabel}] A nearby hall booking was cancelled`
-          : '[CQST] A nearby hall booking was cancelled',
+        subject: `${subjectTag} A nearby hall booking was cancelled`,
         eyebrow: 'Hall booking',
         reference: refLabel,
         paragraphs: [
           `"${booking.title}" for ${when} was cancelled. The room may now be free for your adjacent booking.`,
         ],
         action: { label: 'Review your booking', path: '/bookings' },
+        orgId: mail.orgId,
         template: 'booking-adjacent-released',
         entityType: 'hall_booking',
         entityId: booking.id,
@@ -845,7 +849,7 @@ export async function inviteOutsiderToBookingAction(
   const supabase = await createClient()
   const { data: booking } = await supabase
     .from('hall_bookings')
-    .select('id, ref, title, starts_at, ends_at, requested_by, status')
+    .select('id, ref, title, starts_at, ends_at, requested_by, status, org_id')
     .eq('id', parsed.data.bookingId)
     .maybeSingle()
 
@@ -916,11 +920,14 @@ export async function inviteOutsiderToBookingAction(
     const { queueAndSendEmail } = await import('@/server/email/queue')
     const { env } = await import('@/lib/env')
 
+    // The guest has no session; the invitation belongs to the booking's org.
+    const mail = await actionEmailOrg({ orgId: booking.org_id ?? session.orgId })
+
     const gcal = googleCalendarUrl({
       title: booking.title,
       startsAt: booking.starts_at,
       endsAt: booking.ends_at,
-      location: 'CQST, IIT Mandi',
+      location: mail.signOff,
     })
     const includeQr = parsed.data.inviteRole === 'outsider' || parsed.data.inviteRole === 'viewer'
     const checkinUrl = includeQr
@@ -940,14 +947,13 @@ export async function inviteOutsiderToBookingAction(
 
     await queueAndSendEmail({
       to: [{ email: parsed.data.guestEmail, name: parsed.data.guestName }],
-      subject: booking.ref
-        ? `[CQST/${booking.ref} Booking Invite] ${singleLine(booking.title)}`
-        : `[CQST Booking Invite] ${singleLine(booking.title)}`,
+      subject: `${actionSubjectTag(mail.org, booking.ref)} Booking invitation: ${singleLine(booking.title)}`,
       template: 'booking-invite',
       entityType: 'hall_booking',
       entityId: booking.id,
-      text: `Hello ${parsed.data.guestName},\n\nYou are invited to ${booking.title}.\nWhen: ${bookingDay(booking.starts_at)} · ${bookingTimeRange(booking.starts_at, booking.ends_at)} IST\n${booking.ref ? `Reference: ${booking.ref}\n` : ''}Google Calendar: ${gcal}${checkinUrl ? `\nCheck-in ticket: ${checkinUrl}` : ''}\n\nOpen the CQST Portal: ${env.appUrl}/bookings/${booking.id}`,
-      html: `<p>Hello ${guestName},</p><p>You are invited to <strong>${title}</strong>.</p><p>${when}</p>${booking.ref ? `<p>Reference: ${escapeHtml(booking.ref)}</p>` : ''}<p><a href="${gcalHref}">Block on Google Calendar</a></p>${checkinHref ? `<p><a href="${checkinHref}">Open your QR ticket</a></p>` : ''}${qrDataUrl ? `<p><img src="${qrDataUrl}" alt="QR Ticket" width="180" height="180" /></p>` : ''}<p><a href="${escapeHtml(`${env.appUrl}/bookings/${booking.id}`)}">Open in CQST Portal</a></p>`,
+      orgId: mail.orgId,
+      text: `Hello ${parsed.data.guestName},\n\nYou are invited to ${booking.title}.\nWhen: ${bookingDay(booking.starts_at)} · ${bookingTimeRange(booking.starts_at, booking.ends_at)} IST\n${booking.ref ? `Reference: ${booking.ref}\n` : ''}Google Calendar: ${gcal}${checkinUrl ? `\nCheck-in ticket: ${checkinUrl}` : ''}\n\nOpen the ${mail.portalLabel}: ${env.appUrl}/bookings/${booking.id}`,
+      html: `<p>Hello ${guestName},</p><p>You are invited to <strong>${title}</strong>.</p><p>${when}</p>${booking.ref ? `<p>Reference: ${escapeHtml(booking.ref)}</p>` : ''}<p><a href="${gcalHref}">Block on Google Calendar</a></p>${checkinHref ? `<p><a href="${checkinHref}">Open your QR ticket</a></p>` : ''}${qrDataUrl ? `<p><img src="${qrDataUrl}" alt="QR Ticket" width="180" height="180" /></p>` : ''}<p><a href="${escapeHtml(`${env.appUrl}/bookings/${booking.id}`)}">Open in the ${escapeHtml(mail.portalLabel)}</a></p>`,
     })
   } catch {
     // Email is best-effort; the invite row and token already exist.

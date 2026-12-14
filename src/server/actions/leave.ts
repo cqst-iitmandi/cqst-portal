@@ -17,6 +17,7 @@ import {
   sendPortalEmail,
 } from '@/server/email/notify'
 import { notifyUsersPush } from '@/server/push/send'
+import { actionEmailOrg, actionSubjectTag } from './email-org'
 import {
   academicYearFor,
   leaveRequestSchema,
@@ -519,7 +520,7 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
   const { data: draft, error: draftError } = await supabase
     .from('leave_requests')
     .insert(draftPayload)
-    .select('id, ref')
+    .select('id, ref, org_id')
     .single()
 
   if (draftError || !draft) {
@@ -600,19 +601,23 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     const applicant = await profileRecipient(applicantId)
     const refLabel = draft.ref ?? draft.id
     const tail = refTail(draft.ref, draft.id)
+    // The message is about this request, so it carries the request's org, not
+    // whatever org the caller happens to be acting in.
+    const mail = await actionEmailOrg({ orgId: draft.org_id ?? session.orgId })
+    const subjectTag = actionSubjectTag(mail.org, refLabel)
 
     if (applicant) {
       await sendPortalEmail({
         to: [{ email: applicant.email, name: applicant.name }],
-        subject: `[${refLabel}] Leave request submitted`,
+        subject: `${subjectTag} Leave request submitted`,
         eyebrow: 'Leave request',
         reference: refLabel,
         paragraphs: [
           `Your leave request for ${parsed.data.startsOn} to ${parsed.data.endsOn} has been submitted for review.`,
-          ...(isProxy ? ['The CQST office raised this request on your behalf.'] : []),
+          ...(isProxy ? [`This request was raised on your behalf by ${mail.officeLabel}.`] : []),
         ],
         action: { label: 'View request', path: `/leave/${tail}` },
-        orgCode: session.orgCode,
+        orgId: mail.orgId,
         template: 'leave-submitted',
         entityType: 'leave_request',
         entityId: draft.id,
@@ -627,15 +632,15 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
           email: recipient.email,
           name: recipient.name,
         })),
-      subject: `[${refLabel}] Leave request awaiting your recommendation`,
+      subject: `${subjectTag} Leave request awaiting your recommendation`,
       eyebrow: 'Leave approval',
       reference: refLabel,
       paragraphs: [
-        `${applicant?.name ?? 'A CQST member'} submitted a leave request for ${parsed.data.startsOn} to ${parsed.data.endsOn}.`,
+        `${applicant?.name ?? `A ${mail.memberLabel}`} submitted a leave request for ${parsed.data.startsOn} to ${parsed.data.endsOn}.`,
         'It is waiting for a decision in the approvals queue.',
       ],
       action: { label: 'Open approvals', path: '/approvals' },
-      orgCode: session.orgCode,
+      orgId: mail.orgId,
       template: 'leave-approval',
       entityType: 'leave_request',
       entityId: draft.id,
@@ -651,15 +656,15 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     if (taSupervisor && taSupervisor.id !== session.id) {
       await sendPortalEmail({
         to: [{ email: taSupervisor.email, name: taSupervisor.name }],
-        subject: `[${refLabel}] TA concurrence requested`,
+        subject: `${subjectTag} TA concurrence requested`,
         eyebrow: 'TA concurrence',
         reference: refLabel,
         paragraphs: [
-          `${applicant?.name ?? 'A CQST member'} holds a TA duty during the leave requested for ${parsed.data.startsOn} to ${parsed.data.endsOn}.`,
+          `${applicant?.name ?? `A ${mail.memberLabel}`} holds a TA duty during the leave requested for ${parsed.data.startsOn} to ${parsed.data.endsOn}.`,
           'Open the record to record concurrence or an objection. This does not replace the guide/PI or Chairperson decision.',
         ],
         action: { label: 'Open request', path: `/leave/${tail}` },
-        orgCode: session.orgCode,
+        orgId: mail.orgId,
         template: 'leave-approval',
         entityType: 'leave_request',
         entityId: draft.id,
@@ -709,7 +714,7 @@ export async function resubmitLeave(
   const { data: request } = await supabase
     .from('leave_requests')
     .select(
-      'id, ref, applicant_id, raised_by, on_behalf_of, status, attempt, leave_type, total_days, academic_year, emergency_exception, emergency_reason',
+      'id, ref, org_id, applicant_id, raised_by, on_behalf_of, status, attempt, leave_type, total_days, academic_year, emergency_exception, emergency_reason',
     )
     .eq('id', requestId)
     .maybeSingle()
@@ -857,18 +862,20 @@ export async function resubmitLeave(
   // Best-effort confirmation to the applicant, and the stage-1 approver's queue.
   try {
     const applicant = await profileRecipient(applicantId)
+    const mail = await actionEmailOrg({ orgId: request.org_id ?? session.orgId })
+    const subjectTag = actionSubjectTag(mail.org, refLabel)
 
     if (applicant) {
       await sendPortalEmail({
         to: [{ email: applicant.email, name: applicant.name }],
-        subject: `[${refLabel}] Leave request resubmitted`,
+        subject: `${subjectTag} Leave request resubmitted`,
         eyebrow: 'Leave request',
         reference: refLabel,
         paragraphs: [
           `Your corrected leave request for ${parsed.data.startsOn} to ${parsed.data.endsOn} has been resubmitted for review.`,
         ],
         action: { label: 'View request', path: `/leave/${tail}` },
-        orgCode: session.orgCode,
+        orgId: mail.orgId,
         template: 'leave-resubmitted',
         entityType: 'leave_request',
         entityId: request.id,
@@ -883,15 +890,15 @@ export async function resubmitLeave(
           email: recipient.email,
           name: recipient.name,
         })),
-      subject: `[${refLabel}] Leave request awaiting your recommendation`,
+      subject: `${subjectTag} Leave request awaiting your recommendation`,
       eyebrow: 'Leave approval',
       reference: refLabel,
       paragraphs: [
-        `${applicant?.name ?? 'A CQST member'} corrected and resubmitted a leave request for ${parsed.data.startsOn} to ${parsed.data.endsOn}.`,
+        `${applicant?.name ?? `A ${mail.memberLabel}`} corrected and resubmitted a leave request for ${parsed.data.startsOn} to ${parsed.data.endsOn}.`,
         'It is waiting for a decision in the approvals queue.',
       ],
       action: { label: 'Open approvals', path: '/approvals' },
-      orgCode: session.orgCode,
+      orgId: mail.orgId,
       template: 'leave-approval',
       entityType: 'leave_request',
       entityId: request.id,
@@ -947,7 +954,7 @@ export async function decideLeave(
 
   const { data: request } = await supabase
     .from('leave_requests')
-    .select('id, ref, applicant_id, status, current_stage, attempt, emergency_exception')
+    .select('id, ref, org_id, applicant_id, status, current_stage, attempt, emergency_exception')
     .eq('id', input.requestId)
     .maybeSingle()
 
@@ -1053,6 +1060,8 @@ export async function decideLeave(
   try {
     const applicant = await profileRecipient(request.applicant_id)
     const refLabel = request.ref ?? request.id
+    const mail = await actionEmailOrg({ orgId: request.org_id ?? session.orgId })
+    const subjectTag = actionSubjectTag(mail.org, refLabel)
     const verb =
       input.decision === 'approve'
         ? decidedStatus === 'approved'
@@ -1067,7 +1076,7 @@ export async function decideLeave(
     if (applicant) {
       await sendPortalEmail({
         to: [{ email: applicant.email, name: applicant.name }],
-        subject: `[${refLabel}] Leave request ${verb}`,
+        subject: `${subjectTag} Leave request ${verb}`,
         eyebrow: 'Leave decision',
         reference: refLabel,
         paragraphs: [
@@ -1075,7 +1084,7 @@ export async function decideLeave(
           ...(input.comments ? [`Approver comments: ${input.comments}`] : []),
         ],
         action: { label: 'View request', path: `/leave/${tail}` },
-        orgCode: session.orgCode,
+        orgId: mail.orgId,
         template: 'leave-decision',
         entityType: 'leave_request',
         entityId: request.id,
@@ -1096,20 +1105,20 @@ export async function decideLeave(
             name: recipient.name,
           })),
         subject: applicantIsChair
-          ? `[${refLabel}] Chairperson's leave — institute sanction to record`
-          : `[${refLabel}] Leave request awaiting the Chairperson's decision`,
+          ? `${subjectTag} Chairperson's leave — institute sanction to record`
+          : `${subjectTag} Leave request awaiting the Chairperson's decision`,
         eyebrow: 'Leave approval',
         reference: refLabel,
         paragraphs: [
           applicantIsChair
             ? `${applicant?.name ?? 'The Chairperson'}'s own leave was verified by the office. The chair cannot sanction their own leave; record the out-of-scope institute sanction and print the Dean (Academics) block.`
-            : `${applicant?.name ?? 'A CQST member'}'s leave request was recommended by the first-stage approver.`,
+            : `${applicant?.name ?? `A ${mail.memberLabel}`}'s leave request was recommended by the first-stage approver.`,
           applicantIsChair
             ? 'The request is waiting in the approvals queue.'
             : 'It is waiting for the final decision in the approvals queue.',
         ],
         action: { label: 'Open approvals', path: '/approvals' },
-        orgCode: session.orgCode,
+        orgId: mail.orgId,
         template: 'leave-approval',
         entityType: 'leave_request',
         entityId: request.id,
@@ -1197,7 +1206,7 @@ export async function cancelLeave(
 
   const { data: request } = await supabase
     .from('leave_requests')
-    .select('id, ref, applicant_id, status, starts_on, ends_on')
+    .select('id, ref, org_id, applicant_id, status, starts_on, ends_on')
     .eq('id', parsed.data.requestId)
     .maybeSingle()
 
@@ -1252,12 +1261,13 @@ export async function cancelLeave(
       const refLabel = request.ref ?? request.id
       const meta = await readApplicantMeta(request.applicant_id)
       const approvers = await stageOneRecipients(request.applicant_id, meta)
+      const mail = await actionEmailOrg({ orgId: request.org_id ?? session.orgId })
       await sendPortalEmail({
         to: approvers.map((recipient) => ({
           email: recipient.email,
           name: recipient.name,
         })),
-        subject: `[${refLabel}] Leave request withdrawn`,
+        subject: `${actionSubjectTag(mail.org, refLabel)} Leave request withdrawn`,
         eyebrow: 'Leave request',
         reference: refLabel,
         paragraphs: [
@@ -1265,7 +1275,7 @@ export async function cancelLeave(
           'No decision is needed from you.',
         ],
         action: { label: 'Open approvals', path: '/approvals' },
-        orgCode: session.orgCode,
+        orgId: mail.orgId,
         template: 'leave-withdrawn',
         entityType: 'leave_request',
         entityId: request.id,
@@ -1301,7 +1311,7 @@ export async function grantBridgeExemptionAction(
   const { data: req } = await supabase
     .from('leave_requests')
     .select(
-      'id, ref, applicant_id, status, starts_on, ends_on, leave_type, total_days, office_exempt_weekends',
+      'id, ref, org_id, applicant_id, status, starts_on, ends_on, leave_type, total_days, office_exempt_weekends',
     )
     .eq('id', requestId)
     .maybeSingle()
@@ -1382,9 +1392,10 @@ export async function grantBridgeExemptionAction(
   try {
     const applicant = await profileRecipient(req.applicant_id)
     const refLabel = req.ref ?? req.id
+    const mail = await actionEmailOrg({ orgId: req.org_id ?? session.orgId })
     await sendPortalEmail({
       to: applicant ? [{ email: applicant.email, name: applicant.name }] : [],
-      subject: `[${refLabel}] Weekend/holiday exemption applied`,
+      subject: `${actionSubjectTag(mail.org, refLabel)} Weekend/holiday exemption applied`,
       eyebrow: 'Leave request',
       reference: refLabel,
       paragraphs: [
@@ -1392,7 +1403,7 @@ export async function grantBridgeExemptionAction(
         `${bridge.exemptDays} day(s) were exempted, so the request now counts as ${adjustedTotal} day(s).`,
       ],
       action: { label: 'View request', path: `/leave/${tail}` },
-      orgCode: session.orgCode,
+      orgId: mail.orgId,
       template: 'leave-exemption',
       entityType: 'leave_request',
       entityId: req.id,

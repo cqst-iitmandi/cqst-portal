@@ -25,6 +25,7 @@ import type { Json } from '@/types/database'
 import { brandedEmail } from './brand'
 import { dedupeRecipients } from './broadcast'
 import { resolveCcRecipients } from './cc'
+import { resolveEmailOrg, emailPortalLabel } from './org-brand'
 import { queueAndSendEmail } from './queue'
 import { unsubscribeUrlFor } from './unsubscribe'
 import {
@@ -114,8 +115,10 @@ export interface PortalEmailInput {
   reference?: string | null
   /** Call to action; `path` may be relative to the portal. */
   action?: { label: string; path: string } | null
-  /** Active org code for the message letterhead; CQST when omitted. */
+  /** Active org code for the message letterhead; neutral "Portal" when omitted. */
   orgCode?: string | null
+  /** Org name from the session, when the caller has it. */
+  orgName?: string | null
   /** Active org id, used to scope the in-app notification and the seats. */
   orgId?: string | null
   template?: string
@@ -168,7 +171,15 @@ export async function sendPortalEmail(input: PortalEmailInput): Promise<void> {
   const now = new Date()
 
   const url = absoluteUrl(input.action?.path ?? '/')
-  const orgLabel = input.orgCode?.trim() || 'CQST'
+  // The letterhead and the CTA name the org this event belongs to. A caller
+  // that knows only the org id resolves the row; one that knows nothing gets the
+  // neutral "Portal", never another tenant.
+  const org = await resolveEmailOrg({
+    orgCode: input.orgCode,
+    orgName: input.orgName,
+    orgId: input.orgId,
+  })
+  const portalLabel = emailPortalLabel(org)
   const paragraphs = input.paragraphs
     .map((paragraph) => paragraph.trim())
     .filter((paragraph) => paragraph.length > 0)
@@ -179,7 +190,7 @@ export async function sendPortalEmail(input: PortalEmailInput): Promise<void> {
   const text = [
     ...paragraphs,
     ...(referenceLine ? [referenceLine] : []),
-    `Open the ${orgLabel} Portal: ${url}`,
+    `Open the ${portalLabel}: ${url}`,
   ].join('\n\n')
 
   const bodyWithoutFooter = [
@@ -199,10 +210,11 @@ export async function sendPortalEmail(input: PortalEmailInput): Promise<void> {
   const htmlFor = (unsubscribable: boolean): string =>
     brandedEmail(unsubscribable ? `${bodyWithoutFooter}${footer}` : bodyWithoutFooter, {
       ...(input.eyebrow ? { eyebrow: input.eyebrow } : {}),
-      ...(input.orgCode ? { orgCode: input.orgCode } : {}),
+      ...(org.code ? { orgCode: org.code } : {}),
+      ...(org.name ? { orgName: org.name } : {}),
       ...(input.action
         ? { action: { label: input.action.label, url } }
-        : { action: { label: `Open the ${orgLabel} Portal`, url } }),
+        : { action: { label: `Open the ${portalLabel}`, url } }),
     })
 
   const subject = singleLine(input.subject)

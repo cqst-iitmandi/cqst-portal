@@ -6,6 +6,7 @@ import { AppShell } from '@/components/layout/app-shell'
 import { InstallBanner } from '@/components/pwa/install-banner'
 import { ACCESS_ENDED_PATH, COURSE_BASED_ROLES } from '@/lib/access'
 import { canSuperviseAssignments } from '@/lib/assignments'
+import { orgBranding } from '@/lib/branding'
 import { getUnreadNotificationCount } from '@/server/actions/notifications'
 import { getSession } from '@/server/auth/session'
 import { loadChatUnreadTotal } from '@/server/queries/chat-unread'
@@ -49,8 +50,15 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const isReadOnlyLifecycle =
     session.status === 'on_hold' || session.status === 'alumni'
 
+  // The hold banner names the active org, never a compiled-in tenant: another
+  // org's office must not appear on this account's screen.
+  const org = orgBranding({ code: session.orgCode, name: session.orgName })
+  const contactLine = session.orgCode
+    ? `Contact the ${org.shortName} office for assistance.`
+    : 'Contact your portal administrator for assistance.'
+
   // Only orgs the session actually holds an active membership in are offered,
-  // and the switcher hides entirely for a single-org member (CQST today).
+  // and the switcher hides entirely for a single-org member.
   const orgs = session.orgs.map((org) => ({ code: org.code, name: org.name }))
 
   // Server-rendered unread count: the bell paints the real number on first
@@ -113,7 +121,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
               You can review your existing records, but new submissions, bookings, and approvals are disabled.
               {session.statusReason
                 ? ` Reason: ${session.statusReason}`
-                : ' Contact the CQST office for assistance.'}
+                : ` ${contactLine}`}
             </p>
           </div>
         </div>

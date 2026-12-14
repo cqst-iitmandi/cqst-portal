@@ -114,7 +114,7 @@ export async function GET(
     orgName: org?.name ?? null,
     proxy:
       claim.raised_by !== claim.claimant_id
-        ? { raiserName: raiser?.fullName ?? 'CQST Office' }
+        ? { raiserName: raiser?.fullName ?? 'Office' }
         : null,
   })
 
