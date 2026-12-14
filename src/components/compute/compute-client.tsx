@@ -178,7 +178,7 @@ export function SubmitComputeJobForm() {
       <Input
         value={workingDirectory}
         onChange={(e) => setWorkingDirectory(e.target.value)}
-        placeholder="Working directory (optional): /srv/cqst/nas/cqst_student/project"
+        placeholder="Working directory (optional): /srv/cqst/jobs/cqst_student/project"
         aria-label="Working directory"
       />
       <Textarea
@@ -190,10 +190,12 @@ export function SubmitComputeJobForm() {
         aria-label="Command to run"
       />
       <p className="text-[11px] text-ink-400">
-        Leave the directory blank to start in your role account&rsquo;s NAS folder. The
-        path must be under that account&rsquo;s home or <code>/srv/cqst/nas/</code>; the
-        scheduler rejects anything else. Fair-use caps (96/128 threads, 22/30 GiB,
-        one GPU job) are applied automatically.
+        Leave the directory blank to use a per-job scratch folder under{' '}
+        <code>/srv/cqst/jobs/</code>. Scratch data is removed seven days after the job
+        finishes; copy results to the NAS before then. Download from your computer with{' '}
+        <code>rsync -av &lt;account&gt;@172.18.72.31:&lt;job-folder&gt;/ ./</code>. The
+        path must be under your role account&rsquo;s home, NAS or jobs tree. Fair-use caps
+        (96/128 threads, 22/30 GiB, one GPU job) are applied automatically.
       </p>
       {notice ? (
         <p

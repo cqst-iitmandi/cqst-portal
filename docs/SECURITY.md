@@ -225,8 +225,6 @@ application (GoTrue may apply its own).
 | Bucket                     | Limit                          | Key                    |
 | -------------------------- | ------------------------------ | ---------------------- |
 | Onboarding submit          | 5 / IP / hour; 3 / email / hour | IP, institute email    |
-| Onboarding OTP resend      | 10 / IP / hour                 | IP                     |
-| Onboarding OTP verify      | per-address and per-reference  | email, reference       |
 | Public event opt-in        | 5 / IP / hour; 3 / guest / day | IP, guest email        |
 | Mail probe                 | 1 / minute                     | client address         |
 | Push fan-out               | 60 / org / minute              | org                    |

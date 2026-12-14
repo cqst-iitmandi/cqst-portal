@@ -13,11 +13,13 @@ import { generateTemporaryPassword } from '@/server/services/temp-password'
 /**
  * Faculty fast path.
  *
- * A professor who proves control of an @iitmandi.ac.in address is created
- * immediately after OTP verification. The office still checks the roster in
- * the normal flow; this path only removes the dead end where no professor
- * exists to approve anyone. The account is created with a temporary password
- * and an email that tells the person to change it after the first sign-in.
+ * A professor whose application carries an @iitmandi.ac.in address is created
+ * immediately: the public form only accepts the two IIT Mandi institute
+ * domains, so the address itself is the verification. The office still checks
+ * the roster in the normal flow; this path only removes the dead end where no
+ * professor exists to approve anyone. The account is created with a temporary
+ * password and an email that tells the person to change it after the first
+ * sign-in.
  *
  * Returns false on any failure; the caller leaves the application in the
  * office queue so a person can finish it.
@@ -175,7 +177,7 @@ export async function autoApproveFacultyApplication(
       .update({
         status: 'approved',
         office_decision: 'approved',
-        office_note: 'Faculty auto-approved after institute-email verification.',
+        office_note: 'Faculty auto-approved from an IIT Mandi institute address.',
         decided_at: now,
         created_user_id: userId,
         provisioning_status: 'none',

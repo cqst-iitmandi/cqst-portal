@@ -17,6 +17,8 @@ export interface TopbarUser {
   role: Role
   roles?: readonly Role[]
   roleLabel: string
+  /** Public URL of the profile photo; absent renders initials. */
+  avatarUrl?: string | null
 }
 
 export interface TopbarProps {
@@ -110,6 +112,7 @@ export function Topbar({
             fullName: user.fullName,
             email: user.email,
             roleLabel: user.roleLabel,
+            avatarUrl: user.avatarUrl,
           }}
         />
       </div>

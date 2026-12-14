@@ -1,10 +1,9 @@
 'use server'
 
-import { randomBytes, randomInt, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 
-import { constantTimeEqual, sha256Hex } from '@/lib/crypto'
 import { env } from '@/lib/env'
 import { escapeHtml } from '@/lib/escape-html'
 import {
@@ -35,13 +34,10 @@ import { clientAddress, enforceRateLimit } from '@/server/security/rate-limit'
 import {
   ABANDONED_RELEASE_NOTE,
   GUIDE_TOKEN_TTL_MS,
-  MAX_ONBOARDING_OTP_ATTEMPTS,
   abandonedReleaseAllowed,
   guideTokenExpiry,
   guideTokenOpen,
   intakeClosedBlocks,
-  otpAttemptMessage,
-  otpAttemptOutcome,
   type PublicIntakeStep,
 } from '@/server/services/onboarding-admin-policy'
 import type { Json, TablesInsert } from '@/types/database'
@@ -51,13 +47,14 @@ import { actionEmailOrg } from './email-org'
 /**
  * Public onboarding intake.
  *
- * These four actions run without a session, so each one is written as if every
+ * These actions run without a session, so each one is written as if every
  * field and every argument is hostile:
  *
  *   - the feature flag is re-read here (the page reading it is not a gate);
+ *   - the institute address must be on an IIT Mandi domain, which is the only
+ *     verification the public path performs — there is no emailed code;
  *   - a reference alone is never enough — the stored status must still be the
  *     one that permits the transition;
- *   - the OTP is compared as a SHA-256 hash in constant time;
  *   - the guide link carries 24 random bytes, not the application reference;
  *   - no error message reveals another applicant's data.
  */
@@ -69,17 +66,10 @@ const MOBILE = /^[0-9]{10}$/
 const PHONE = /^\+?[0-9]{7,15}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
-const APP_REF = /^CQST\/APP\/\d{4}\/\d{4}$/
 const GUIDE_TOKEN = /^[0-9a-f]{48}$/
-const OTP = /^\d{6}$/
 
 const PHOTO_MAX_BYTES = 2 * 1024 * 1024
 const ID_MAX_BYTES = 10 * 1024 * 1024
-const OTP_TTL_MS = 15 * 60 * 1000
-/** 14 minutes, leaving a one-minute floor between two codes. */
-const OTP_RESEND_PROXY_MS = 14 * 60 * 1000
-/** A six-digit code is only as strong as the attempt budget behind it. */
-const MAX_OTP_ATTEMPTS = MAX_ONBOARDING_OTP_ATTEMPTS
 
 const MIME_EXTENSION: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -247,7 +237,6 @@ const onboardingSchema = z
     // Scholar / postdoc / project staff / intern branch
     rollNumber: z.string().trim().max(40).optional(),
     joinedOn: z.string().trim().max(10).optional(),
-    tenureEnd: z.string().trim().max(10).optional(),
     guideId: z.string().trim().regex(UUID).optional(),
     coGuideId: z.string().trim().regex(UUID).optional(),
     taGuideId: z.string().trim().regex(UUID).optional(),
@@ -388,23 +377,6 @@ const onboardingSchema = z
         message: 'Enter the date you joined.',
       })
     }
-    if (!data.tenureEnd || !isValidIsoDate(data.tenureEnd)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['tenureEnd'],
-        message: 'Enter the date your position ends.',
-      })
-    } else if (
-      data.joinedOn &&
-      isValidIsoDate(data.joinedOn) &&
-      data.tenureEnd < data.joinedOn
-    ) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['tenureEnd'],
-        message: 'The end date cannot be before the joining date.',
-      })
-    }
     if (!data.fundingSource || !fundingValues.includes(data.fundingSource)) {
       ctx.addIssue({
         code: 'custom',
@@ -500,7 +472,6 @@ function parsePayload(formData: FormData): unknown | null {
     groupAdmin: record.groupAdmin === true,
     rollNumber: trimmed(record.rollNumber),
     joinedOn: trimmed(record.joinedOn),
-    tenureEnd: trimmed(record.tenureEnd),
     guideId: trimmed(record.guideId),
     coGuideId: trimmed(record.coGuideId),
     taGuideId: trimmed(record.taGuideId),
@@ -643,95 +614,49 @@ interface ApplicantSummary {
   instituteEmail: string
   personalEmail: string
   joinedOn: string | null
-  tenureEnd: string | null
 }
 
-function verifyUrl(ref: string): string {
-  return `${env.appUrl}/join/verify?ref=${encodeURIComponent(ref)}`
-}
+/** The step that owns a freshly submitted application. */
+type ApplicantNextStep = 'faculty' | 'guide' | 'office'
 
-async function sendOtpEmail(
+/**
+ * Acknowledgement to the personal address: no code and no link that changes the
+ * application, so a typo in the institute address cannot hand anything away.
+ * The institute address is already restricted to the two IIT Mandi domains, so
+ * this is a receipt rather than a verification step.
+ */
+async function sendApplicantReceipt(
   applicant: ApplicantSummary,
-  otp: string,
-  options: { includeReceipt?: boolean } = {},
+  next: ApplicantNextStep,
 ): Promise<void> {
-  const includeReceipt = options.includeReceipt ?? true
   const name = escapeHtml(applicant.fullName)
   const ref = escapeHtml(applicant.ref)
-  const code = escapeHtml(otp)
   const mail = await actionEmailOrg({ orgId: applicant.orgId })
-  const testCc = (process.env.ONBOARDING_OTP_CC ?? '')
-    .split(',')
-    .map((address) => address.trim())
-    .filter(Boolean)
-    .map((email) => ({ email }))
+
+  const nextLine =
+    next === 'guide'
+      ? 'The guide named in the application has been asked to approve it first. The office reviews it after that.'
+      : next === 'faculty'
+        ? 'The portal account was created and the sign-in details were sent to your institute address.'
+        : 'The office will review the application next and write to your institute address.'
 
   const text = [
     `Hello ${applicant.fullName},`,
     '',
-    `Your onboarding application ${applicant.ref} has been received.`,
+    `We received an onboarding application under ${applicant.ref}.`,
+    `The application is recorded against ${applicant.instituteEmail}.`,
     '',
-    `Verification code: ${otp}`,
-    'This code is valid for 15 minutes and can be used once.',
+    nextLine,
     '',
-    `Open ${verifyUrl(applicant.ref)} and enter the code to continue.`,
-    '',
-    'If you did not start this application, ignore this message.',
+    `If this was not you, ignore this message and tell ${mail.officeLabel}.`,
   ].join('\n')
 
   const html = brandedEmail(
     `
       <p>Hello ${name},</p>
-      <p>We received your onboarding application <strong>${ref}</strong>.</p>
-      <p>Your verification code is:</p>
-      <p style="margin:14px 0;font:700 26px/1.2 Helvetica,Arial,sans-serif;letter-spacing:.28em">${code}</p>
-      <p>The code is valid for 15 minutes and can be used once. Enter it on the verification page to continue.</p>
-      <p>If you did not start this application, ignore this message and tell ${escapeHtml(mail.officeLabel)}.</p>
-    `,
-    {
-      eyebrow: 'Verify your email',
-      action: { label: 'Enter your code', url: verifyUrl(applicant.ref) },
-      ...(mail.org.code ? { orgCode: mail.org.code } : {}),
-      ...(mail.org.name ? { orgName: mail.org.name } : {}),
-    },
-  )
-
-  await queueAndSendEmail({
-    to: [{ email: applicant.instituteEmail, name: applicant.fullName }],
-    ...(testCc.length > 0 ? { cc: testCc } : {}),
-    subject: `[${singleLine(applicant.ref)}] Verify your email address`,
-    template: 'onboarding-otp',
-    entityType: 'onboarding_application',
-    entityId: applicant.ref,
-    orgId: applicant.orgId,
-    text,
-    html,
-    // The code must not be readable from the mail ledger by office/chair.
-    redactPayload: true,
-    // A resend must create a new row. The default dedupe key only sees the
-    // subject and first line, so every code would collide and the second code
-    // would never leave the outbox.
-    idempotencyKey: `onboarding-otp:${applicant.ref}:${sha256Hex(otp)}`,
-  })
-
-  if (!includeReceipt) return
-
-  // Confirmation to the personal address: no code, so a typo in the institute
-  // address cannot hand the code to a stranger.
-  const personalText = [
-    `Hello ${applicant.fullName},`,
-    '',
-    `We received an onboarding application under ${applicant.ref}.`,
-    `The verification code was sent to ${applicant.instituteEmail}.`,
-    '',
-    `If this was not you, ignore this message and tell ${mail.officeLabel}.`,
-  ].join('\n')
-
-  const personalHtml = brandedEmail(
-    `
-      <p>Hello ${name},</p>
       <p>We received an onboarding application under <strong>${ref}</strong>.</p>
-      <p>The verification code was sent to <strong>${escapeHtml(applicant.instituteEmail)}</strong>. Only that address can complete verification.</p>
+      <p>The application is recorded against <strong>${escapeHtml(applicant.instituteEmail)}</strong>.</p>
+      <p>${escapeHtml(nextLine)}</p>
       <p>If this was not you, ignore this message and tell ${escapeHtml(mail.officeLabel)}.</p>
     `,
     {
@@ -748,8 +673,8 @@ async function sendOtpEmail(
     entityType: 'onboarding_application',
     entityId: applicant.ref,
     orgId: applicant.orgId,
-    text: personalText,
-    html: personalHtml,
+    text,
+    html,
   })
 }
 
@@ -760,7 +685,6 @@ function applicantLines(applicant: ApplicantSummary): string[] {
     `Position: ${roleLabel(applicant.roleKey)}`,
     `Affiliation: ${affiliationLabel(applicant.affiliation)}`,
     applicant.joinedOn ? `Joined: ${applicant.joinedOn}` : null,
-    applicant.tenureEnd ? `Tenure ends: ${applicant.tenureEnd}` : null,
   ].filter((line): line is string => line !== null)
 }
 
@@ -819,14 +743,14 @@ async function sendGuideInviteEmail(args: {
 
 async function sendOfficeNotification(args: {
   applicant: ApplicantSummary
-  reason: 'verified' | 'guide_approved'
+  reason: 'submitted' | 'guide_approved'
   guideName?: string
 }): Promise<void> {
   const lines = [
     ...applicantLines(args.applicant),
     args.guideName ? `Guide: ${args.guideName}` : null,
-    args.reason === 'verified'
-      ? 'Email verified by the applicant.'
+    args.reason === 'submitted'
+      ? 'The applicant used an IIT Mandi institute address, so no emailed code is required.'
       : 'The guide approved the application.',
   ].filter((line): line is string => line !== null)
 
@@ -927,7 +851,6 @@ function summaryOf(row: {
   institute_email: string
   personal_email: string
   joined_on: string | null
-  tenure_end: string | null
 }): ApplicantSummary {
   return {
     ref: row.ref ?? 'CQST/APP',
@@ -938,7 +861,6 @@ function summaryOf(row: {
     instituteEmail: row.institute_email,
     personalEmail: row.personal_email,
     joinedOn: row.joined_on,
-    tenureEnd: row.tenure_end,
   }
 }
 
@@ -946,10 +868,11 @@ function summaryOf(row: {
  * Release the unverified row that holds this institute email so the unique
  * index admits a new submission (audit 04, H2).
  *
- * Guarded on the status and on the absent verification timestamp: a row that
- * passed verification belongs to a real person and is never released from the
- * public path. The freed row becomes `expired` — the index excludes it, the row
- * and its files stay, and the note explains what happened to the office.
+ * Only a row left in `email_verification` — the legacy code-gated intake — is
+ * released; that is the one state that is a dropped tab rather than a real
+ * person. New rows never enter it, so this is the recovery path for older
+ * applications. The freed row becomes `expired` — the index excludes it, the
+ * row and its files stay, and the note explains what happened to the office.
  */
 async function releaseAbandonedApplication(
   admin: AdminClient,
@@ -984,11 +907,95 @@ async function releaseAbandonedApplication(
   return !error && Boolean(released)
 }
 
+/**
+ * Move a freshly submitted application to the step that owns it.
+ *
+ * The institute address is the verification: only the two IIT Mandi domains
+ * reach this point, so there is no code to type. Faculty follow the existing
+ * fast path; everyone else goes to their guide, and an invitation that cannot
+ * be sent falls back to the office queue instead of leaving the row in
+ * `guide_pending` with a link nobody received.
+ */
+async function routeSubmittedApplication(args: {
+  admin: AdminClient
+  applicationId: string
+  applicant: ApplicantSummary
+  faculty: boolean
+  guideId: string | null
+  guideToken: string | null
+  guideTokenExpiresAt: string | null
+}): Promise<ApplicantNextStep> {
+  const { admin, applicant } = args
+
+  if (args.faculty) {
+    const autoApproved = await autoApproveFacultyApplication(args.applicationId).catch(
+      () => false,
+    )
+    if (autoApproved) {
+      await sendApplicantReceipt(applicant, 'faculty').catch(() => {})
+      return 'faculty'
+    }
+    await sendOfficeNotification({ applicant, reason: 'submitted' }).catch(() => {})
+    await sendApplicantReceipt(applicant, 'office').catch(() => {})
+    return 'office'
+  }
+
+  const canInviteGuide = Boolean(args.guideId && args.guideToken)
+  let guideSent = false
+
+  if (canInviteGuide && args.guideId && args.guideToken) {
+    const { data: guide } = await admin
+      .from('profiles')
+      .select('id, email, full_name')
+      .eq('id', args.guideId)
+      .maybeSingle()
+
+    if (guide?.email) {
+      try {
+        await sendGuideInviteEmail({
+          applicant,
+          guideEmail: guide.email,
+          guideName: guide.full_name,
+          token: args.guideToken,
+          expiresAt: args.guideTokenExpiresAt ?? guideTokenExpiry(),
+        })
+        guideSent = true
+      } catch {
+        guideSent = false
+      }
+    }
+  }
+
+  if (guideSent) {
+    await sendOfficeNotification({ applicant, reason: 'submitted' }).catch(() => {})
+    await sendApplicantReceipt(applicant, 'guide').catch(() => {})
+    return 'guide'
+  }
+
+  // No guide profile resolved, or the invitation never left: route to the
+  // office rather than leaving the applicant in a state nothing can advance.
+  if (canInviteGuide) {
+    await admin
+      .from('onboarding_applications')
+      .update({
+        status: 'office_review',
+        guide_token: null,
+        guide_token_expires_at: null,
+      })
+      .eq('id', args.applicationId)
+      .eq('status', 'guide_pending')
+  }
+
+  await sendOfficeNotification({ applicant, reason: 'submitted' }).catch(() => {})
+  await sendApplicantReceipt(applicant, 'office').catch(() => {})
+  return 'office'
+}
+
 // ── 1. Submit ──────────────────────────────────────────────────────────────
 
 export async function submitOnboardingAction(
   formData: FormData,
-): Promise<ActionResult<{ ref: string }>> {
+): Promise<ActionResult<{ ref: string; next: ApplicantNextStep }>> {
   if (await intakeRefuses('submit')) {
     return {
       ok: false,
@@ -1076,17 +1083,13 @@ export async function submitOnboardingAction(
     return { ok: false, message: 'The photograph must be 2 MB or smaller.' }
   }
 
+  // The ID document is optional; a file input that submits nothing arrives as a
+  // zero-byte entry and is treated as absent. Size and type limits still apply
+  // whenever a document is attached.
   const idFile = faculty ? null : readFile(formData, 'idCard')
-  if (!faculty) {
-    if (!idFile || idFile.size === 0) {
-      return {
-        ok: false,
-        message: 'Attach your institute ID card or offer letter.',
-      }
-    }
-    if (idFile.size > ID_MAX_BYTES) {
-      return { ok: false, message: 'The ID document must be 10 MB or smaller.' }
-    }
+  const idDocument = idFile && idFile.size > 0 ? idFile : null
+  if (idDocument && idDocument.size > ID_MAX_BYTES) {
+    return { ok: false, message: 'The ID document must be 10 MB or smaller.' }
   }
 
   const admin = createAdminClient()
@@ -1149,8 +1152,8 @@ export async function submitOnboardingAction(
 
     let idPath: string | null = null
     let idBuffer: Buffer | null = null
-    if (idFile) {
-      idBuffer = Buffer.from(await idFile.arrayBuffer())
+    if (idDocument) {
+      idBuffer = Buffer.from(await idDocument.arrayBuffer())
       const idMime = sniffMime(idBuffer)
       if (!idMime || !ID_MIMES.has(idMime)) {
         return {
@@ -1186,8 +1189,13 @@ export async function submitOnboardingAction(
       uploaded.push(idPath)
     }
 
-    const otp = String(randomInt(0, 1_000_000)).padStart(6, '0')
-    const otpExpiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString()
+    // Only a non-faculty application with a named guide has someone to ask:
+    // everyone else starts in the office queue. The token is minted here, at
+    // submission, because the institute address is the verification.
+    const guideToken =
+      faculty || !data.guideId ? null : randomBytes(24).toString('hex')
+    const guideTokenExpiresAt = guideToken ? guideTokenExpiry() : null
+    const initialStatus = guideToken ? 'guide_pending' : 'office_review'
 
     // `ta_guide_id` ships with migration 0034 and `org_id` with 0045; the
     // generated `Database` type has not been refreshed for either, so the extra
@@ -1197,7 +1205,13 @@ export async function submitOnboardingAction(
       org_id?: string | null
     } = {
       id: applicationId,
-      status: 'email_verification',
+      status: initialStatus,
+      // The address must be on an IIT Mandi domain (schema-checked above), so
+      // there is no separate email-verification step; the OTP columns stay in
+      // the schema unused and are left at their null/zero defaults.
+      email_verified_at: new Date().toISOString(),
+      guide_token: guideToken,
+      guide_token_expires_at: guideTokenExpiresAt,
       ...(orgUnit.id ? { org_id: orgUnit.id } : {}),
       full_name: data.fullName,
       institute_email: data.instituteEmail,
@@ -1227,7 +1241,6 @@ export async function submitOnboardingAction(
       group_admin: faculty ? data.groupAdmin : false,
       roll_number: faculty ? null : (data.rollNumber ?? null),
       joined_on: faculty ? null : (data.joinedOn ?? null),
-      tenure_end: faculty ? null : (data.tenureEnd ?? null),
       guide_id: faculty ? null : (data.guideId ?? null),
       co_guide_id: faculty ? null : (data.coGuideId ?? null),
       ta_guide_id: faculty ? null : (data.taGuideId ?? null),
@@ -1256,9 +1269,6 @@ export async function submitOnboardingAction(
       id_card_path: idPath,
       safety_accepted: data.safetyAccepted,
       data_policy_accepted: data.dataPolicyAccepted,
-      email_otp_hash: sha256Hex(otp),
-      email_otp_expires_at: otpExpiresAt,
-      email_otp_attempts: 0,
     }
 
     // The cast only carries the not-yet-generated `ta_guide_id` key; every
@@ -1302,16 +1312,28 @@ export async function submitOnboardingAction(
       instituteEmail: data.instituteEmail,
       personalEmail: data.personalEmail,
       joinedOn: faculty ? null : (data.joinedOn ?? null),
-      tenureEnd: faculty ? null : (data.tenureEnd ?? null),
     }
 
     persisted = true
 
-    // A missing mail provider must not lose the application: the code is queued
-    // in `email_outbox` and the applicant can resend from the verify page.
-    await sendOtpEmail(applicant, otp).catch(() => {})
+    // A mail failure must not lose the application: the row already exists and
+    // the office can re-issue a guide invitation from the console.
+    let next: ApplicantNextStep = 'office'
+    try {
+      next = await routeSubmittedApplication({
+        admin,
+        applicationId,
+        applicant,
+        faculty,
+        guideId: faculty ? null : (data.guideId ?? null),
+        guideToken,
+        guideTokenExpiresAt,
+      })
+    } catch (error) {
+      console.error('onboarding routing failed', error)
+    }
 
-    return { ok: true, ref: created.ref }
+    return { ok: true, ref: created.ref, next }
   } catch (error) {
     // Files are only orphaned while the row does not exist; once the insert
     // succeeded the paths belong to the application and must stay.
@@ -1321,270 +1343,7 @@ export async function submitOnboardingAction(
   }
 }
 
-// ── 2. Verify the institute email ──────────────────────────────────────────
-
-export async function verifyOnboardingEmailAction(
-  ref: string,
-  otp: string,
-): Promise<ActionResult<{ needsGuide: boolean; autoApproved?: boolean }>> {
-  // Verify is deliberately not gated on `onboarding.enabled`: closing the form
-  // stops new submissions, not the code an applicant already holds (H7).
-  const reference = typeof ref === 'string' ? ref.trim() : ''
-  const code = typeof otp === 'string' ? otp.trim() : ''
-  if (!APP_REF.test(reference)) {
-    return { ok: false, message: 'This application reference is not valid.' }
-  }
-  if (!OTP.test(code)) {
-    return { ok: false, message: 'Enter the six-digit code from the email.' }
-  }
-
-  // A six-digit code with an unlimited verify endpoint is a one-minute brute
-  // force. The per-reference bucket is what a known reference cannot escape;
-  // the per-address bucket stops one host spreading guesses over many refs.
-  const address = await clientAddress()
-  const [ipAllowed, refAllowed] = await Promise.all([
-    enforceRateLimit('onboarding.verify.ip', address, 10, 900),
-    enforceRateLimit('onboarding.verify.ref', reference, 10, 900),
-  ])
-  if (!ipAllowed || !refAllowed) {
-    return {
-      ok: false,
-      message: 'Too many verification attempts. Wait a few minutes and try again.',
-    }
-  }
-
-  const admin = createAdminClient()
-  const { data: application } = await admin
-    .from('onboarding_applications')
-    .select(
-      'id, ref, org_id, status, role_key, affiliation, full_name, institute_email, personal_email, joined_on, tenure_end, guide_id, email_otp_hash, email_otp_expires_at, email_otp_attempts',
-    )
-    .eq('ref', reference)
-    .maybeSingle()
-
-  if (!application) {
-    return { ok: false, message: 'That application reference or code is not valid.' }
-  }
-  if (application.status !== 'email_verification') {
-    // One neutral answer for "unknown", "closed" and "already verified" so the
-    // sequential reference numbers cannot be used to map the applicant pool.
-    return { ok: false, message: 'That application reference or code is not valid.' }
-  }
-  if (!application.email_otp_hash || !application.email_otp_expires_at) {
-    return { ok: false, message: 'No code is pending. Request a new one.' }
-  }
-  if (application.email_otp_attempts >= MAX_OTP_ATTEMPTS) {
-    return { ok: false, message: 'Too many incorrect codes. Request a new code.' }
-  }
-  if (Date.parse(application.email_otp_expires_at) <= Date.now()) {
-    return { ok: false, message: 'That code has expired. Request a new one.' }
-  }
-  if (!constantTimeEqual(sha256Hex(code), application.email_otp_hash)) {
-    // The counter lives in Postgres, in one statement. Reading it here, adding
-    // one and writing it back let N parallel guesses all read `0` and all write
-    // `1`, which turned the five-guess budget into ~5 x N (H1). The function is
-    // guarded on the hash that was just compared, so a resend in between is
-    // never charged to the new code, and it clears the code on the fifth miss.
-    const { data: attempts, error: attemptError } = await admin.rpc(
-      'register_onboarding_otp_attempt',
-      { p_id: application.id, p_hash: application.email_otp_hash },
-    )
-
-    if (attemptError) {
-      console.error('register_onboarding_otp_attempt failed:', attemptError.message)
-      return { ok: false, message: 'That code is not correct. Try again.' }
-    }
-
-    return { ok: false, message: otpAttemptMessage(otpAttemptOutcome(attempts)) }
-  }
-
-  const faculty = isFacultyRole(application.role_key)
-  const guideToken = faculty ? null : randomBytes(24).toString('hex')
-  const guideTokenExpiresAt = guideToken ? guideTokenExpiry() : null
-  const nextStatus = faculty ? 'office_review' : 'guide_pending'
-
-  const { data: updated, error: updateError } = await admin
-    .from('onboarding_applications')
-    .update({
-      status: nextStatus,
-      email_verified_at: new Date().toISOString(),
-      email_otp_hash: null,
-      email_otp_expires_at: null,
-      email_otp_attempts: 0,
-      guide_token: guideToken,
-      guide_token_expires_at: guideTokenExpiresAt,
-    })
-    .eq('id', application.id)
-    .eq('status', 'email_verification')
-    // The code that was compared is still the pending one, and the budget was
-    // not spent by a concurrent guess while this one was in flight.
-    .eq('email_otp_hash', application.email_otp_hash)
-    .lt('email_otp_attempts', MAX_OTP_ATTEMPTS)
-    .select('id')
-    .maybeSingle()
-
-  if (updateError || !updated) {
-    // A concurrent verify already moved the row; treat that as success-shaped
-    // but do not send a second guide invitation.
-    return {
-      ok: false,
-      message: 'This application was already verified. Refresh the page.',
-    }
-  }
-
-  const applicant = summaryOf(application)
-
-  if (faculty) {
-    // A self-declared role plus an institute mailbox is not proof of faculty
-    // status. The office still checks the roster; the account is created now
-    // so the first professor does not depend on an empty guide list and can
-    // receive a temporary password immediately.
-    const autoApproved = await autoApproveFacultyApplication(application.id)
-    if (!autoApproved) {
-      await sendOfficeNotification({ applicant, reason: 'verified' }).catch(() => {})
-    }
-    return { ok: true, needsGuide: false, autoApproved }
-  }
-
-  if (!guideToken) {
-    await sendOfficeNotification({ applicant, reason: 'verified' }).catch(() => {})
-    return { ok: true, needsGuide: false }
-  }
-
-  let guideSent = false
-  if (application.guide_id) {
-    const { data: guide } = await admin
-      .from('profiles')
-      .select('id, email, full_name')
-      .eq('id', application.guide_id)
-      .maybeSingle()
-
-    if (guide) {
-      // A mail failure must not leave the row in `guide_pending` with a token
-      // nobody received (M3). Fall through to office review below instead.
-      try {
-        await sendGuideInviteEmail({
-          applicant,
-          guideEmail: guide.email,
-          guideName: guide.full_name,
-          token: guideToken,
-          expiresAt: guideTokenExpiresAt ?? guideTokenExpiry(),
-        })
-        guideSent = true
-      } catch {
-        guideSent = false
-      }
-    }
-  }
-
-  if (!guideSent) {
-    // No guide profile resolved: route to the office rather than leaving the
-    // applicant in a state nothing can advance.
-    await admin
-      .from('onboarding_applications')
-      .update({
-        status: 'office_review',
-        guide_token: null,
-        guide_token_expires_at: null,
-      })
-      .eq('id', application.id)
-      .eq('status', 'guide_pending')
-    await sendOfficeNotification({ applicant, reason: 'verified' }).catch(() => {})
-    return { ok: true, needsGuide: false }
-  }
-
-  await sendOfficeNotification({ applicant, reason: 'verified' }).catch(() => {})
-  return { ok: true, needsGuide: true }
-}
-
-// ── 3. Resend the code ─────────────────────────────────────────────────────
-
-export async function resendOnboardingOtpAction(
-  ref: string,
-): Promise<ActionResult<{ ref: string }>> {
-  // In flight, not new: a resend must survive the form being closed (H7).
-  const reference = typeof ref === 'string' ? ref.trim() : ''
-  if (!APP_REF.test(reference)) {
-    return { ok: false, message: 'This application reference is not valid.' }
-  }
-
-  const address = await clientAddress()
-  if (!(await enforceRateLimit('onboarding.resend.ip', address, 10, 3600))) {
-    return { ok: false, message: 'Too many resend requests. Try again later.' }
-  }
-
-  const admin = createAdminClient()
-  const { data: application } = await admin
-    .from('onboarding_applications')
-    .select(
-      'id, ref, org_id, status, role_key, affiliation, full_name, institute_email, personal_email, joined_on, tenure_end, email_otp_expires_at',
-    )
-    .eq('ref', reference)
-    .maybeSingle()
-
-  if (!application) {
-    return { ok: false, message: 'This application reference is not valid.' }
-  }
-  if (application.status !== 'email_verification') {
-    return {
-      ok: false,
-      message: 'This application has already moved past email verification.',
-    }
-  }
-
-  // `email_otp_expires_at` is the issue time + 15 minutes. Subtracting the
-  // 14-minute proxy recovers issue time + 1 minute: do not mint a second code
-  // before the first has had a fair chance to arrive.
-  if (application.email_otp_expires_at) {
-    const issuedProxy = Date.parse(application.email_otp_expires_at) - OTP_RESEND_PROXY_MS
-    if (Number.isFinite(issuedProxy) && Date.now() < issuedProxy) {
-      return {
-        ok: false,
-        message: 'A code was just sent. Wait a minute before requesting another.',
-      }
-    }
-  }
-
-  const otp = String(randomInt(0, 1_000_000)).padStart(6, '0')
-  const expiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString()
-
-  const { data: updated, error } = await admin
-    .from('onboarding_applications')
-    .update({
-      email_otp_hash: sha256Hex(otp),
-      email_otp_expires_at: expiresAt,
-      email_otp_attempts: 0,
-    })
-    .eq('id', application.id)
-    .eq('status', 'email_verification')
-    .select('id')
-    .maybeSingle()
-
-  if (error || !updated) {
-    return { ok: false, message: 'A new code could not be issued. Try again.' }
-  }
-
-  // A code supersedes every older code for this application. Drop anything
-  // still queued or failed so the dispatcher cannot deliver an expired code
-  // after the new one.
-  await admin
-    .from('email_outbox')
-    .update({
-      status: 'suppressed',
-      last_error: 'Superseded by a newer verification code.',
-    })
-    .eq('template', 'onboarding-otp')
-    .eq('to_email', application.institute_email)
-    .like('subject', `%${reference}%`)
-    .in('status', ['queued', 'failed'])
-
-  await sendOtpEmail(summaryOf(application), otp, { includeReceipt: false }).catch(
-    () => {},
-  )
-  return { ok: true, ref: reference }
-}
-
-// ── 4. Guide decision ──────────────────────────────────────────────────────
+// ── 2. Guide decision ──────────────────────────────────────────────────────
 
 interface GuideDecisionApplication {
   id: string

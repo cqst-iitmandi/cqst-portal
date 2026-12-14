@@ -4,16 +4,12 @@ import {
   Building2,
   CalendarDays,
   ClipboardCheck,
-  ClipboardList,
   Cpu,
   DoorOpen,
   FileText,
-  FolderKanban,
   GraduationCap,
-  KanbanSquare,
   LayoutDashboard,
   Megaphone,
-  MessageSquare,
   Package,
   ReceiptIndianRupee,
   Server,
@@ -113,7 +109,6 @@ const EVERYONE: readonly Role[] = [
 ]
 
 const STAFF: readonly Role[] = ['super_admin', 'chair', 'office']
-const ACADEMIC_STAFF: readonly Role[] = ['super_admin', 'chair', 'prof', 'office']
 
 export const NAV_SECTIONS: readonly NavSection[] = [
   {
@@ -127,7 +122,12 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     id: 'academic',
     label: 'Academic',
     items: [
-      { href: '/leave', label: 'Leave', icon: FileText, roles: EVERYONE },
+      {
+        href: '/leave',
+        label: 'Leave',
+        icon: FileText,
+        roles: EVERYONE.filter((role) => role !== 'chair'),
+      },
       {
         href: '/approvals',
         label: 'Approvals',
@@ -135,24 +135,15 @@ export const NAV_SECTIONS: readonly NavSection[] = [
         roles: ['super_admin', 'chair', 'prof', 'office'],
       },
       { href: '/claims', label: 'Bills', icon: ReceiptIndianRupee, roles: EVERYONE },
-      { href: '/progress', label: 'Progress reports', icon: FileText, roles: EVERYONE },
-      {
-        href: '/assignment',
-        label: 'My MTP & internship',
-        icon: GraduationCap,
-        roles: ['btech', 'msc', 'intern'],
-        when: 'student-assignment',
-      },
+      { href: '/progress', label: 'Annual DC/APC reports', icon: FileText, roles: EVERYONE },
     ],
   },
   {
     id: 'collaborate',
     label: 'Collaborate',
     items: [
-      { href: '/chat', label: 'Chat', icon: MessageSquare, roles: EVERYONE, badge: 'chat-unread' },
       { href: '/announcements', label: 'Announcements', icon: Megaphone, roles: EVERYONE },
       { href: '/directory', label: 'Directory', icon: Building2, roles: EVERYONE },
-      { href: '/tasks', label: 'Tasks & Kanban', icon: KanbanSquare, roles: EVERYONE },
     ],
   },
   {
@@ -160,7 +151,6 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     label: 'Schedule',
     items: [
       { href: '/calendar', label: 'Calendar', icon: CalendarDays, roles: EVERYONE },
-      { href: '/calendar/academic', label: 'Academic calendar', icon: CalendarDays, roles: EVERYONE },
       { href: '/bookings', label: 'Hall booking', icon: DoorOpen, roles: EVERYONE },
       { href: '/meetings', label: 'Meetings', icon: Users, roles: EVERYONE },
     ],
@@ -169,16 +159,7 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     id: 'research',
     label: 'Research',
     items: [
-      { href: '/projects', label: 'Projects', icon: FolderKanban, roles: ACADEMIC_STAFF },
-      {
-        href: '/supervision',
-        label: 'Supervision',
-        icon: UsersRound,
-        roles: ['super_admin', 'chair', 'prof', 'office'],
-        when: 'supervision',
-      },
-      { href: '/admin/groups', label: 'Research groups', icon: UsersRound, roles: ACADEMIC_STAFF },
-      { href: '/admin/committees', label: 'Committees', icon: UsersRound, roles: ['super_admin', 'chair', 'office', 'prof'] },
+      { href: '/admin/committees', label: 'Committees', icon: UsersRound, roles: ['chair', 'office'] },
       { href: '/admin/advisees', label: 'Guides', icon: GraduationCap, roles: STAFF },
     ],
   },
@@ -188,7 +169,6 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     items: [
       { href: '/resources', label: 'Resources', icon: Package, roles: EVERYONE },
       { href: '/compute', label: 'Compute jobs', icon: Cpu, roles: EVERYONE },
-      { href: '/requests', label: 'Office requests', icon: ClipboardList, roles: EVERYONE },
       { href: '/tickets', label: 'Tickets', icon: Ticket, roles: EVERYONE },
       { href: '/bugs', label: 'Report a bug', icon: Bug, roles: EVERYONE },
     ],
@@ -209,9 +189,13 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     label: 'Operations',
     items: [
       { href: '/admin/operations', label: 'Operations', icon: ClipboardCheck, roles: STAFF },
-      { href: '/admin/requests', label: 'Request queue', icon: ClipboardList, roles: STAFF },
       { href: '/admin/bugs', label: 'Bug reports', icon: Bug, roles: STAFF },
-      { href: '/admin/audit', label: 'Audit log', icon: ShieldCheck, roles: STAFF },
+      {
+        href: '/admin/audit',
+        label: 'Audit log',
+        icon: ShieldCheck,
+        roles: ['super_admin'],
+      },
     ],
   },
   {

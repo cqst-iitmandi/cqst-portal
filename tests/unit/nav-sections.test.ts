@@ -51,8 +51,8 @@ describe('navigation grouping', () => {
     ])
 
     const collaborate = NAV_SECTIONS.find((section) => section.id === 'collaborate')
-    expect(collaborate?.items[0]?.label).toBe('Chat')
-    expect(collaborate?.items.at(-1)?.label).toBe('Tasks & Kanban')
+    expect(collaborate?.items[0]?.label).toBe('Announcements')
+    expect(collaborate?.items.at(-1)?.label).toBe('Directory')
 
     const services = NAV_SECTIONS.find((section) => section.id === 'services')
     expect(services?.items[0]?.label).toBe('Resources')
@@ -90,14 +90,11 @@ describe('navigation grouping', () => {
     expect(ids).toContain('operations')
   })
 
-  it('hides the assignment link until the student has a live placement', () => {
-    const without = navForRoles(['btech']).flatMap((section) => section.items)
-    expect(without.some((item) => item.href === '/assignment')).toBe(false)
-
-    const withAssignment = navForRoles(['btech'], { studentAssignment: true }).flatMap(
-      (section) => section.items,
-    )
-    expect(withAssignment.some((item) => item.href === '/assignment')).toBe(true)
+  it('does not show the removed assignment link', () => {
+    for (const flags of [{}, { studentAssignment: true }]) {
+      const items = navForRoles(['btech'], flags).flatMap((section) => section.items)
+      expect(items.some((item) => item.href === '/assignment')).toBe(false)
+    }
   })
 
   it('gives Help & guides exactly two entry points', () => {

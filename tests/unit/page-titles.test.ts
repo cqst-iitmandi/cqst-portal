@@ -45,14 +45,11 @@ describe('navLabelForPath', () => {
     '/admin/bugs',
     '/admin/committees',
     '/admin/committees/scholar',
-    '/admin/groups',
-    '/admin/groups/group',
     '/admin/onboarding',
     '/admin/onboarding/application',
     '/admin/operations',
     '/admin/org',
     '/admin/platform',
-    '/admin/requests',
     '/admin/rooms',
     '/admin/settings',
     '/admin/students',
@@ -63,19 +60,16 @@ describe('navLabelForPath', () => {
     '/announcements/new',
     '/announcements/one',
     '/approvals',
-    '/assignment',
     '/bookings',
     '/bookings/new',
     '/bookings/one',
     '/bugs',
     '/bugs/one',
     '/calendar',
-    '/calendar/academic',
     '/calendar/new',
     '/calendar/new/event',
     '/calendar/annual-day',
     '/calendar/annual-day/edit',
-    '/chat',
     '/claims',
     '/claims/new',
     '/claims/one',
@@ -104,15 +98,8 @@ describe('navLabelForPath', () => {
     '/notifications',
     '/profile',
     '/progress',
-    '/projects',
-    '/projects/new',
-    '/projects/CQST-01',
-    '/requests',
-    '/requests/one',
     '/resources',
     '/settings',
-    '/supervision',
-    '/tasks',
     '/tickets',
     '/tickets/one',
   ] as const
@@ -121,12 +108,12 @@ describe('navLabelForPath', () => {
     expect(navLabelForPath('/dashboard')).toBe('Dashboard')
     expect(navLabelForPath('/claims')).toBe('Bills')
     expect(navLabelForPath('/admin/users')).toBe('Accounts')
-    expect(navLabelForPath('/admin/groups')).toBe('Research groups')
+    expect(navLabelForPath('/admin/committees')).toBe('Committees')
   })
 
   it('uses a deeper page title instead of the parent nav label', () => {
     expect(navLabelForPath('/claims/new')).toBe('Submit a claim')
-    expect(navLabelForPath('/admin/groups/abc')).toBe('Research group')
+    expect(navLabelForPath('/admin/users/abc')).toBe('Account')
     expect(navLabelForPath('/admin/users/abc')).toBe('Account')
     expect(navLabelForPath('/guide/server/jupyter')).toBe('Jupyter notebooks')
   })
@@ -142,15 +129,10 @@ describe('navLabelForPath', () => {
       '/tickets/abc',
       '/calendar/annual-day',
       '/announcements/abc',
-      '/projects/abc',
     ]) {
       expect(navLabelForPath(path), path).toBeTruthy()
       expect(navLabelForPath(path), path).not.toBe('Dashboard')
     }
-  })
-
-  it('uses "Request queue" for the admin office-request list', () => {
-    expect(navLabelForPath('/admin/requests')).toBe('Request queue')
   })
 
   it('never titles an app route "Dashboard" except the dashboard itself', () => {
@@ -182,14 +164,14 @@ describe('activeNavHref', () => {
     expect(activeNavHref('/admin', NAV_HREFS)).toBe('/admin')
   })
 
-  it('separates the calendar from the academic calendar', () => {
+  it('does not mark a separate academic calendar', () => {
     expect(activeNavHref('/calendar', NAV_HREFS)).toBe('/calendar')
-    expect(activeNavHref('/calendar/academic', NAV_HREFS)).toBe('/calendar/academic')
+    expect(activeNavHref('/calendar/academic', NAV_HREFS)).toBe('/calendar')
   })
 
   it('keeps a detail route under its list entry', () => {
     expect(activeNavHref('/leave/CQST-LV-2026-0042', NAV_HREFS)).toBe('/leave')
-    expect(activeNavHref('/chat/some-channel', NAV_HREFS)).toBe('/chat')
+    expect(activeNavHref('/tickets/some-ticket', NAV_HREFS)).toBe('/tickets')
   })
 
   it('marks nothing on a route outside the rail', () => {

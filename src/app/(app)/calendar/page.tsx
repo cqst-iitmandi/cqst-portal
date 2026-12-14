@@ -155,12 +155,6 @@ export default async function CalendarPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Link
-            href="/calendar/academic"
-            className={buttonVariants({ variant: 'outline', size: 'md' })}
-          >
-            Academic calendar
-          </Link>
           {canCreate ? (
             <Link
               href="/calendar/new"

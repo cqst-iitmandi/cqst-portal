@@ -30,8 +30,7 @@ export default async function LoginPage({
           role="status"
           className="mt-4 border-l-2 border-warning bg-warning-soft/60 px-3 py-2 text-left text-[12px] leading-relaxed text-ink-600"
         >
-          The portal is temporarily under maintenance. Only a super administrator can
-          sign in until it is switched off.
+          The site is under maintenance.
         </p>
       ) : null}
 

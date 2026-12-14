@@ -25,6 +25,11 @@ export type RunnerAccount = 'cqst_prof' | 'cqst_student'
 
 const HELPER = '/usr/local/sbin/cqst-pueue'
 
+/** Quote a value for bash as a single argument (POSIX single quotes). */
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`
+}
+
 /** Faculty, administration and managers use the professor account. */
 export function runnerAccountForRoles(roles: readonly RoleKey[]): RunnerAccount {
   const professorLike = roles.some(
@@ -63,7 +68,11 @@ export async function dispatchToPueue(input: PueueDispatchInput): Promise<{
   const group = input.gpuCount > 0 ? 'gpu' : 'cpu'
   const threads = Math.min(Math.max(1, input.cpuCores), 96) // 75% ceiling on 128-thread EPYC
   const gpuEnv = input.gpuCount > 0 ? 'CUDA_VISIBLE_DEVICES=0 ' : 'CUDA_VISIBLE_DEVICES="" '
-  const cdPrefix = input.workingDir ? `cd ${JSON.stringify(input.workingDir)} && ` : ''
+  // Single-quote the path for bash. The working directory is a path, never a
+  // command: double quotes would still expand $(...), backticks and ${...}.
+  const cdPrefix = input.workingDir
+    ? `mkdir -p ${shellQuote(input.workingDir)} && cd ${shellQuote(input.workingDir)} && `
+    : ''
   const wrappedCmd =
     `${cdPrefix}OMP_NUM_THREADS=${threads} MKL_NUM_THREADS=${threads} ` +
     `OPENBLAS_NUM_THREADS=${threads} ${gpuEnv}${input.command}`

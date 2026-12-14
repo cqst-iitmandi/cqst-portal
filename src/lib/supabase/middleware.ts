@@ -211,13 +211,17 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
     pathname === `${LOGIN_PATH}/` ||
     pathname.startsWith('/auth/') ||
     pathname === '/api/health' ||
+    pathname === '/api/version' ||
     pathname.startsWith('/_next/')
 
   if (maintenance && !isSuperAdmin && !maintenanceAllowed) {
     if (pathname.startsWith('/api/')) {
-      return NextResponse.json(
-        { ok: false, error: 'The portal is temporarily under maintenance.' },
-        { status: 503 },
+      return withRefreshedCookies(
+        NextResponse.json(
+          { ok: false, error: 'The portal is temporarily under maintenance.' },
+          { status: 503 },
+        ),
+        response,
       )
     }
     const loginUrl = new URL(LOGIN_PATH, request.url)

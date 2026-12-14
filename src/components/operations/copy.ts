@@ -7,7 +7,7 @@ export const operationsCopy = {
   eyebrow: 'Administration / Operations',
   title: 'Office operations',
   description:
-    'Submission windows, freeze and grace periods, DC/APC review calendars, and TA duties. Every change is a server action and is recorded in the audit log.',
+    'Submission windows, freeze and grace periods, the annual DC/APC report window, and TA duties. Every change is a server action and is recorded in the audit log.',
   backToAdmin: 'Administration',
   freeze: {
     title: 'Leave freeze windows',
@@ -72,10 +72,10 @@ export const operationsCopy = {
     emptyHint: 'Only one yearly window is needed; saving the same year updates it.',
   },
   reviews: {
-    title: 'DC / APC review cycle',
+    title: 'DC / APC annual report window',
     description:
-      'The office calendar for progress reports. DC covers PhD, iPhD and joint PhD; APC covers M.Tech (Research) and M.Sc.',
-    formTitle: 'Set the review window',
+      'The office calendar for the annual DC/APC report. DC covers PhD, iPhD and joint PhD; APC covers M.Tech (Research) and M.Sc. A scholar files once inside their committee’s window.',
+    formTitle: 'Set the report window',
     year: 'Year',
     kind: 'Committee',
     kindDc: 'DC (PhD / iPhD / joint PhD)',

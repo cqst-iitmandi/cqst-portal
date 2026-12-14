@@ -3,24 +3,34 @@
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
-import { Textarea } from '@/components/ui/input'
-import { decideLeave, grantBridgeExemptionAction } from '@/server/actions/leave'
+import { Input, Textarea } from '@/components/ui/input'
+import {
+  adjustLeaveEndAction,
+  decideLeave,
+  grantBridgeExemptionAction,
+} from '@/server/actions/leave'
 
 export function OfficeLeaveControls({
   requestId,
   canGrantBridge,
   canRaiseBack,
+  canAdjustEnd,
+  currentEnd,
 }: {
   requestId: string
   canGrantBridge: boolean
   canRaiseBack: boolean
+  canAdjustEnd: boolean
+  currentEnd: string
 }) {
   const router = useRouter()
   const [pending, startTransition] = useTransition()
   const [reason, setReason] = useState('')
+  const [actualEnd, setActualEnd] = useState(currentEnd)
+  const [adjustNote, setAdjustNote] = useState('')
   const [msg, setMsg] = useState<string | null>(null)
 
-  if (!canGrantBridge && !canRaiseBack) return null
+  if (!canGrantBridge && !canRaiseBack && !canAdjustEnd) return null
 
   function onExempt() {
     setMsg(null)
@@ -58,6 +68,45 @@ export function OfficeLeaveControls({
             Accept weekend / holiday exemption
           </Button>
         </div>
+      ) : null}
+
+      {canAdjustEnd ? (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            setMsg(null)
+            startTransition(async () => {
+              const res = await adjustLeaveEndAction(requestId, actualEnd, adjustNote)
+              setMsg(res.message)
+              if (res.ok) router.refresh()
+            })
+          }}
+          className="space-y-2 border-b border-line pb-3"
+        >
+          <label className="block text-[12px] font-medium text-ink">
+            Early return / shorten approved leave
+          </label>
+          <p className="text-[11px] text-ink-500">
+            The person applied until {currentEnd}. Record the actual last day; unused
+            days are returned to the balance automatically.
+          </p>
+          <Input
+            type="date"
+            value={actualEnd}
+            onChange={(event) => setActualEnd(event.target.value)}
+            aria-label="Actual last day of leave"
+            required
+          />
+          <Input
+            value={adjustNote}
+            onChange={(event) => setAdjustNote(event.target.value)}
+            placeholder="Note (optional)"
+            aria-label="Adjustment note"
+          />
+          <Button type="submit" size="sm" variant="outline" disabled={pending}>
+            Record early return and credit days
+          </Button>
+        </form>
       ) : null}
 
       {canRaiseBack ? (

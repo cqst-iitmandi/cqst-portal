@@ -46,6 +46,8 @@ export interface SessionUser {
   id: string
   email: string
   fullName: string
+  /** `profiles.avatar_path`; the layout turns it into a public URL. */
+  avatarPath: string | null
   status: ProfileStatus
   roles: RoleKey[]
   primaryRole: RoleKey
@@ -115,7 +117,7 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
   ] = await Promise.all([
     supabase
       .from('profiles')
-      .select('full_name, email, status, tenure_end')
+      .select('full_name, email, avatar_path, status, tenure_end')
       .eq('id', user.id)
       .maybeSingle(),
     supabase.from('user_roles').select('role_key, expires_at').eq('user_id', user.id),
@@ -148,7 +150,7 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
       const admin = createAdminClient()
       const { data: adminProfile } = await admin
         .from('profiles')
-        .select('full_name, email, status, tenure_end')
+        .select('full_name, email, avatar_path, status, tenure_end')
         .eq('id', user.id)
         .maybeSingle()
       resolvedProfile = adminProfile
@@ -296,6 +298,7 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
     id: user.id,
     email: resolvedProfile.email,
     fullName: resolvedProfile.full_name,
+    avatarPath: resolvedProfile.avatar_path ?? null,
     status: resolvedProfile.status,
     roles,
     primaryRole,

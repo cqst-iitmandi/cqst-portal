@@ -84,8 +84,8 @@ export function committeeKindShort(kind: CommitteeKind): string {
 
 export function committeeKindDescription(kind: CommitteeKind): string {
   return kind === 'dc'
-    ? 'Reviews the six-monthly or annual progress of a PhD, iPhD or Joint PhD scholar.'
-    : 'Reviews the six-monthly progress of an M.Tech (Research) or course-based scholar.'
+    ? 'Records the annual DC review of a PhD, iPhD or Joint PhD scholar.'
+    : 'Records the annual APC review of an M.Tech (Research) or course-based scholar.'
 }
 
 export function committeeMemberRoleLabel(role: string): string {

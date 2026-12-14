@@ -54,6 +54,8 @@ import type { PersonOption, TypeUsage } from './types'
 export interface RequestFormProps {
   /** The signed-in person: the default applicant. */
   initialApplicantId: string
+  /** The signed-in viewer; proxy is any other id. */
+  selfId?: string
   initialBalance: Balance
   initialExisting: LeaveWindow[]
   initialApplicantRoles?: readonly RoleKey[]
@@ -147,6 +149,7 @@ function academicYearOf(isoDate: string): string | null {
  */
 export function RequestForm({
   initialApplicantId,
+  selfId = initialApplicantId,
   initialBalance,
   initialExisting,
   initialApplicantRoles = [],
@@ -178,7 +181,7 @@ export function RequestForm({
   const [busy, setBusy] = useState(false)
   const [submitted, setSubmitted] = useState<{ id: string; ref: string } | null>(null)
 
-  const isProxy = applicantId !== initialApplicantId
+  const isProxy = applicantId !== selfId
   const activePreview = preview?.applicantId === applicantId ? preview : null
   const balance = activePreview?.balance ?? initialBalance
   const existing = activePreview?.existing ?? initialExisting
@@ -306,7 +309,7 @@ export function RequestForm({
     setError(null)
     setContextNote(null)
 
-    if (id === initialApplicantId) {
+    if (id === selfId) {
       const nextDefault = defaultLeaveTypeForRoles(initialApplicantRoles)
       const eligibleKeys = new Set(leaveTypesForRoles(initialApplicantRoles).map((t) => t.key))
       if (eligibleKeys.size > 0 && !eligibleKeys.has(values.leaveType)) {
@@ -560,7 +563,7 @@ export function RequestForm({
               >
                 {people.map((person) => (
                   <option key={person.id} value={person.id}>
-                    {person.id === initialApplicantId
+                    {person.id === selfId
                       ? `Myself — ${person.fullName}`
                       : `${person.fullName}${person.roleTitle ? ` · ${person.roleTitle}` : ''}`}
                   </option>

@@ -82,7 +82,6 @@ const ROUTE_EXPECTATIONS: readonly RouteExpectation[] = [
   {
     path: '/leave/new',
     allowed: [
-      'prof',
       'office',
       'phd',
       'iphd',
@@ -92,7 +91,7 @@ const ROUTE_EXPECTATIONS: readonly RouteExpectation[] = [
       'postdoc',
       'project_staff',
     ],
-    note: 'self-service leave excludes course-based students and interns',
+    note: 'self-service leave excludes chair, prof, office self, course-based students and interns',
   },
   {
     path: '/claims/new',
@@ -111,8 +110,8 @@ const ROUTE_EXPECTATIONS: readonly RouteExpectation[] = [
   },
   {
     path: '/projects',
-    allowed: ['chair', 'prof', 'office'],
-    note: 'project administration is academic staff only',
+    allowed: [],
+    note: 'project administration was removed',
   },
   {
     path: '/announcements/new',
@@ -150,10 +149,7 @@ describe('route access matrix', () => {
       '/calendar',
       '/meetings',
       '/announcements',
-      '/tasks',
-      '/requests',
       '/bugs',
-      '/chat',
       '/resources',
       '/compute',
       '/tickets',

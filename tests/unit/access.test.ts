@@ -17,8 +17,8 @@ describe('route access', () => {
     }
   })
 
-  it('allows prof into /admin/groups while blocking /admin', () => {
-    expect(canAccessPath(['prof'], '/admin/groups')).toBe(true)
+  it('keeps the removed project group closed even to prof', () => {
+    expect(canAccessPath(['prof'], '/admin/groups')).toBe(false)
     expect(canAccessPath(['prof'], '/admin')).toBe(false)
     expect(canAccessPath(['resources_manager'], '/resources')).toBe(true)
     expect(canAccessPath(['resources_manager'], '/compute')).toBe(true)
@@ -38,8 +38,8 @@ describe('route access', () => {
     expect(canAccessPath(['super_admin'], '/admin/platform')).toBe(true)
   })
 
-  it('lets a professor raise their own leave, routed to the office and chair', () => {
-    expect(canAccessPath(['prof'], '/leave/new')).toBe(true)
+  it('keeps professors out of self-leave, but keeps their approvals', () => {
+    expect(canAccessPath(['prof'], '/leave/new')).toBe(false)
     expect(canAccessPath(['prof'], '/approvals')).toBe(true)
   })
 
@@ -94,7 +94,7 @@ describe('route access', () => {
       expect(canAccessPath([staff], '/meetings/new')).toBe(true)
       expect(canAccessPath([staff], '/announcements/new')).toBe(true)
       expect(canAccessPath([staff], '/calendar/new')).toBe(true)
-      expect(canAccessPath([staff], '/projects')).toBe(true)
+      expect(canAccessPath([staff], '/projects')).toBe(false)
     }
 
     // The platform super_admin does not inherit academic surfaces.
@@ -127,7 +127,7 @@ describe('route access', () => {
   it('takes the union when several roles are held', () => {
     expect(canAccessPath(['phd', 'office'], '/admin')).toBe(true)
     expect(canAccessPath(['mtech', 'office'], '/admin/users/new')).toBe(true)
-    expect(canAccessPath(['chair', 'prof'], '/leave/new')).toBe(true)
+    expect(canAccessPath(['chair', 'prof'], '/leave/new')).toBe(false)
   })
 })
 
@@ -141,10 +141,8 @@ describe('org seat route access', () => {
     '/admin',
     '/admin/users',
     '/admin/operations',
-    '/admin/audit',
     '/admin/org',
     '/admin/students',
-    '/admin/groups',
     '/admin/committees',
     '/approvals',
   ] as const
@@ -174,7 +172,7 @@ describe('org seat route access', () => {
     // The chair deliberately may not: a chair seat does not widen those forms.
     expect(canAccessPath([], '/leave/new', SEAT_CHAIR)).toBe(false)
     expect(canAccessPath([], '/claims/new', SEAT_CHAIR)).toBe(false)
-    expect(canAccessPath([], '/projects', SEAT_CHAIR)).toBe(true)
+    expect(canAccessPath([], '/projects', SEAT_CHAIR)).toBe(false)
   })
 
   it('does not widen a professor or a scholar without a seat', () => {

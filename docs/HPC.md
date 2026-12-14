@@ -14,6 +14,26 @@ Live inventory captured on 11 December 2026 from `172.18.72.31` (`cqst`).
 | Disk | 899 GB NVMe, about 825 GB free |
 | Services | nginx, Docker, Supabase (db, auth, rest, storage, kong), Pueue, JupyterHub, Redis, `cqst-portal.service` |
 
+## Job storage and cleanup
+
+- Portal batch jobs default to `/srv/cqst/jobs/<account>/<job-ref>`; users may also
+  choose their home or NAS path.
+- A daily timer (`cqst-job-gc.timer`, 03:15) deletes job directories under
+  `/srv/cqst/jobs` when their last write is more than seven days old. NAS and home
+  directories are not touched by that cleanup.
+- A completed job shows the download command in the portal:
+  `rsync -av <account>@172.18.72.31:<job-folder>/ ./`.
+- NAS is a compute workspace, not archival storage. Keep the canonical copy on
+  the user's own machine or an approved institutional store.
+- Per-job hard caps are a resources-manager decision on request; the shared
+  account/NAS quota remains the hard ceiling that Pueue cannot override.
+
+## Software requests
+
+Python/R packages belong in the user's own venv/conda. System-wide or licensed
+software is requested through an **IT / Server / HPC Support** ticket, which is
+routed to the resources manager; no research account has `sudo`.
+
 ## Software installed and why
 
 | Software | Why |

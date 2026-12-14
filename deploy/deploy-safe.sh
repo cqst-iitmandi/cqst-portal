@@ -17,6 +17,7 @@ RELEASES="$ROOT/releases"
 PREVIOUS="$RELEASES/previous"
 SERVICE=cqst-portal
 HEALTH_URL=http://127.0.0.1:3000/api/health
+VERSION_URL=http://127.0.0.1:3000/api/version
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 MIN_FREE_KIB=${MIN_FREE_KIB:-3145728} # 3 GiB: new tree + previous tree + headroom
 
@@ -31,6 +32,21 @@ wait_healthy() {
     fi
     sleep 2
   done
+  return 1
+}
+
+# A stale process still holding :3000 would answer /api/health for the old
+# release, so also require the build id we just compiled.
+wait_serving_build() {
+  local i served
+  for i in $(seq 1 15); do
+    served=$(curl -fsS --max-time 5 "$VERSION_URL" 2>/dev/null | tr -d '[:space:]') || served=''
+    if [ "$served" = "$BUILD_ID" ]; then
+      return 0
+    fi
+    sleep 2
+  done
+  echo "deploy-safe: expected build $BUILD_ID, served ${served:-<none>}" >&2
   return 1
 }
 
@@ -133,6 +149,10 @@ tar xzf "$TARBALL" -C "$STAGE"
 [ -f "$STAGE/package.json" ] || die "tarball has no package.json; refusing to swap it in."
 [ -f "$STAGE/package-lock.json" ] || die "tarball has no package-lock.json; npm ci cannot run."
 
+# Next loads .env.local / .env.production.local ahead of .env.production, so a
+# stale copy would inline an old NEXT_PUBLIC_BUILD_ID and silence the reload.
+rm -f "$STAGE/.env.local" "$STAGE/.env.production.local"
+
 # The runtime environment is deliberately not in the tarball. Carry the current
 # one into the staged tree so the build inlines the same NEXT_PUBLIC_* values
 # and the swap keeps the service working.
@@ -140,6 +160,17 @@ if [ -f "$APP/.env.production" ]; then
   cp -a "$APP/.env.production" "$STAGE/.env.production"
 else
   echo "deploy-safe: warning: $APP/.env.production is missing; the new release will start unconfigured." >&2
+fi
+
+# A fresh build ID lets an open tab detect that its Server Action IDs are stale
+# and reload once, instead of reporting a connection error on submit.
+BUILD_ID=$(date -u +%Y%m%d%H%M%S)
+if [ -f "$STAGE/.env.production" ]; then
+  if grep -q '^NEXT_PUBLIC_BUILD_ID=' "$STAGE/.env.production"; then
+    sed -i "s/^NEXT_PUBLIC_BUILD_ID=.*/NEXT_PUBLIC_BUILD_ID=$BUILD_ID/" "$STAGE/.env.production"
+  else
+    printf 'NEXT_PUBLIC_BUILD_ID=%s\n' "$BUILD_ID" >> "$STAGE/.env.production"
+  fi
 fi
 
 # The APK is a build artifact, not source. Put it in place before `next build`
@@ -197,7 +228,7 @@ fi
 log "starting $SERVICE"
 systemctl start "$SERVICE" || true
 
-if wait_healthy; then
+if wait_healthy && wait_serving_build; then
   echo "health: OK"
   update_integrity
   prune_releases

@@ -1,11 +1,11 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { ArrowLeft, ArrowRight, GraduationCap } from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
 
 import { AdvisorForm } from '@/components/admin/advisor-form'
 import { GroupAdviseeAction } from '@/components/admin/group-advisee-action'
 import { day } from '@/components/projects/labels'
-import { buttonVariants } from '@/components/ui/button'
+
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp } from '@/components/ui/stamp'
@@ -164,15 +164,6 @@ export default async function AdvisorsPage() {
             and only acceptance starts the assignment.
           </p>
         </div>
-
-        <Link
-          href="/admin/groups"
-          className={buttonVariants({ variant: 'outline', size: 'sm' })}
-        >
-          <GraduationCap aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
-          Research groups
-          <ArrowRight aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
-        </Link>
       </div>
 
       {scholars.length === 0 || advisors.length === 0 ? (

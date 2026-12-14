@@ -181,8 +181,7 @@ export const onboardingAdminCopy = {
     reject: 'Reject application',
     busy: 'Working…',
     finalised: 'This application has already been decided.',
-    notReady:
-      'The applicant has not verified their email or the guide has not approved yet.',
+    notReady: 'The guide has not approved yet.',
   },
   script: {
     title: 'Provisioning script',

@@ -77,7 +77,7 @@ export const PROFILE_COPY = {
 export const SETTINGS_COPY = {
   eyebrow: 'Account',
   title: 'Settings',
-  intro: 'Security, notifications and sessions. Personal details live on your profile.',
+  intro: 'Your photo, security, notifications and sessions. Personal details live on your profile.',
   profileLink: 'Edit personal details',
 
   securityTitle: 'Account & security',
@@ -103,10 +103,22 @@ export const SETTINGS_COPY = {
     'Required for staff, and for anyone holding an office or chair seat. Set up an authenticator to continue.',
   mfaLink: 'Manage two-factor',
 
+  photoTitle: 'Profile photo',
+  photoHint:
+    'Shown on your profile card, in the directory and in the top bar. Your initials are used when no photo is set.',
+  photoFormat: 'JPEG or PNG, at most 2 MB.',
+  photoChoose: 'Choose photo',
+  photoUpload: 'Upload photo',
+  photoUploading: 'Uploading…',
+  photoRemove: 'Remove photo',
+  photoRemoving: 'Removing…',
+  photoSaved: 'Profile photo updated.',
+  photoRemoved: 'Profile photo removed.',
+  photoReadOnly: 'Photos are read-only while your account is not active.',
+
   notificationsTitle: 'Notifications',
   notificationsHint:
-    'Email digests are separate from live notifications. Preferences are saved against your account.',
-  daily: 'Daily digest',
+    'Email digests are separate from live notifications. Preferences are saved against your account.',  daily: 'Daily digest',
   dailyHint: 'One summary each working morning.',
   weekly: 'Weekly digest',
   weeklyHint: 'A summary every Monday with the week ahead.',

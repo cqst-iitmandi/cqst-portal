@@ -1,5 +1,7 @@
 'use server'
 
+import { randomUUID } from 'node:crypto'
+
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { z } from 'zod'
@@ -12,6 +14,13 @@ import {
   type Gender,
   type NotificationCategories,
 } from '@/components/profile/options'
+import {
+  AVATAR_BUCKET,
+  AVATAR_MAX_BYTES,
+  isOwnAvatarPath,
+  newAvatarPath,
+  sniffAvatarMime,
+} from '@/lib/avatar'
 import { decryptField, encryptField, maskSecret } from '@/lib/secure-fields'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
@@ -50,6 +59,8 @@ export interface OwnProfile {
   email: string
   fullName: string
   displayName: string | null
+  /** `profiles.avatar_path`; the caller turns it into a public URL. */
+  avatarPath: string | null
   roleTitle: string | null
   department: string | null
   rollNumber: string | null
@@ -88,7 +99,7 @@ export interface NotificationPreferences {
 }
 
 const PROFILE_COLUMNS =
-  'email, full_name, display_name, role_title, department, roll_number, status, joined_on, funding_source, group_id, gender, blood_group, date_of_birth, phone_enc, address_enc, emergency_contact_enc, bank_account_enc, bank_ifsc_enc, bank_name_enc' as const
+  'email, full_name, display_name, avatar_path, role_title, department, roll_number, status, joined_on, funding_source, group_id, gender, blood_group, date_of_birth, phone_enc, address_enc, emergency_contact_enc, bank_account_enc, bank_ifsc_enc, bank_name_enc' as const
 
 const GROUP_COLUMNS = 'id, name, description, advisor_id' as const
 
@@ -225,6 +236,7 @@ export async function readOwnProfile(): Promise<OwnProfile | null> {
     email: profile.email,
     fullName: profile.full_name,
     displayName: profile.display_name,
+    avatarPath: profile.avatar_path,
     roleTitle: profile.role_title,
     department: profile.department,
     rollNumber: profile.roll_number,
@@ -495,6 +507,207 @@ export async function updateOwnProfile(input: unknown): Promise<ActionResult> {
 
   revalidatePath('/profile')
   return { ok: true, message: 'Profile updated.' }
+}
+
+/**
+ * The owner's stored photo path, for the settings screen.
+ *
+ * Narrow on purpose: the settings page shows a photo chooser, not the encrypted
+ * personal fields `readOwnProfile()` decrypts.
+ */
+export async function readOwnAvatarPath(): Promise<string | null> {
+  const session = await requirePageAccess('/settings')
+  const supabase = await createClient()
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('avatar_path')
+    .eq('id', session.id)
+    .maybeSingle()
+
+  if (error) {
+    console.error('profile.avatar.read failed:', error.message)
+    return null
+  }
+
+  return data?.avatar_path ?? null
+}
+
+/**
+ * Record a profile change by field name only. Shared by the avatar actions so a
+ * photo change is as reviewable as a name change, without logging the path or
+ * the bytes.
+ */
+async function auditProfileChange(
+  userId: string,
+  actorRole: string,
+  fields: readonly string[],
+): Promise<void> {
+  try {
+    const admin = createAdminClient()
+    const { error } = await admin.from('audit_log').insert({
+      actor_id: userId,
+      actor_role: actorRole,
+      action: 'profile.update',
+      entity_type: 'profile',
+      entity_id: userId,
+      before: null,
+      after: { fields: [...fields] },
+    })
+
+    if (error) console.error('profile.avatar audit write failed:', error.message)
+  } catch (auditError) {
+    console.error('profile.avatar audit write failed:', auditError)
+  }
+}
+
+/**
+ * Upload a profile photo and point `profiles.avatar_path` at it.
+ *
+ * The caller's own client is used for both steps, so the `avatars` bucket
+ * policy (`{uid}/…`) and `profiles_update_self` remain the authority. The old
+ * object is deleted only after the new path is stored, and only when it sits
+ * under this person's prefix — a stored path that points elsewhere is left
+ * untouched rather than used to delete another person's file.
+ */
+const avatarUploadSchema = z.object({
+  size: z
+    .number()
+    .int()
+    .positive('The selected file is empty. Choose another photo.')
+    .max(AVATAR_MAX_BYTES, 'The photo must be 2 MB or smaller.'),
+})
+
+export async function updateOwnAvatar(formData: FormData): Promise<ActionResult> {
+  const session = await requirePageAccess('/settings')
+
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only an active account can change its photo.' }
+  }
+
+  const entry = formData.get('avatar')
+  if (entry === null || typeof entry === 'string') {
+    return { ok: false, message: 'Choose a JPEG or PNG photo first.' }
+  }
+
+  const parsed = avatarUploadSchema.safeParse({ size: entry.size })
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? 'The photo could not be read.',
+    }
+  }
+
+  const bytes = Buffer.from(await entry.arrayBuffer())
+  const mime = sniffAvatarMime(bytes)
+  if (!mime) {
+    return { ok: false, message: 'The photo must be a JPEG or PNG image.' }
+  }
+
+  const supabase = await createClient()
+  const { data: current, error: readError } = await supabase
+    .from('profiles')
+    .select('avatar_path')
+    .eq('id', session.id)
+    .maybeSingle()
+
+  if (readError) {
+    return { ok: false, message: 'Your profile could not be read. Try again.' }
+  }
+
+  const path = newAvatarPath(session.id, mime, randomUUID())
+  const { error: uploadError } = await supabase.storage
+    .from(AVATAR_BUCKET)
+    .upload(path, bytes, { contentType: mime, upsert: false, cacheControl: '3600' })
+
+  if (uploadError) {
+    console.error('profile.avatar upload failed:', uploadError.message)
+    return { ok: false, message: 'The photo could not be uploaded. Try again.' }
+  }
+
+  const { error: updateError } = await supabase
+    .from('profiles')
+    .update({ avatar_path: path })
+    .eq('id', session.id)
+
+  if (updateError) {
+    // Leave nothing orphaned when the row write fails.
+    const { error: rollbackError } = await supabase.storage
+      .from(AVATAR_BUCKET)
+      .remove([path])
+    if (rollbackError) {
+      console.error('profile.avatar rollback failed:', rollbackError.message)
+    }
+    return { ok: false, message: 'Your photo was uploaded but not saved. Try again.' }
+  }
+
+  const previous = current?.avatar_path ?? null
+  if (previous && previous !== path && isOwnAvatarPath(previous, session.id)) {
+    const { error: removeError } = await supabase.storage
+      .from(AVATAR_BUCKET)
+      .remove([previous])
+    // A failed cleanup is not a failed change: the profile already points at the
+    // new object, and the old file is still inside the owner's own prefix.
+    if (removeError) {
+      console.error('profile.avatar old object removal failed:', removeError.message)
+    }
+  }
+
+  await auditProfileChange(session.id, session.primaryRole, ['avatar_path'])
+
+  revalidatePath('/settings')
+  revalidatePath('/profile')
+  revalidatePath('/directory')
+  return { ok: true, message: 'Profile photo updated.' }
+}
+
+/**
+ * Remove the profile photo and fall back to initials in the UI.
+ *
+ * The row is cleared first so a failed storage delete cannot leave the profile
+ * pointing at a file this action just removed.
+ */
+export async function removeOwnAvatar(): Promise<ActionResult> {
+  const session = await requirePageAccess('/settings')
+
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only an active account can change its photo.' }
+  }
+
+  const supabase = await createClient()
+  const { data: current, error: readError } = await supabase
+    .from('profiles')
+    .select('avatar_path')
+    .eq('id', session.id)
+    .maybeSingle()
+
+  if (readError) {
+    return { ok: false, message: 'Your profile could not be read. Try again.' }
+  }
+
+  const { error } = await supabase
+    .from('profiles')
+    .update({ avatar_path: null })
+    .eq('id', session.id)
+
+  if (error) return { ok: false, message: error.message }
+
+  const previous = current?.avatar_path ?? null
+  if (previous && isOwnAvatarPath(previous, session.id)) {
+    const { error: removeError } = await supabase.storage
+      .from(AVATAR_BUCKET)
+      .remove([previous])
+    if (removeError) {
+      console.error('profile.avatar removal failed:', removeError.message)
+    }
+  }
+
+  await auditProfileChange(session.id, session.primaryRole, ['avatar_path'])
+
+  revalidatePath('/settings')
+  revalidatePath('/profile')
+  revalidatePath('/directory')
+  return { ok: true, message: 'Profile photo removed.' }
 }
 
 const notificationSchema = z.object({

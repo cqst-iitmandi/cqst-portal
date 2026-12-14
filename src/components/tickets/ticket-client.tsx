@@ -9,7 +9,9 @@ import { createTicketAction } from '@/server/actions/tickets'
 export function NewTicketForm() {
   const router = useRouter()
   const [pending, startTransition] = useTransition()
-  const [category, setCategory] = useState<'complaint' | 'improvement' | 'maintenance' | 'it_support' | 'other'>('complaint')
+  const [category, setCategory] = useState<
+    'complaint' | 'improvement' | 'maintenance' | 'it_support' | 'other' | 'arrangement' | 'procurement'
+  >('complaint')
   const [priority, setPriority] = useState<'low' | 'normal' | 'high' | 'urgent'>('normal')
   const [subject, setSubject] = useState('')
   const [description, setDescription] = useState('')
@@ -45,7 +47,9 @@ export function NewTicketForm() {
             <option value="complaint">Complaint</option>
             <option value="improvement">Improvement / Suggestion</option>
             <option value="maintenance">Facility / Maintenance</option>
-            <option value="it_support">IT / Server Support</option>
+            <option value="it_support">IT / Server / HPC Support</option>
+            <option value="arrangement">Office arrangement</option>
+            <option value="procurement">Procurement</option>
             <option value="other">Other</option>
           </select>
         </div>

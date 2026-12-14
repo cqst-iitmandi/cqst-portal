@@ -190,7 +190,7 @@ describe('row to item mapping', () => {
     expect(taskToItem({ ...row, due_at: null }, 'personal', null)).toBeNull()
   })
 
-  it('links an academic holiday to the academic calendar', () => {
+  it('links an academic item to the calendar list', () => {
     const mapped = academicToItem({
       id: 'a1',
       item_type: 'holiday',
@@ -201,7 +201,7 @@ describe('row to item mapping', () => {
 
     expect(mapped.source).toBe('holiday')
     expect(mapped.endsOnKey).toBe('2026-12-28')
-    expect(mapped.href).toBe('/calendar/academic')
+    expect(mapped.href).toBe('/calendar')
   })
 
   it('renders DC and APC review windows as office deadlines', () => {

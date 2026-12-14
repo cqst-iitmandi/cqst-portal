@@ -99,7 +99,7 @@ export default async function AdminAuditPage({
     to?: string | string[]
   }>
 }) {
-  await requirePageAccess('/admin')
+  await requirePageAccess('/admin/audit')
   const params = await searchParams
 
   const actorParam = first(params.actor)

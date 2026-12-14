@@ -10,7 +10,7 @@ import { requirePageAccess } from '@/server/auth/guard'
 export const metadata: Metadata = { title: 'Academic Calendar' }
 
 export default async function AcademicCalendarPage() {
-  const session = await requirePageAccess('/calendar')
+  const session = await requirePageAccess('/calendar/academic')
   const supabase = await createClient()
   const canManage = hasAnyRole(session.roles, ['office', 'chair', 'super_admin'])
   const org = orgBranding({ code: session.orgCode, name: session.orgName })

@@ -30,23 +30,33 @@ export default async function NewLeavePage() {
   const year = academicYearFor()
   const today = todayIST()
 
-  const [balance, existing, typeUsage, meta, others] = await Promise.all([
-    readBalance(supabase, session.id, year),
-    readLiveWindows(supabase, session.id),
-    readAllTypeUsage(supabase, session.id, year),
-    readApplicantMeta(session.id),
-    canRaise ? listActivePeople(supabase, session.id) : Promise.resolve<PersonRef[]>([]),
-  ])
+  const others = canRaise
+    ? await listActivePeople(supabase, session.id)
+    : ([] as PersonRef[])
+  // The form opens on the first selectable person, so its balance, leave types
+  // and existing windows must be that person's — not the office user's own.
+  const applicantId = canRaise ? (others[0]?.id ?? '') : session.id
 
-  const people: PersonRef[] = [
-    {
-      id: session.id,
-      fullName: session.fullName,
-      email: session.email,
-      roleTitle: session.roleLabel,
-    },
-    ...others,
-  ]
+  const [balance, existing, typeUsage, meta] = applicantId
+    ? await Promise.all([
+        readBalance(supabase, applicantId, year),
+        readLiveWindows(supabase, applicantId),
+        readAllTypeUsage(supabase, applicantId, year),
+        readApplicantMeta(applicantId),
+      ])
+    : [null, [], {}, null]
+
+  const people: PersonRef[] = canRaise
+    ? others
+    : [
+        {
+          id: session.id,
+          fullName: session.fullName,
+          email: session.email,
+          roleTitle: session.roleLabel,
+        },
+      ]
+  const initialApplicantId = applicantId
 
   return (
     <div className="space-y-7">
@@ -83,21 +93,28 @@ export default async function NewLeavePage() {
       </div>
 
       {session.status === 'active' ? (
-        <RequestForm
-          initialApplicantId={session.id}
-          initialBalance={balance}
-          initialExisting={existing}
-          initialApplicantRoles={meta.roles}
-          initialTypeUsage={typeUsage}
-          initialJoinedOn={meta.joinedOn}
-          initialFundingSource={meta.fundingSource}
-          initialHasPrimaryAdvisor={meta.hasActivePrimaryAdvisor}
-          initialHasProjectLead={meta.hasActiveProjectLead}
-          people={people}
-          canRaiseFor={canRaise}
-          academicYear={year}
-          today={today}
-        />
+        initialApplicantId && balance && meta ? (
+          <RequestForm
+            initialApplicantId={initialApplicantId}
+            selfId={session.id}
+            initialBalance={balance}
+            initialExisting={existing}
+            initialApplicantRoles={meta.roles}
+            initialTypeUsage={typeUsage}
+            initialJoinedOn={meta.joinedOn}
+            initialFundingSource={meta.fundingSource}
+            initialHasPrimaryAdvisor={meta.hasActivePrimaryAdvisor}
+            initialHasProjectLead={meta.hasActiveProjectLead}
+            people={people}
+            canRaiseFor={canRaise}
+            academicYear={year}
+            today={today}
+          />
+        ) : (
+          <p className="rounded-sm border border-line bg-surface p-6 text-[13px] text-ink-500">
+            There is no other active member to raise leave for right now.
+          </p>
+        )
       ) : null}
     </div>
   )

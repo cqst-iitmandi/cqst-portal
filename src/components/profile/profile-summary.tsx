@@ -15,6 +15,8 @@ import type { OwnProfile } from '@/server/actions/profile'
 export interface ProfileSummaryProps {
   profile: OwnProfile
   roleLabel: string
+  /** Public URL of `profile.avatarPath`, resolved by the page. */
+  avatarUrl?: string | null
 }
 
 function IdentityRow({
@@ -38,11 +40,11 @@ function IdentityRow({
  * Read-only identity held by the office: name, email, roll, programme,
  * department, joining date and funding. Editing lives in the form below.
  */
-export function ProfileSummary({ profile, roleLabel }: ProfileSummaryProps) {
+export function ProfileSummary({ profile, roleLabel, avatarUrl }: ProfileSummaryProps) {
   return (
     <Card>
       <CardContent className="flex flex-col gap-5 sm:flex-row sm:items-start">
-        <Avatar name={profile.fullName} size="lg" />
+        <Avatar name={profile.fullName} src={avatarUrl ?? undefined} size="lg" />
 
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">

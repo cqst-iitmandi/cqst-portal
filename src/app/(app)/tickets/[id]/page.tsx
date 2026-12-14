@@ -4,6 +4,11 @@ import { notFound } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
 
 import { StatusStamp } from '@/components/ui/stamp'
+import {
+  ticketCategoryLabel,
+  ticketQueueLabel,
+  ticketStatusLabel,
+} from '@/components/tickets/labels'
 import { hasAnyRole } from '@/lib/rbac'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
@@ -24,7 +29,7 @@ export default async function TicketDetailPage({
   const supabase = await createClient()
   const { data: ticket } = await supabase
     .from('tickets')
-    .select('id, ref, created_by, category, priority, subject, description, status, resolution_note, created_at')
+    .select('id, ref, created_by, category, priority, subject, description, status, routed_role, resolution_note, created_at')
     .eq('id', id)
     .maybeSingle()
 
@@ -36,7 +41,10 @@ export default async function TicketDetailPage({
     .eq('ticket_id', ticket.id)
     .order('created_at', { ascending: true })
 
-  const isManager = hasAnyRole(session.roles, ['office', 'chair', 'resources_manager', 'super_admin'])
+  const isManager =
+    hasAnyRole(session.roles, ['office', 'chair', 'resources_manager', 'super_admin']) ||
+    session.isOrgOffice ||
+    session.isOrgChair
 
   return (
     <div className="space-y-6">
@@ -51,7 +59,8 @@ export default async function TicketDetailPage({
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-line pb-5">
         <div>
           <p className="font-mono text-[11px] text-ink-400">
-            {ticket.ref ?? ticket.id.slice(0, 8)} · {ticket.category} · {ticket.priority}
+            {ticket.ref ?? ticket.id.slice(0, 8)} · {ticketCategoryLabel(ticket.category)} ·{' '}
+            {ticket.priority} · {ticketQueueLabel(ticket.routed_role)}
           </p>
           <h1 className="mt-1 font-display text-2xl text-ink">{ticket.subject}</h1>
         </div>
@@ -64,7 +73,7 @@ export default async function TicketDetailPage({
                 : 'pending'
           }
         >
-          {ticket.status.replace('_', ' ')}
+          {ticketStatusLabel(ticket.status)}
         </StatusStamp>
       </div>
 

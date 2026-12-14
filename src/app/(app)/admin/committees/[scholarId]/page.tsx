@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { ArrowLeft, ClipboardList, UserCog } from 'lucide-react'
+import { ArrowLeft, ClipboardList, FileText, UserCog } from 'lucide-react'
 
 import { committeeCopy } from '@/components/committees/copy'
 import { CloseCommitteeButton } from '@/components/committees/close-committee'
@@ -398,6 +398,30 @@ export default async function CommitteeDetailPage({
           </CardContent>
         </Card>
       ) : null}
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <FileText
+              aria-hidden="true"
+              strokeWidth={1.75}
+              className="size-4 text-ink-300"
+            />
+            {committeeCopy.detail.annualReport}
+          </CardTitle>
+          <p className="text-[12px] text-ink-400">
+            {committeeCopy.detail.annualReportHint}
+          </p>
+        </CardHeader>
+        <CardContent>
+          <Link
+            href={`/progress?scholar=${scholarId}`}
+            className="inline-flex items-center gap-1.5 rounded-xs text-[12px] font-medium text-gold-700 hover:underline hover:underline-offset-4"
+          >
+            {committeeCopy.detail.openAnnualReport}
+          </Link>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

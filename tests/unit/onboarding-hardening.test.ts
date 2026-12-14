@@ -29,8 +29,10 @@ import type { OnboardingStatus } from '@/types/database'
  *
  * The concurrency guarantees themselves live in Postgres; these tests pin the
  * rules the actions derive from them and assert the SQL/action invariants that
- * would silently regress (a read-modify-write counter, a full profile upsert, a
- * closed-form gate in the verify path). The database integration suite is
+ * would silently regress (a read-modify-write counter, a full profile upsert,
+ * a closed-form gate on the public form). The emailed-code step is gone — the
+ * institute domain is the verification — but the counter remains for the rows
+ * the old flow left behind. The database integration suite is
  * `tests/rls/rls-suite.mjs`.
  */
 
@@ -47,7 +49,7 @@ const ONBOARDING_ACTION = repoFile('src/server/actions/onboarding.ts')
 const ONBOARDING_ADMIN_ACTION = repoFile('src/server/actions/onboarding-admin.ts')
 const STUDENT_ACCESS_ACTION = repoFile('src/server/actions/student-access.ts')
 
-describe('OTP verification: parallel guesses cannot bypass the five-attempt budget', () => {
+describe('the legacy OTP counter cannot be bypassed by parallel guesses', () => {
   /**
    * Models the single-statement UPDATE in
    * `public.register_onboarding_otp_attempt()`: a row lock serialises the
@@ -118,15 +120,37 @@ describe('OTP verification: parallel guesses cannot bypass the five-attempt budg
     expect(MIGRATION_0056).toMatch(/and a\.email_otp_hash\s*=\s*p_hash/)
     expect(MIGRATION_0056).toMatch(/and a\.email_otp_attempts\s*<\s*5/)
   })
+})
 
-  it('never computes the next attempt count in the action', () => {
-    expect(ONBOARDING_ACTION).not.toMatch(/nextAttempts/)
-    expect(ONBOARDING_ACTION).toMatch(/register_onboarding_otp_attempt/)
+describe('the public intake verifies the institute domain, not a code', () => {
+  /**
+   * The applicant must hold an @iitmandi.ac.in or @students.iitmandi.ac.in
+   * address, so the address is the verification. The emailed-code step and its
+   * resend are gone; the columns and the SQL counter stay for older rows only.
+   */
+  it('marks the application verified and routes it in one submit', () => {
+    expect(ONBOARDING_ACTION).toMatch(/email_verified_at: new Date\(\)\.toISOString\(\)/)
+    expect(ONBOARDING_ACTION).toMatch(/'guide_pending'/)
+    expect(ONBOARDING_ACTION).toMatch(/'office_review'/)
+    expect(ONBOARDING_ACTION).not.toMatch(/sendOtpEmail/)
+    expect(ONBOARDING_ACTION).not.toMatch(/email_otp_hash/)
+    expect(ONBOARDING_ACTION).not.toMatch(/verifyOnboardingEmailAction/)
+    expect(ONBOARDING_ACTION).not.toMatch(/resendOnboardingOtpAction/)
+    expect(ONBOARDING_ACTION).not.toMatch(/'onboarding\.verify\.ip'/)
+    expect(ONBOARDING_ACTION).not.toMatch(/'onboarding\.resend\.ip'/)
+    expect(ONBOARDING_ACTION).not.toMatch(/register_onboarding_otp_attempt/)
   })
 
-  it('rate-limits verify per address and per reference', () => {
-    expect(ONBOARDING_ACTION).toMatch(/'onboarding\.verify\.ip'/)
-    expect(ONBOARDING_ACTION).toMatch(/'onboarding\.verify\.ref'/)
+  it('keeps the two institute domains as the only accepted addresses', () => {
+    expect(ONBOARDING_ACTION).toMatch(
+      /@\(\?:iitmandi\\\.ac\\\.in\|students\\\.iitmandi\\\.ac\\\.in\)\$/,
+    )
+  })
+
+  it('serves no verification page of its own', () => {
+    const page = repoFile('src/app/join/verify/page.tsx')
+    expect(page).toContain("redirect('/join')")
+    expect(page).not.toContain('VerifyEmailForm')
   })
 })
 

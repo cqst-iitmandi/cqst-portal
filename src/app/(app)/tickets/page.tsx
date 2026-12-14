@@ -2,8 +2,8 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 
 import { NewTicketForm } from '@/components/tickets/ticket-client'
+import { ticketCategoryLabel, ticketQueueLabel } from '@/components/tickets/labels'
 import { StatusStamp } from '@/components/ui/stamp'
-import { orgBranding } from '@/lib/branding'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
 
@@ -12,11 +12,10 @@ export const metadata: Metadata = { title: 'Tickets' }
 export default async function TicketsPage() {
   const session = await requirePageAccess('/tickets')
   const supabase = await createClient()
-  const org = orgBranding({ code: session.orgCode, name: session.orgName })
 
   const { data: tickets } = await supabase
     .from('tickets')
-    .select('id, ref, category, priority, subject, status, created_at')
+    .select('id, ref, category, priority, subject, status, routed_role, created_at')
     .order('created_at', { ascending: false })
     .limit(100)
 
@@ -26,12 +25,11 @@ export default async function TicketsPage() {
     <div className="space-y-8">
       <header className="border-b border-line pb-6">
         <p className="text-stamp text-gold-700">Support &amp; feedback</p>
-        <h1 className="mt-2 font-display text-3xl leading-tight text-ink">
-          Complaints &amp; Improvement Tickets
-        </h1>
+        <h1 className="mt-2 font-display text-3xl leading-tight text-ink">Tickets</h1>
         <p className="mt-1.5 max-w-2xl text-[13px] text-ink-500">
-          Raise complaints, facility issues, or improvement proposals. Track resolution
-          progress with the {org.shortName} office and resources team.
+          Raise complaints, facility issues, office arrangements, procurement or IT / HPC
+          support. Each ticket goes to the queue that owns it: the office, or the resources
+          manager for servers and the workstation.
         </p>
       </header>
 
@@ -53,7 +51,8 @@ export default async function TicketsPage() {
               >
                 <div className="min-w-0">
                   <p className="font-mono text-[11px] text-ink-400">
-                    {t.ref ?? t.id.slice(0, 8)} · {t.category} · {t.priority}
+                    {t.ref ?? t.id.slice(0, 8)} · {ticketCategoryLabel(t.category)} ·{' '}
+                    {t.priority} · {ticketQueueLabel(t.routed_role)}
                   </p>
                   <p className="mt-0.5 truncate text-[14px] font-medium text-ink">
                     {t.subject}

@@ -16,7 +16,7 @@ export const JOIN_COPY = {
       number: '01',
       title: 'Identity',
       description:
-        'Use your IIT Mandi institute address — @iitmandi.ac.in or @students.iitmandi.ac.in. The verification code is sent there and nowhere else.',
+        'Use your IIT Mandi institute address — @iitmandi.ac.in or @students.iitmandi.ac.in. Portal mail goes to that address, and the domain is how the application is verified.',
     },
     role: {
       number: '02',
@@ -49,18 +49,26 @@ export const JOIN_COPY = {
     },
     files: {
       number: '06',
-      title: 'Files and declarations',
+      title: 'Photograph and declarations',
       description:
-        'The photograph is used for your profile and ID card. The office reviews the ID document.',
+        'The photograph is required for your profile and ID card. The institute ID or offer letter is optional; the office reviews it if it is attached.',
     },
     review: {
       number: '07',
       title: 'Review and submit',
       description:
-        'Check every line. After submitting, the code sent to your institute address confirms the application.',
+        'Check every line. Submitting sends the application straight to your guide, or to the office for a faculty application.',
     },
   },
   declarations: {
+    termsTitle: 'Terms and conditions',
+    terms: [
+      'Laboratory safety: complete the centre safety induction before using any lab, laser, cryogenic, chemical or electrical equipment. Wear the required PPE, never work alone on hazardous equipment, and report every incident or near miss to the office immediately.',
+      'Account and data: your portal account is personal. Do not share your password, session, OTP or files. Institute and research data must stay on centre systems unless the office approves a transfer; do not store unrelated personal or illegal material.',
+      'HPC fair use: the workstation is shared. Keep to 96 CPU threads, 22 GB RAM and one GPU job; run long work through Pueue, not an interactive Jupyter session. Per-job scratch data is deleted seven days after a job finishes, and NAS quotas apply.',
+      'Software and network: install Python/R packages in your own environment. System-wide or licensed software needs an IT / Server / HPC Support ticket. Do not run crypto mining, public services, scans or unauthorised network tools.',
+      'Consequences: the office may suspend an account, delete unauthorised data or withdraw HPC access for misuse, and may report serious safety or data incidents under IIT Mandi policy.',
+    ],
     safety:
       'I have read the lab safety rules and will complete the safety induction before using any laboratory or equipment.',
     dataPolicy:
@@ -68,9 +76,9 @@ export const JOIN_COPY = {
   },
   files: {
     photo:
-      'Passport-style photograph, JPEG or PNG, at most 2 MB. Used for your profile and ID card.',
+      'Required. Passport-style photograph, JPEG or PNG, at most 2 MB. Used for your profile and ID card.',
     idCard:
-      'Institute ID card or offer letter, PDF, JPEG or PNG, at most 10 MB. Not needed for faculty.',
+      'Optional. Institute ID card or offer letter, PDF, JPEG or PNG, at most 10 MB. Not needed for faculty.',
   },
   notices: {
     closedTitle: 'Applications are closed',
@@ -78,20 +86,18 @@ export const JOIN_COPY = {
       'The onboarding form is not accepting applications right now. Contact the office if you believe this is a mistake.',
     duplicate: 'An application with this institute email is already in progress.',
   },
-} as const
-
-export const VERIFY_COPY = {
-  title: 'Verify your institute email',
-  intro:
-    'Enter the six-digit code sent to your IIT Mandi address. The same code opens the next step of the application.',
-  resend: 'Send a new code',
-  resendSent: 'A new code is on its way. It is valid for 15 minutes.',
-  verifiedGuide:
-    'Your email is verified. Your guide has been asked to approve the application; you will hear from the office after that.',
-  verifiedOffice:
-    'Your email is verified. The office will review the application next.',
-  verifiedFaculty:
-    'Your email is verified and your professor account has been created. Check your institute email for the temporary password and sign in.',
+  submitted: {
+    title: 'Application submitted',
+    guide:
+      'The guide named in your application has been asked to approve it. The office reviews it after that, and the account details go to your institute address.',
+    office:
+      'The office reviews your application next; the account details go to your institute address.',
+    faculty:
+      'Your faculty account was created and the sign-in details were sent to your institute address.',
+    followUp:
+      'A receipt was sent to your personal address. Keep the reference above for any correspondence with the office.',
+    signIn: 'Sign in to the portal',
+  },
 } as const
 
 export const GUIDE_COPY = {

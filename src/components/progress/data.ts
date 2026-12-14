@@ -2,11 +2,20 @@ import 'server-only'
 
 import {
   PROGRESS_SCHOLAR_ROLES,
+  kindForScholarRoles,
   scholarshipProgram,
+  type CommitteeKind,
   type ProgressReportStatus,
 } from '@/components/committees/format'
+import {
+  annualReportWindowState,
+  type AnnualReportWindow,
+  type AnnualReportWindowState,
+} from '@/components/progress/window'
+import { istTodayKey } from '@/lib/datetime'
 import { isRoleKey, type RoleKey } from '@/lib/rbac'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { loadAnnualReportWindow } from '@/server/queries/report-window'
 
 /**
  * Reads for the progress screen.
@@ -38,18 +47,24 @@ export interface ProgressReportEntry {
   attempt: number
   createdAt: string
   fileUrl: string | null
+  /** The office window this report answers, when one was recorded (0044). */
+  reviewCycleId: string | null
 }
 
 export interface ScholarProgress {
   scholar: { id: string; name: string; email: string }
   program: string
+  kind: CommitteeKind | null
+  /** The current year's office-set window, or null when the office has not set one. */
+  window: AnnualReportWindow | null
+  windowState: AnnualReportWindowState
   guideName: string | null
   taGuideName: string | null
   reports: ProgressReportEntry[]
 }
 
 function todayISO(): string {
-  return new Date().toISOString().slice(0, 10)
+  return istTodayKey()
 }
 
 function isLiveGrant(expiresAt: string | null): boolean {
@@ -165,7 +180,7 @@ export async function loadScholarProgress(
 
   const { data: scholar } = await admin
     .from('profiles')
-    .select('id, full_name, email, ta_guide_id')
+    .select('id, full_name, email, ta_guide_id, org_id')
     .eq('id', scholarId)
     .maybeSingle()
 
@@ -173,12 +188,14 @@ export async function loadScholarProgress(
 
   const rolesMap = await rolesByUserIds([scholarId])
   const program = scholarshipProgram(rolesMap.get(scholarId) ?? [])
+  const kind = kindForScholarRoles(rolesMap.get(scholarId) ?? [])
+  const year = Number(todayISO().slice(0, 4))
 
-  const [{ data: reportRows }, guideName, taGuide] = await Promise.all([
+  const [{ data: reportRows }, guideName, taGuide, window] = await Promise.all([
     supabase
       .from('scholar_progress_reports')
       .select(
-        'id, period_label, period_start, period_end, summary, status, guide_note, approved_at, decided_by, decided_at, returned_at, attempt, created_at, file_path',
+        'id, period_label, period_start, period_end, summary, status, guide_note, approved_at, decided_by, decided_at, returned_at, attempt, created_at, file_path, review_cycle_id',
       )
       .eq('scholar_id', scholarId)
       .order('created_at', { ascending: false }),
@@ -190,6 +207,9 @@ export async function loadScholarProgress(
           .eq('id', scholar.ta_guide_id)
           .maybeSingle()
       : Promise.resolve({ data: null }),
+    kind
+      ? loadAnnualReportWindow(supabase, kind, year, scholar.org_id)
+      : Promise.resolve(null),
   ])
 
   const rows = reportRows ?? []
@@ -227,6 +247,9 @@ export async function loadScholarProgress(
   return {
     scholar: { id: scholar.id, name: scholar.full_name, email: scholar.email },
     program,
+    kind,
+    window,
+    windowState: annualReportWindowState(window, todayISO()),
     guideName,
     taGuideName: taGuide.data?.full_name ?? null,
     reports: rows.map((row) => ({
@@ -244,6 +267,7 @@ export async function loadScholarProgress(
       attempt: row.attempt,
       createdAt: row.created_at,
       fileUrl: row.file_path ? (signed.get(row.file_path) ?? null) : null,
+      reviewCycleId: row.review_cycle_id,
     })),
   }
 }

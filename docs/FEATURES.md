@@ -48,9 +48,9 @@ approval-by-email-chain with a single record for:
   direct and group messages, one-level threads, reactions, pins, `@mentions`, attachments, search,
   read state, mute, archive and ephemeral presence. Nothing leaves the portal and no message is
   emailed.
-- **People and access** — a public onboarding form with email OTP and guide approval, office
-  account decisions, MTP/internship assignments that bound a course student's access, guide
-  (advisor) assignment, research groups, projects, committees and progress reports.
+- **People and access** — a public onboarding form with an institute-domain check and guide
+  approval, office account decisions, MTP/internship assignments that bound a course student's
+  access, guide (advisor) assignment, research groups, projects, committees and progress reports.
 - **Operations** — leave freezes, claim/report cycles, TA incharges and duties, the audit log,
   organisation seats and lifecycle, the five-state account lifecycle, feature flags, a platform
   changelog, audited break-glass and the super-administrator console.
@@ -163,7 +163,7 @@ redirects.
 | `/progress`                                                                                             | Every member role (scholars submit; guides/office/chair decide)                                       | student-access-mtp-intern                    |
 | `/tasks`, `/tickets`, `/tickets/[id]`, `/resources`, `/compute`, `/requests`, `/requests/[id]`, `/bugs`, `/bugs/[id]` | Every member role                                                       | admin-and-platform                           |
 | `/chat`                                                                                                 | Every member role; a private team, private channel or DM only as a member                             | chat-teams                                   |
-| `/join`, `/join/verify`, `/join/guide/[token]`                                                          | Public                                                                                                | onboarding-and-accounts                      |
+| `/join`, `/join/guide/[token]` (and `/join/verify`, a redirect)                                           | Public                                                                                                | onboarding-and-accounts                      |
 | `/admin`, `/admin/users`, `/admin/users/new`, `/admin/users/[id]`                                       | super_admin, chair, office (seat or legacy bridge)                                                    | onboarding-and-accounts                      |
 | `/admin/onboarding`, `/admin/onboarding/[id]`                                                           | super_admin, chair, office                                                                            | onboarding-and-accounts                      |
 | `/admin/students`                                                                                       | super_admin, chair, office                                                                            | student-access-mtp-intern                    |
@@ -203,7 +203,7 @@ is page-driven.
 | [identity-and-access.md](./features/identity-and-access.md)               | Sign-in, MFA, password reset, sessions, account states, profile, settings, directory, route/seat authority, org switching.                                                                              |
 | [leave.md](./features/leave.md)                                           | Leave policy, balances, submission, guide/office/chair chain, returns, resubmission, withdrawal, records, PDF/QR verification, leave freeze, delegation data.                                           |
 | [claims.md](./features/claims.md)                                         | Bills and contingency claims, receipt upload, routing, decisions, return/resubmission, claim record PDF, quarterly exports and claim cycles.                                                            |
-| [onboarding-and-accounts.md](./features/onboarding-and-accounts.md)       | Public `/join`, email OTP, guide approval, office approval/rejection, account creation, recovery links, advisor assignment, provisioning script.                                                        |
+| [onboarding-and-accounts.md](./features/onboarding-and-accounts.md)       | Public `/join` with an institute-domain check, guide approval, office approval/rejection, account creation, recovery links, advisor assignment, provisioning script.                                       |
 | [bookings-meetings-calendar.md](./features/bookings-meetings-calendar.md) | Hall booking, conflict/buffer rules, recurring series, outsider QR tickets, meetings and RSVP, minutes, events (internal/public), academic calendar.                                                    |
 | [chat-teams.md](./features/chat-teams.md)                                 | Teams, standard/private channels, DMs and group DMs, one-level threads, reactions, pins, mentions, attachments, search, read state, presence, permission model, private `chat` bucket and file map.       |
 | [notifications-and-email.md](./features/notifications-and-email.md)       | In-app notification centre, per-category preferences, event policy, caps/quiet hours/digest, outbox/dispatch, delivery metrics, bell endpoint, one-click unsubscribe, announcements and changelog.       |

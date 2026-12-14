@@ -85,8 +85,6 @@ const SELF_LEAVE_ROLES: readonly RoleKey[] = [
   'mtech_coursework',
   'postdoc',
   'project_staff',
-  'prof',
-  'office',
 ]
 
 const LEAVE_FROZEN_MESSAGE =
@@ -361,8 +359,7 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
     }
   } else {
     const chairSeat = session.isOrgChair || hasRole(session.roles, 'chair')
-    const selfAllowed =
-      hasAnyRole(session.roles, SELF_LEAVE_ROLES) || session.isOrgOffice
+    const selfAllowed = hasAnyRole(session.roles, SELF_LEAVE_ROLES)
     if (chairSeat || !selfAllowed) {
       return {
         ok: false,
@@ -1182,6 +1179,87 @@ export async function recordLeaveConcurrenceAction(
 /**
  * Withdraw a request the applicant still owns.
  */
+export async function adjustLeaveEndAction(
+  requestId: string,
+  actualEndsOn: string,
+  note: string,
+): Promise<{ ok: true; message: string } | { ok: false; message: string }> {
+  const session = await getSession()
+  if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
+  if (session.status !== 'active') {
+    return { ok: false, message: inactiveStatusMessage(session.status) }
+  }
+  if (!canActAsOrgOffice(session)) {
+    return { ok: false, message: 'Only the CQST office may adjust an approved leave.' }
+  }
+  if (!UUID.test(requestId) || !ISO_DATE.test(actualEndsOn)) {
+    return { ok: false, message: 'Choose a valid early-return date.' }
+  }
+
+  const supabase = await createClient()
+  const { data: request } = await supabase
+    .from('leave_requests')
+    .select('id, status, starts_on, ends_on, applicant_id, org_id')
+    .eq('id', requestId)
+    .maybeSingle()
+
+  if (!request) return { ok: false, message: 'That leave request could not be found.' }
+  if (!session.isSuperAdmin && request.org_id && request.org_id !== session.orgId) {
+    return { ok: false, message: 'That leave request belongs to another organisation.' }
+  }
+  if (requiresMfaStepUp(session)) {
+    return {
+      ok: false,
+      message: 'Confirm your second factor before shortening an approved leave.',
+    }
+  }
+  if (!['approved', 'active', 'completed'].includes(request.status)) {
+    return { ok: false, message: 'Only an approved or active leave can be shortened.' }
+  }
+  if (actualEndsOn < request.starts_on || actualEndsOn > request.ends_on) {
+    return {
+      ok: false,
+      message: `The early-return date must be between ${request.starts_on} and ${request.ends_on}.`,
+    }
+  }
+
+  // The database trigger recomputes total_days from the two dates and the
+  // balance trigger returns the unused days to the applicant. The office check
+  // above is the authority; use the service client so the narrow approved /
+  // active update policy does not turn a real credit into a silent no-op.
+  const admin = createAdminClient()
+  const { data: updated, error } = await admin
+    .from('leave_requests')
+    .update({ ends_on: actualEndsOn })
+    .eq('id', request.id)
+    .select('id')
+    .maybeSingle()
+
+  if (error) return { ok: false, message: error.message }
+  if (!updated) return { ok: false, message: 'The leave could not be updated.' }
+
+  try {
+    await admin.from('audit_log').insert({
+      actor_id: session.id,
+      actor_role: session.primaryRole,
+      action: 'leave.adjust_end',
+      entity_type: 'leave_request',
+      entity_id: request.id,
+      before: { ends_on: request.ends_on },
+      after: { ends_on: actualEndsOn, note: note.trim() || null },
+    })
+  } catch {
+    // The leave update is the authority; audit is best-effort.
+  }
+
+  revalidatePath('/leave')
+  revalidatePath(`/leave/${request.id}`)
+  return {
+    ok: true,
+    message: `Leave shortened to ${actualEndsOn}. Unused days were returned to the balance.`,
+  }
+}
+
 export async function cancelLeave(
   requestId: string,
   reason: string,

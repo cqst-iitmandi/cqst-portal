@@ -44,7 +44,10 @@ function canTriageTickets(session: SessionUser): boolean {
  * what scopes it. Reading `user_roles` alone mailed every tenant's office every
  * other tenant's complaint (audit 09 F2).
  */
-async function ticketStaffForOrg(orgId: string | null): Promise<StaffRecipient[]> {
+async function ticketStaffForOrg(
+  orgId: string | null,
+  routedRole: 'office' | 'resources_manager',
+): Promise<StaffRecipient[]> {
   if (!orgId) return []
 
   const admin = createAdminClient()
@@ -74,7 +77,7 @@ async function ticketStaffForOrg(orgId: string | null): Promise<StaffRecipient[]
       .filter((id): id is string => id !== null),
   )
 
-  const ids = new Set<string>(seatHolders)
+  const ids = new Set<string>(routedRole === 'office' ? seatHolders : [])
 
   const { data: grants } = await admin
     .from('user_roles')
@@ -86,7 +89,8 @@ async function ticketStaffForOrg(orgId: string | null): Promise<StaffRecipient[]
   for (const grant of grants ?? []) {
     if (grant.expires_at !== null && Date.parse(grant.expires_at) <= now) continue
     if (!memberIds.has(grant.user_id)) continue
-    if (grant.role_key === 'office' && seatHolders.size > 0) continue
+    if (grant.role_key !== routedRole) continue
+    if (routedRole === 'office' && seatHolders.size > 0) continue
     ids.add(grant.user_id)
   }
 
@@ -125,7 +129,15 @@ export type TicketActionResult =
   | { ok: false; message: string }
 
 const createTicketSchema = z.object({
-  category: z.enum(['complaint', 'improvement', 'maintenance', 'it_support', 'other']),
+  category: z.enum([
+    'complaint',
+    'improvement',
+    'maintenance',
+    'it_support',
+    'other',
+    'arrangement',
+    'procurement',
+  ]),
   priority: z.enum(['low', 'normal', 'high', 'urgent']).default('normal'),
   subject: z.string().trim().min(3, 'Enter a short subject.').max(200),
   description: z.string().trim().min(10, 'Describe the complaint or improvement (min 10 chars).').max(5000),
@@ -144,6 +156,11 @@ const commentSchema = z.object({
   isInternal: z.boolean().default(false),
 })
 
+/** IT/server/HPC work goes to the resources manager; facilities and office work to office. */
+function routedRoleFor(category: string): 'office' | 'resources_manager' {
+  return category === 'it_support' ? 'resources_manager' : 'office'
+}
+
 export async function createTicketAction(input: unknown): Promise<TicketActionResult> {
   const session = await getSession()
   if (!session) return { ok: false, message: 'Sign in to raise a ticket.' }
@@ -158,6 +175,7 @@ export async function createTicketAction(input: unknown): Promise<TicketActionRe
 
   const supabase = await createClient()
   const ref = `TKT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`
+  const routedRole = routedRoleFor(parsed.data.category)
 
   const { data: ticket, error } = await supabase
     .from('tickets')
@@ -169,6 +187,7 @@ export async function createTicketAction(input: unknown): Promise<TicketActionRe
       subject: parsed.data.subject,
       description: parsed.data.description,
       status: 'open',
+      routed_role: routedRole,
     })
     .select('id, ref')
     .single()
@@ -184,7 +203,7 @@ export async function createTicketAction(input: unknown): Promise<TicketActionRe
     // the creator's active org is only the fallback for a pre-backfill row.
     const ticketOrg = (await ticketOrgId(supabase, ticket.id)) ?? session.orgId
     const mail = await actionEmailOrg({ orgId: ticketOrg })
-    const staff = await ticketStaffForOrg(ticketOrg)
+    const staff = await ticketStaffForOrg(ticketOrg, routedRole)
     const subjectTag = actionSubjectTag(mail.org, ticket.ref ?? ref)
 
     if (staff.length > 0) {

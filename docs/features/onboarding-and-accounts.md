@@ -4,7 +4,7 @@
 
 This domain covers how a new CQST member arrives and how staff accounts are created:
 
-- the public `/join` application with an institute-email OTP and a named guide;
+- the public `/join` application with an institute-address (domain) check and a named guide;
 - the guide's approve/reject decision;
 - the office/chair review and the atomic creation of the identity, profile, role, org membership,
   academic structure and (optionally) a reviewed Linux provisioning record;
@@ -42,11 +42,18 @@ even though the onboarding screen is otherwise an office/chair surface.
 ## 3. End-to-end flow and states
 
 ```
-public form ──> email_verification ──OTP ok──> guide_pending ──guide approve──> office_review
-                                              │                                  │
-                                              └─guide reject──> rejected         ├─office approve──> approved
-                                                                                 └─office reject──> rejected
+public form ──> guide_pending ──guide approve──> office_review
+    │                │                              │
+    │                └─guide reject──> rejected     ├─office approve──> approved
+    │                                               └─office reject──> rejected
+    └─ faculty ──────────────────────────────────> office_review
 ```
+
+The institute address is the verification: the form accepts only `@iitmandi.ac.in` and
+`@students.iitmandi.ac.in`, so there is no emailed code to type. The application is written with
+`email_verified_at` set and moves straight to the step that owns it. `email_verification` remains a
+valid status and the OTP columns remain in the table so older rows keep working; nothing new enters
+that state.
 
 `onboarding_applications.status` also allows `draft`, `withdrawn` and `expired`. No screen creates a
 `draft`; the other two are the abandoned-application release path below.
@@ -71,24 +78,30 @@ its uploaded files and its audit trail stay.
 - Photo ≤2 MB (JPEG/PNG); ID ≤10 MB (JPEG/PNG/PDF); both magic-byte checked. These are the
   action's limits; the framework's Server Action body limit is 1 MB by default and is not raised
   in `next.config.ts`, so a file above ~1 MB is rejected before the action.
-- A six-digit OTP is stored as a SHA-256 hash with a 15-minute expiry. Five wrong attempts burn
-  the code. A resend is refused within 14 minutes, leaving a one-minute floor before expiry. Public
-  submission/resend is rate-limited through `consume_rate_limit`.
+- The institute domain is the verification, so there is no code mail and no resend step. Public
+  submission is rate-limited through `consume_rate_limit`.
 - A duplicate live institute email is refused; withdrawn/rejected/expired rows do not block a new
-  application.
-- The row is inserted with status `email_verification`, reference `CQST/APP/YYYY/NNNN`, and the OTP
-  mail is queued. A missing mail provider does not lose the application; the applicant can resend.
+  application. A row left in the legacy `email_verification` state (no `email_verified_at`) is
+  released as `expired` so the address admits the new application.
+- The row is inserted with `email_verified_at` set and reference `CQST/APP/YYYY/NNNN`, and in the
+  same call:
+  - faculty → `office_review` with no guide token; the existing fast path then creates the account
+    and emails the temporary password, or the row waits in the office queue;
+  - everyone else with a named guide → `guide_pending`, with a `guide_token` of 24 random bytes
+    (48 hex characters) and a 30-day expiry, and the invitation mail goes to the guide;
+  - everyone else with no guide to ask → `office_review`.
+- A guide invitation whose mail fails routes the row to `office_review` instead of leaving it in
+  `guide_pending` with a link nobody received.
+- A receipt with the reference and the next step is queued to the personal address. A missing mail
+  provider does not lose the application: the row exists and the office can act on it.
 
-### 3.2 Verify
+### 3.2 Verification
 
-- `verifyOnboardingEmailAction(ref, otp)` compares the hash in constant time, clears the OTP fields,
-  sets `email_verified_at`, and:
-  - faculty → `office_review` with no guide token;
-  - everyone else → `guide_pending`, with a `guide_token` of 24 random bytes (48 hex characters).
-- The applicant is shown the guide link state and the next step. The guide receives the invitation
-  mail with `/join/guide/<token>`.
-- The verify page deliberately returns one neutral error for unknown, closed and already-verified
-  references so sequential references cannot map the applicant pool.
+- There is no separate verification step. `email_verified_at` is written at submission because only
+  the two IIT Mandi institute domains pass the schema and the action.
+- `/join/verify` survives as a redirect to `/join` so links in mail sent before the change do not
+  dead-end. Legacy rows still in `email_verification` are advanced from the office console with
+  **Mark email verified**.
 
 ### 3.3 Guide decision
 
@@ -220,7 +233,7 @@ The research-group screens also support guide requests (`requestGuide`, `respond
 | Route                                 | Purpose                                                                                                                  | Actions / reads                                                                                              |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
 | `/join` — `src/app/join/page.tsx`     | Public application form; reads `onboarding.enabled` and the live professor/group/project options with the service client | `submitOnboardingAction`                                                                                     |
-| `/join/verify`                        | OTP entry and resend                                                                                                     | `verifyOnboardingEmailAction`, `resendOnboardingOtpAction`                                                   |
+| `/join/verify`                        | Retired: redirects to `/join`                                                                                            | —                                                                                                            |
 | `/join/guide/[token]`                 | Public guide decision page (30-day token)                                                                                | `decideOnboardingGuideAction`                                                                                |
 | `/approvals`                          | Guide's onboarding queue alongside leave/claim approvals                                                                | `decideOnboardingGuideInPortalAction`                                                                        |
 | `/admin/onboarding`                   | Queue, search, status filter, Excel export, open/close switch                                                            | `src/server/queries/onboarding.ts`; `toggleOnboardingAction`                                                 |
@@ -236,7 +249,7 @@ The research-group screens also support guide requests (`requestGuide`, `respond
 
 | Object                                                                      | Role                                                                                                                             |
 | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `onboarding_applications`                                                   | The full application, status, OTP hash/expiry/attempts, guide token, office decision, created user, provisioning status, org id. |
+| `onboarding_applications`                                                   | The full application, status, legacy OTP columns, guide token, office decision, created user, provisioning status, org id. |
 | `profiles`                                                                  | Created/updated by approval and manual creation.                                                                                 |
 | `user_roles`                                                                | Role grant at approval/creation; expiry supported.                                                                               |
 | `org_memberships`                                                           | Dated membership; created by onboarding and student-access flows.                                                                |
@@ -257,8 +270,8 @@ RLS:
   expiry), refuses `approved` without a created user, and refuses a decision while a fresh
   approval lease is held. Service-role writes are unrestricted, so the actions above are
   unaffected.
-- `register_onboarding_otp_attempt` (`0056`) is the atomic OTP counter; the verify action reads its
-  return value instead of computing a count.
+- `register_onboarding_otp_attempt` (`0056`) is the atomic counter the retired verify action used;
+  it stays for the rows created before the domain check so the SQL invariant is unchanged.
 - `profiles_select/update` are self-or-privileged; the service client is used for cross-user
   creation.
 - `app.can_grant_role`, `guard_profile_columns`, `guard_profile_status`, `guard_last_super_admin`
@@ -269,8 +282,7 @@ RLS:
 
 | Event                                | Template                         | Recipient                                                    |
 | ------------------------------------ | -------------------------------- | ------------------------------------------------------------ |
-| Application received                 | `onboarding-received`            | Applicant; transactional, so it survives caps and quiet hours (0064 policy) |
-| OTP                                  | `onboarding-otp` (`account.otp`) | Applicant; transactional, code redacted in `email_outbox`    |
+| Application received                 | `onboarding-received`            | Personal address; transactional, so it survives caps and quiet hours (0064 policy) |
 | Guide invitation                     | `onboarding-guide-invite`        | Named guide, with the token link                             |
 | Guide approved                       | `onboarding-office-review`       | Office recipients                                            |
 | Applicant rejected by guide / office | `onboarding-decision`            | Applicant, with the reason                                   |
@@ -280,11 +292,12 @@ RLS:
 
 The office review notice is addressed to the **office seat** through the shared recipient resolver,
 so a seat transfer moves it and a vacant seat falls back to the legacy office holders plus an in-app
-vacancy notice. An applicant with no portal account still gets the transactional OTP and the
+vacancy notice. An applicant with no portal account still gets the transactional receipt and the
 welcome/recovery link; other onboarding events are in-app when the applicant has an account.
-Transactional recovery and OTP mail go only to the holder and are exempt from caps, quiet hours and
-coalescing. Control of the rotation/release lifecycle is on the application row; the notification
-follows it. Mail bodies carry references and links, never OTP codes in the ledger or passwords.
+Transactional recovery and receipt mail go only to the holder and are exempt from caps, quiet hours
+and coalescing. Control of the rotation/release lifecycle is on the application row; the
+notification follows it. Mail bodies carry references and links, never a code in the ledger or a
+password.
 The "application received" acknowledgement is transactional (the applicant may have no account
 yet, and the message is their proof of arrival), and the office-review notice is `workflow` mail to
 the office seat; neither is in-app only. Both were corrected in the notification policy and are
@@ -295,11 +308,11 @@ recorded here as runtime behaviour. See
 
 | Situation                          | Behaviour                                                                                                                                                                                                                     |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Form closed                        | `/join` shows the closed notice and submit is refused. Verify, resend and the guide decision keep working for applications already in flight.                                                                                 |
+| Form closed                        | `/join` shows the closed notice and submit is refused. The guide decision and the office decision keep working for applications already in flight.                                                                           |
 | Non-institute email                | Refused by the public form and its action. An external **intern** may still get an account through Administration → Students with a name, an institution and an internship end date (no mailbox).                             |
-| Duplicate live application         | A live application that has not verified its email is released (`expired`) and the new submission proceeds. A verified or decided one is refused; the applicant is told to contact the office.                                |
+| Duplicate live application         | A row left in the legacy `email_verification` state is released (`expired`) and the new submission proceeds. A verified or decided one is refused; the applicant is told to contact the office.                              |
 | Abandoned application              | Office/chair/super-admin can release it (`withdrawn`) with a reason; the onboarding console also offers a bulk “older than N days” release. Either way the email is free and the record is kept.                              |
-| OTP expired / five wrong attempts  | Code cleared; request a new one. Five attempts are enforced atomically in Postgres, so parallel guesses cannot stretch the budget. Resend before 14 minutes is refused. Verify is rate-limited per address and per reference. |
+| Legacy unverified row              | The office advances it with **Mark email verified**; the application then follows the normal forward transitions.                                                                                                             |
 | Guide token invalid / expired / already used | Neutral refusal or 404; no data disclosed. The office can resend, and the guide can decide from Approvals.                                                                                                                        |
 | Guide rejects                      | Application ends `rejected`; applicant is emailed.                                                                                                                                                                            |
 | Approver lacks rank                | Refused; “A chairperson or super admin must decide this one.”                                                                                                                                                                 |
@@ -308,7 +321,7 @@ recorded here as runtime behaviour. See
 | Concurrent approvals               | One wins the 15-minute claim; the other gets “another staff member is already approving.” A rejection honours the same lease. If the final decision loses a race, the account work is rolled back.                            |
 | Auth user already exists           | A profile with a live role is a stop condition: the application is not merged and the office resolves it in Accounts. A role-less or blocked profile receives only the descriptive fields.                                    |
 | Provisioning username collision    | Warning; the existing record is not overwritten.                                                                                                                                                                              |
-| Mail provider down                 | Application/OTP remains resendable; account creation reports the welcome-mail failure and suggests Reset password.                                                                                                            |
+| Mail provider down                 | The row is kept; the receipt or guide invitation is retryable from the console, and account creation reports the welcome-mail failure and suggests Reset password.                                                             |
 | Application removal                | Super-admin only; the application row goes, the account and files stay.                                                                                                                                                       |
 | Student access ended               | Not an onboarding state; the shell redirects to `/access-ended`.                                                                                                                                                              |
 
@@ -348,9 +361,11 @@ equivalent switch.
 1. **Public form closed.** As super-admin close the form from the onboarding screen. Open `/join`
    in a private window: the form must be replaced by the closed notice, and a direct submit must
    be refused.
-2. **OTP.** Submit a scholar application. The OTP mail must arrive; a wrong code must count down
-   from five; a resend before 14 minutes must be refused; the correct code must move the
-   application to `guide_pending` and show the guide-pending state.
+2. **Submission.** Submit a scholar application with a named guide. No code mail is sent; the row
+   must be `guide_pending` with `email_verified_at` set and the guide must receive the invitation.
+   Submit a faculty application: no guide is needed and the account is created (or the row waits in
+   `office_review` if the fast path declined). An address outside the two institute domains must be
+   refused.
 3. **Guide approval.** Open the guide link from the mail in a private window. Approve without a
    note; the office queue must show the application. Re-open the same link: it must 404 rather than
    show the applicant again. Open **Approvals** as the guide and decide a second application there

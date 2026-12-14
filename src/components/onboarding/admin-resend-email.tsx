@@ -13,7 +13,7 @@ export interface OnboardingEmailResendProps {
   description: string
 }
 
-/** Resend the pending verification code or the account welcome link. */
+/** Resend the account welcome link (and, while a legacy row waits, nothing else). */
 export function OnboardingEmailResend({
   applicationId,
   label,

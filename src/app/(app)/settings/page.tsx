@@ -13,10 +13,13 @@ import {
 } from '@/components/ui/card'
 import { StatusStamp } from '@/components/ui/stamp'
 import { ChangePasswordForm } from '@/components/auth/change-password-form'
+import { AvatarForm } from '@/components/profile/avatar-form'
 import { SETTINGS_COPY } from '@/components/profile/copy'
 import { NotificationPreferencesForm } from '@/components/notifications/notification-preferences-form'
+import { avatarPublicUrl } from '@/lib/avatar'
+import { env } from '@/lib/env'
 import { requirePageAccess } from '@/server/auth/guard'
-import { signOutEverywhereAction } from '@/server/actions/profile'
+import { readOwnAvatarPath, signOutEverywhereAction } from '@/server/actions/profile'
 import { readNotificationPreferences } from '@/server/actions/notifications'
 
 export const metadata: Metadata = { title: 'Settings' }
@@ -45,7 +48,11 @@ function SettingRow({
 
 export default async function SettingsPage() {
   const session = await requirePageAccess('/settings')
-  const preferences = await readNotificationPreferences()
+  const [preferences, avatarPath] = await Promise.all([
+    readNotificationPreferences(),
+    readOwnAvatarPath(),
+  ])
+  const avatarUrl = avatarPublicUrl(env.supabaseUrl, avatarPath) ?? null
 
   return (
     <div className="space-y-7">
@@ -69,6 +76,20 @@ export default async function SettingsPage() {
       </header>
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] xl:items-start">
+        <Card className="xl:col-span-2">
+          <CardHeader>
+            <CardTitle>{SETTINGS_COPY.photoTitle}</CardTitle>
+            <CardDescription>{SETTINGS_COPY.photoHint}</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <AvatarForm
+              fullName={session.fullName}
+              avatarUrl={avatarUrl}
+              canEdit={session.status === 'active'}
+            />
+          </CardContent>
+        </Card>
+
         <Card>
           <CardHeader>
             <CardTitle>{SETTINGS_COPY.securityTitle}</CardTitle>

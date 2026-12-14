@@ -1,5 +1,6 @@
 import { Badge } from '@/components/ui/badge'
 import { Avatar } from '@/components/ui/avatar'
+import { avatarPublicUrl } from '@/lib/avatar'
 import { env } from '@/lib/env'
 import { roleLabel, type RoleKey } from '@/lib/rbac'
 
@@ -38,10 +39,7 @@ export interface PersonCardProps {
 
 /** One directory entry: name, post, department, role keys and email. */
 export function PersonCard({ person, roles }: PersonCardProps) {
-  const avatarUrl =
-    person.avatar_path && env.supabaseUrl
-      ? `${env.supabaseUrl}/storage/v1/object/public/avatars/${person.avatar_path}`
-      : undefined
+  const avatarUrl = avatarPublicUrl(env.supabaseUrl, person.avatar_path)
 
   return (
     <article className="hairline flex h-full flex-col rounded-sm bg-surface p-4">

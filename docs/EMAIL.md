@@ -136,17 +136,17 @@ Google can rate-limit or suspend an account. The outbox, retry policy, delivery-
 
 - The outbox dispatcher (`cqst-email-dispatch.service`) must run as `cqstapp`, the group that
   can read `.env.production`. Running it as `cqst_server` makes every attempt fail before the
-  HTTP call and leaves OTP mail pending. Check with
+  HTTP call and leaves onboarding mail pending. Check with
   `systemctl status cqst-email-dispatch.service` and `journalctl -u cqst-email-dispatch`.
-- An OTP resend gets its own outbox idempotency key. Older queued or failed codes for the same
-  application are marked `suppressed` before the new one is queued, so only the current code can
-  arrive. A resend sends the code only; it does not send another "application received" receipt.
+- An application is acknowledged once, to the personal address: reference and next step only. The
+  institute address is checked at submission, so no verification code is issued.
 - The admin application page has a **Resend applicant email** panel:
-  - `email_verification` → a fresh six-digit code;
   - `guide_pending` → the guide invitation (existing panel);
   - `approved` → a fresh single-use password link.
-- If the applicant cannot open the institute inbox, the same panel has **Mark email verified**. Use it only after confirming control by another route; it records the verification, clears the code and moves the application onward. A professor application then creates its account automatically.
-- For testing, `ONBOARDING_OTP_CC` copies the OTP mail to a test address without changing the applicant's primary address. The production value is set to the operator's test mailbox; remove it after testing.
+- If the applicant cannot open the institute inbox, the panel has **Mark email verified** for a row
+  created before the institute-domain check. Use it only after confirming control by another route;
+  it records the verification and moves the application onward. A professor application then
+  creates its account automatically.
 - Approved accounts receive a temporary password **and** the single-use link. The temporary
   password is emailed once and never stored in clear text; the person should change it in
   Settings. The single-use link remains available if the mail or password is lost.

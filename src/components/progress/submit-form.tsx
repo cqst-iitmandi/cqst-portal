@@ -11,8 +11,18 @@ import { submitProgressReportAction } from '@/server/actions/progress'
 
 const MAX_PDF_BYTES = 10 * 1024 * 1024
 
-/** Scholar form: period, summary and an optional PDF, posted as `FormData`. */
-export function ProgressSubmitForm() {
+/**
+ * Scholar form for the annual report.
+ *
+ * The period is not a field: the office-set report window supplies the year and
+ * the dates, and the server derives them again from that window rather than
+ * trusting the request body. The scholar writes the report and may attach a PDF.
+ */
+export function ProgressSubmitForm({
+  reportLabel,
+}: {
+  reportLabel: string
+}) {
   const router = useRouter()
   const formRef = useRef<HTMLFormElement>(null)
   const [busy, setBusy] = useState(false)
@@ -49,29 +59,13 @@ export function ProgressSubmitForm() {
 
   return (
     <form ref={formRef} onSubmit={onSubmit} className="space-y-4">
-      <div className="grid gap-4 sm:grid-cols-3">
-        <Field id="periodLabel" label={progressCopy.periodLabel} required>
-          <Input
-            id="periodLabel"
-            name="periodLabel"
-            placeholder={progressCopy.periodLabelPlaceholder}
-            maxLength={120}
-            required
-          />
-        </Field>
-        <Field id="periodStart" label={progressCopy.periodStart}>
-          <Input id="periodStart" name="periodStart" type="date" />
-        </Field>
-        <Field id="periodEnd" label={progressCopy.periodEnd}>
-          <Input id="periodEnd" name="periodEnd" type="date" />
-        </Field>
-      </div>
+      <p className="text-[12px] leading-relaxed text-ink-500">{reportLabel}</p>
 
       <Field id="summary" label={progressCopy.summary} required>
         <Textarea
           id="summary"
           name="summary"
-          rows={7}
+          rows={9}
           maxLength={20_000}
           placeholder={progressCopy.summaryPlaceholder}
           required

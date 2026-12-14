@@ -223,7 +223,7 @@ export default async function LeaveDetailPage({
   const mfaBlocked = canDecide && requiresMfaStepUp(session)
 
   const canManageLeave =
-    (session.isOrgOffice || session.isOrgChair || session.isSuperAdmin) && !isApplicant
+    (session.isOrgOffice || session.isSuperAdmin) && !isApplicant
 
   // A returned proxy request may be corrected by the office that raised it
   // (P1-4); the applicant still sees the same card for their own requests.
@@ -740,6 +740,11 @@ export default async function LeaveDetailPage({
                 record.status === 'chair_review' ||
                 record.status === 'approved'
               }
+              canAdjustEnd={
+                canManageLeave &&
+                (record.status === 'approved' || record.status === 'active')
+              }
+              currentEnd={record.endsOn}
             />
           ) : null}
         </div>

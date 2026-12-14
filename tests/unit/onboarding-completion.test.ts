@@ -68,7 +68,7 @@ describe('guide links expire, are spent on a decision, and can be reissued', () 
     expect(Date.parse(guideTokenExpiry(NOW)) - NOW).toBe(GUIDE_TOKEN_TTL_MS)
   })
 
-  it('writes the expiry with the token on verify and clears both on a decision', () => {
+  it('writes the expiry with the token at submission and clears both on a decision', () => {
     expect(ONBOARDING_ACTION).toMatch(/guide_token_expires_at: guideTokenExpiresAt/)
     expect(ONBOARDING_ACTION).toMatch(/guide_token: null,\s*guide_token_expires_at: null/)
     // The portal queue and the emailed link share one guarded decision.

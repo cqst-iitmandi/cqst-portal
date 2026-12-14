@@ -6,6 +6,8 @@ import { Avatar } from '@/components/ui/avatar'
 export interface ProfileCardProps {
   fullName: string
   roleLabel: string
+  /** Public URL of the profile photo; absent renders initials. */
+  avatarUrl?: string | null
 }
 
 /**
@@ -15,14 +17,14 @@ export interface ProfileCardProps {
  * Long names and role labels truncate, so the 256px rail never grows or wraps
  * when a title is long.
  */
-export function ProfileCard({ fullName, roleLabel }: ProfileCardProps) {
+export function ProfileCard({ fullName, roleLabel, avatarUrl }: ProfileCardProps) {
   return (
     <Link
       href="/profile"
       aria-label={`Your profile — ${fullName}`}
       className="group flex items-center gap-3 rounded-xs px-2 py-2 transition-colors duration-150 hover:bg-ink-50/80"
     >
-      <Avatar name={fullName} size="md" />
+      <Avatar name={fullName} src={avatarUrl ?? undefined} size="md" />
 
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[13px] font-medium leading-tight text-ink">

@@ -218,16 +218,16 @@ export default async function CommitteeReviewPage({
           </p>
           <p className="mt-2 text-[12px] leading-relaxed text-ink-400">
             You are the {committeeMemberRoleLabel(member.member_role).toLowerCase()} of
-            this committee. This page shows the reports the guide has approved.
+            this committee. This page shows the annual reports the guide has approved.
           </p>
         </div>
 
         <section className="space-y-4">
-          <h2 className="font-display text-lg text-ink">Approved progress reports</h2>
+          <h2 className="font-display text-lg text-ink">Approved annual reports</h2>
 
           {reports.length === 0 ? (
             <p className="text-[13px] leading-relaxed text-ink-500">
-              No progress report has been approved yet.
+              No annual report has been approved yet.
             </p>
           ) : (
             <ul className="divide-y divide-line rounded-xs border border-line">

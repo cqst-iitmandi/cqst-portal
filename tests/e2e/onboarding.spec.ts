@@ -4,9 +4,9 @@ import { TINY_PNG, expect, test, waitForAction, waitForHydration } from './fixtu
  * Public onboarding application.
  *
  * The seed enables `onboarding.enabled` and the faculty branch needs no guide,
- * which keeps the flow to one page. Email verification, the guide decision and
- * the office decision all happen through emailed links, so they are outside
- * this browser-only spec.
+ * which keeps the flow to one page. The submission is verified in place; the
+ * guide decision and the office decision happen through emailed links, so they
+ * are outside this browser-only spec.
  */
 test.describe('public onboarding', () => {
   test('a faculty applicant submits the public form', async ({ page }) => {
@@ -48,9 +48,8 @@ test.describe('public onboarding', () => {
     await submit.click()
 
     await expect(
-      page.getByRole('heading', { name: 'Check your institute email' }),
+      page.getByRole('heading', { name: 'Application submitted' }),
     ).toBeVisible()
     await expect(page.getByText(/Application CQST\/APP\/\d{4}\/\d+/)).toBeVisible()
-    await expect(page.getByText(instituteEmail)).toBeVisible()
   })
 })

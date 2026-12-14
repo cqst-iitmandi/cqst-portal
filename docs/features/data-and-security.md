@@ -69,7 +69,7 @@ Important properties:
 | `/api/action`                                           | Signed single-use decision endpoint; GET never mutates; dormant (no call site mints a token).             |
 | `/verify/[token]`                                       | Public leave hash verifier; token regex, service read, no PII beyond initials.                           |
 | `/committee/[token]`                                    | Public committee review; token regex, expiry, closed-committee 404, approved reports only.               |
-| `/join`, `/join/verify`, `/join/guide/[token]`          | Unauthenticated intake; OTP hash + attempts, guide token, rate limits, service writes.                   |
+| `/join`, `/join/guide/[token]`                          | Unauthenticated intake; institute-domain check, guide token, rate limits, service writes.                |
 | `/events/[slug]`, `/api/checkin`                        | Public event page and QR tickets; check-in POST requires staff.                                          |
 | `/api/cron/dispatch`, `/api/cron/inbound`               | `CRON_SECRET` in constant time; dispatcher processes outbox, inbound is a probe.                         |
 | `/api/mail/probe`                                       | Separate `MAIL_PROBE_SECRET`, allowlist, rate limit.                                                     |
@@ -229,8 +229,8 @@ uploaded files. Backups and integrity checks are host operations described in
 
 ### Enforced limits
 
-- OTP: 15-minute TTL, 5 attempts, 14-minute resend floor; onboarding submit is limited to 5/IP/hour
-  and 3 per institute/personal email per hour; resend 10/IP/hour.
+- Onboarding submit is limited to 5/IP/hour and 3 per institute/personal email per hour. The
+  account requires an IIT Mandi institute address, so there is no emailed code or resend budget.
 - Public event opt-in: 5/IP/hour and 3 per guest email per day.
 - Mail probe: its own secret, allowlist and rate limit.
 - Workflow mail: per-role daily cap, quiet hours, 5-minute coalescing, 500 recipients per event.

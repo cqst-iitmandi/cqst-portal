@@ -1503,17 +1503,9 @@ export async function resendOnboardingEmailAction(
     return { ok: false, message: OTHER_ORG_DENIAL }
   }
 
-  if (row.status === 'email_verification' && row.ref) {
-    const { resendOnboardingOtpAction } = await import('./onboarding')
-    const result = await resendOnboardingOtpAction(row.ref)
-    return result.ok
-      ? {
-          ok: true,
-          message: `A new verification code is queued for ${row.institute_email}.`,
-        }
-      : { ok: false, message: result.message }
-  }
-
+  // A legacy `email_verification` row has no code to reissue any more: the
+  // public path verifies the institute domain at submission. The office moves
+  // such a row on with "Mark verified" instead.
   if (row.status === 'guide_pending') {
     const { resendGuideInvitationAction } = await import('./onboarding')
     const result = await resendGuideInvitationAction({ applicationId: row.id })

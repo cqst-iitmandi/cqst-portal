@@ -1,6 +1,13 @@
 import Image from 'next/image'
 import type { ReactNode } from 'react'
-import { INSTITUTE_BRAND, orgBranding, type OrgBranding } from '@/lib/branding'
+import {
+  INSTITUTE_BRAND,
+  appDisplayName,
+  brandMark,
+  compactMark,
+  orgBranding,
+  type OrgBranding,
+} from '@/lib/branding'
 import { cn } from '@/lib/utils'
 
 /**
@@ -94,6 +101,10 @@ export function BrandMarks({
   orgLogoPath?: string | null
 }) {
   const org = orgBranding({ code: orgCode, name: orgName, logoPath: orgLogoPath })
+  // No active org means the deployment itself (sign-in, a token page, a
+  // platform-only account). Use the deployment mark; an org that exists but has
+  // no stored logo keeps its text wordmark instead of borrowing this one.
+  const mark = brandMark(org)
   return (
     <span className={cn('flex items-center gap-1.5', className)}>
       <Image
@@ -106,12 +117,12 @@ export function BrandMarks({
         className="h-4 w-auto object-contain select-none"
       />
       <span aria-hidden="true" className="h-3 w-px shrink-0 bg-line-strong" />
-      {org.logo ? (
+      {mark ? (
         <Image
-          src={org.logo.src}
-          alt={org.shortName}
-          width={org.logo.width}
-          height={org.logo.height}
+          src={mark.src}
+          alt={org.logo ? org.shortName : appDisplayName()}
+          width={mark.width}
+          height={mark.height}
           sizes="56px"
           draggable={false}
           className="h-3 w-auto object-contain select-none"
@@ -133,9 +144,10 @@ export function BrandHeader({
   className,
 }: BrandHeaderProps) {
   const org = orgBranding({ code: orgCode, name: orgName, logoPath: orgLogoPath })
+  const mark = compact ? compactMark(org) : brandMark(org)
   // The wordmark already says the short name, so the full-name line is only
   // worth a row when it adds something (a real mark, or a longer legal name).
-  const showNameLine = org.logo !== null || org.name !== org.shortName
+  const showNameLine = mark !== null || org.name !== org.shortName
   // "<short> Portal" only describes an actual org; a deployment wordmark or a
   // bare code does not need the suffix.
   const portalLabel = org.code ? `${org.shortName} Portal` : null
@@ -228,12 +240,12 @@ export function BrandHeader({
               compact ? 'gap-2 @md:gap-2.5' : 'gap-3 sm:flex-row-reverse',
             )}
           >
-            {org.logo ? (
+            {mark ? (
               <Image
-                src={org.logo.src}
-                alt={org.shortName}
-                width={org.logo.width}
-                height={org.logo.height}
+                src={mark.src}
+                alt={org.logo ? org.shortName : appDisplayName()}
+                width={mark.width}
+                height={mark.height}
                 preload={preload}
                 sizes={compact ? '72px' : '(max-width: 640px) 120px, 152px'}
                 draggable={false}

@@ -1084,11 +1084,19 @@ export type TicketRow = {
   id: string
   ref: string | null
   created_by: string
-  category: 'complaint' | 'improvement' | 'maintenance' | 'it_support' | 'other'
+  category:
+    | 'complaint'
+    | 'improvement'
+    | 'maintenance'
+    | 'it_support'
+    | 'other'
+    | 'arrangement'
+    | 'procurement'
   priority: 'low' | 'normal' | 'high' | 'urgent'
   subject: string
   description: string
   status: 'open' | 'in_progress' | 'resolved' | 'closed'
+  routed_role: 'office' | 'resources_manager'
   assigned_to: string | null
   resolution_note: string | null
   resolved_at: string | null
@@ -1644,6 +1652,7 @@ export type ReviewCycleKind = 'dc' | 'apc'
 /** `public.review_cycles` — the DC / APC report window. */
 export type ReviewCycleRow = {
   id: string
+  org_id: string
   year: number
   kind: ReviewCycleKind
   opens_on: string

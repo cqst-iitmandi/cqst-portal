@@ -11,6 +11,8 @@ export interface UserMenuUser {
   fullName: string
   email: string
   roleLabel: string
+  /** Public URL of the profile photo; absent renders initials. */
+  avatarUrl?: string | null
 }
 
 interface MenuLink {
@@ -64,7 +66,7 @@ export function UserMenu({ user }: { user: UserMenuUser }) {
         onClick={() => setOpen((value) => !value)}
         className="flex items-center gap-2 rounded-xs px-1.5 py-1 text-left transition-colors duration-150 hover:bg-ink-50"
       >
-        <Avatar name={user.fullName} size="sm" />
+        <Avatar name={user.fullName} src={user.avatarUrl ?? undefined} size="sm" />
         <span className="hidden min-w-0 sm:block">
           <span className="block max-w-36 truncate text-[13px] font-medium leading-tight text-ink">
             {user.fullName}

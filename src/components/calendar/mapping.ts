@@ -219,7 +219,7 @@ export function academicToItem(
     endsAt: null,
     allDay: true,
     endsOnKey: row.ends_on > row.starts_on ? row.ends_on : null,
-    href: '/calendar/academic',
+    href: '/calendar',
     detail: ACADEMIC_TYPE_LABELS[row.item_type] ?? 'Academic calendar',
     private: false,
   }
@@ -308,13 +308,13 @@ export function reviewCycleToItem(
   return {
     id: row.id,
     source: 'office',
-    title: `${kind} progress report window closes`,
+    title: `${kind} annual report window closes`,
     startsAt: dateOnlyInstant(row.closes_on),
     endsAt: null,
     allDay: true,
     endsOnKey: null,
     href: '/progress',
-    detail: `${row.year} · ${kind} report review`,
+    detail: `${row.year} · ${kind} annual report`,
     private: false,
   }
 }

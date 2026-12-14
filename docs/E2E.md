@@ -109,9 +109,9 @@ These flows exist but cannot be trusted to a browser-only test today:
 - **MFA enrollment** — the seed deliberately disables the policy flag. A TOTP
   enrollment spec needs a deterministic authenticator secret and a way to read
   the provisioning URI.
-- **Onboarding email verification, guide decision and office approval** — the
-  application submission is automated; the six-digit OTP and the emailed guide
-  link need a mailbox fixture.
+- **Onboarding guide decision and office approval** — the application submission
+  is automated and finishes in place (the institute domain is the verification);
+  the emailed guide link and office decision need a mailbox fixture.
 - **Print/PDF and QR verification** — the record print view and `/verify/[token]`
   are server-rendered but there is no PDF/QR assertion harness yet.
 - **Notification delivery channels** — web push and email outbox delivery are

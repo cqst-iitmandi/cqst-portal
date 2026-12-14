@@ -7,9 +7,17 @@ import { z } from 'zod'
 
 import {
   PROGRESS_SCHOLAR_ROLES,
+  kindForScholarRoles,
   progressStatusLabel,
   scholarshipProgram,
 } from '@/components/committees/format'
+import {
+  annualReportLabel,
+  annualReportWindowState,
+  isAnnualReportForWindow,
+  type AnnualReportWindow,
+} from '@/components/progress/window'
+import { istTodayKey } from '@/lib/datetime'
 import { env } from '@/lib/env'
 import { escapeHtml } from '@/lib/escape-html'
 import { hasAnyRole, isRoleKey, type RoleKey } from '@/lib/rbac'
@@ -18,17 +26,20 @@ import { canManageOrg, isAuthorityDenial } from '@/server/auth/authority'
 import { getSession, type SessionUser } from '@/server/auth/session'
 import { brandedEmail } from '@/server/email/brand'
 import { queueAndSendEmail } from '@/server/email/queue'
+import { loadAnnualReportWindow } from '@/server/queries/report-window'
 import { writeAuditRow, type AuditClient } from '@/server/services/audit-writer'
 
 import { actionEmailOrg } from './email-org'
 
 /**
- * Six-monthly / annual progress reports.
+ * The annual DC/APC report.
  *
- * A scholar submits and the report starts as `submitted`. Only the guide (or
- * the office, chair or administrator) may approve or return it. Approval is the
- * moment the committee can see it: the review policies expose `approved` rows
- * only, so the approval also mails the members their review link.
+ * The CQST office sets one report window per committee kind and year
+ * (`review_cycles`). A scholar files once inside that window; the row records
+ * the window id, its dates and a `DC annual report 2026` label. Only the guide
+ * (or the office, chair or administrator) may approve or return it. Approval is
+ * the moment the committee can see it: the review policies expose `approved`
+ * rows only, so the approval also mails the members their review link.
  *
  * The PDF lives in the `documents` bucket. Its path keeps an explicit
  * `progress/<scholarId>/` prefix, which the storage policy cannot express (it
@@ -41,13 +52,21 @@ export type ProgressActionResult =
   { ok: true; message: string; id?: string } | { ok: false; message: string }
 
 const MAX_PDF_BYTES = 10 * 1024 * 1024
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 
 const REPORT_WINDOW_CLOSED_MESSAGE =
-  'The DC/APC report window is closed for this scholar. A new report can be submitted once the CQST office opens the window.'
+  'The annual DC/APC report window is closed for this scholar. The report can be filed once the CQST office opens the window.'
+
+const REPORT_WINDOW_NOT_SET_MESSAGE =
+  'The CQST office has not set this year’s DC/APC report window yet. The report can be filed once the office publishes it.'
+
+const REPORT_WINDOW_FROZEN_MESSAGE =
+  'The DC/APC report window is frozen. The CQST office must reopen it before a report can be filed.'
+
+const REPORT_ALREADY_FILED_MESSAGE =
+  'An annual report is already recorded for this window. A returned report can be corrected and resubmitted.'
 
 const REPORT_FROZEN_MESSAGE =
-  'Progress reports are frozen for this scholar. The CQST office must clear the freeze before a report can be submitted, corrected or decided.'
+  'The annual report is frozen for this scholar. The CQST office must clear the freeze before a report can be submitted, corrected or decided.'
 
 /**
  * The scholar's DC/APC cycle, read from Postgres (0046). An unapplied helper
@@ -81,12 +100,66 @@ async function reportFrozen(
 }
 
 function todayISO(): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date())
+  return istTodayKey()
+}
+
+/**
+ * The scholar's live annual window, plus the reason a new report may not be
+ * filed. `app.report_cycle_open()` remains the authority in Postgres; this
+ * mirror lets the action explain a refusal and stamp the right window id.
+ */
+async function annualReportGate(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  scholarId: string,
+): Promise<{ ok: true; window: AnnualReportWindow } | { ok: false; message: string }> {
+  const roles = await liveRolesOf(scholarId)
+  const kind = kindForScholarRoles(roles)
+  if (!kind) {
+    return {
+      ok: false,
+      message: 'Only a DC or APC scholar files an annual report.',
+    }
+  }
+
+  const today = todayISO()
+  const year = Number(today.slice(0, 4))
+  const { data: scholarProfile } = await supabase
+    .from('profiles')
+    .select('org_id')
+    .eq('id', scholarId)
+    .maybeSingle()
+  const window = await loadAnnualReportWindow(
+    supabase,
+    kind,
+    year,
+    scholarProfile?.org_id ?? null,
+  )
+  if (!window) return { ok: false, message: REPORT_WINDOW_NOT_SET_MESSAGE }
+
+  const state = annualReportWindowState(window, today)
+  if (state === 'frozen') return { ok: false, message: REPORT_WINDOW_FROZEN_MESSAGE }
+  if (state !== 'open') return { ok: false, message: REPORT_WINDOW_CLOSED_MESSAGE }
+
+  return { ok: true, window }
+}
+
+/** True when this scholar already has the year's report on record. */
+async function alreadyFiled(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  scholarId: string,
+  window: AnnualReportWindow,
+): Promise<boolean> {
+  const { data } = await supabase
+    .from('scholar_progress_reports')
+    .select('id, review_cycle_id, period_start')
+    .eq('scholar_id', scholarId)
+
+  return (data ?? []).some((row) =>
+    isAnnualReportForWindow(
+      { reviewCycleId: row.review_cycle_id, periodStart: row.period_start },
+      window,
+    ),
+  )
 }
 
 function mfaPending(session: SessionUser): boolean {
@@ -161,11 +234,6 @@ async function currentGuide(
   return data ?? null
 }
 
-function optionalText(value: FormDataEntryValue | null): string | undefined {
-  const text = typeof value === 'string' ? value.trim() : ''
-  return text.length > 0 ? text : undefined
-}
-
 /** PDF magic bytes: `%PDF`. An extension is not evidence of a file's type. */
 function isPdf(bytes: Uint8Array): boolean {
   return (
@@ -227,26 +295,13 @@ async function writeAudit(
 
 // ── Submit ──────────────────────────────────────────────────────────────────
 
-const submitSchema = z
-  .object({
-    periodLabel: z
-      .string()
-      .trim()
-      .min(2, 'Name the period, for example “Jul – Dec 2026”.')
-      .max(120),
-    periodStart: z.string().regex(ISO_DATE, 'Use YYYY-MM-DD.').optional(),
-    periodEnd: z.string().regex(ISO_DATE, 'Use YYYY-MM-DD.').optional(),
-    summary: z
-      .string()
-      .trim()
-      .min(10, 'Write at least a sentence of progress.')
-      .max(20_000),
-  })
-  .refine(
-    (value) =>
-      !value.periodStart || !value.periodEnd || value.periodEnd >= value.periodStart,
-    { message: 'The period must end on or after it starts.', path: ['periodEnd'] },
-  )
+const submitSchema = z.object({
+  summary: z
+    .string()
+    .trim()
+    .min(10, 'Write at least a sentence of progress.')
+    .max(20_000),
+})
 
 export async function submitProgressReportAction(
   formData: FormData,
@@ -254,16 +309,13 @@ export async function submitProgressReportAction(
   const session = await getSession()
   if (!session) return { ok: false, message: 'Your session expired. Sign in again.' }
   if (session.status !== 'active') {
-    return { ok: false, message: 'Only an active account can submit a report.' }
+    return { ok: false, message: 'Only an active account can file a report.' }
   }
   if (!hasAnyRole(session.roles, PROGRESS_SCHOLAR_ROLES)) {
-    return { ok: false, message: 'Only a scholar submits a progress report.' }
+    return { ok: false, message: 'Only a scholar files an annual DC/APC report.' }
   }
 
   const parsed = submitSchema.safeParse({
-    periodLabel: formData.get('periodLabel'),
-    periodStart: optionalText(formData.get('periodStart')),
-    periodEnd: optionalText(formData.get('periodEnd')),
     summary: formData.get('summary'),
   })
 
@@ -285,17 +337,26 @@ export async function submitProgressReportAction(
     }
   }
 
-  // Both gates run *before* the object is written: a closed window or a freeze
-  // used to upload the PDF and then return, leaving an orphan object in the
-  // `documents` bucket that no row could ever reference (audit 09 F11).
+  // Every gate runs *before* the object is written: a closed window, a freeze or
+  // a duplicate used to upload the PDF and then return, leaving an orphan object
+  // in the `documents` bucket that no row could ever reference (audit 09 F11).
   const supabase = await createClient()
 
-  if (!(await reportWindowOpen(supabase, session.id))) {
-    return { ok: false, message: REPORT_WINDOW_CLOSED_MESSAGE }
-  }
+  const gate = await annualReportGate(supabase, session.id)
+  if (!gate.ok) return { ok: false, message: gate.message }
+  const { window } = gate
+
   if (await reportFrozen(supabase, session.id)) {
     return { ok: false, message: REPORT_FROZEN_MESSAGE }
   }
+  if (!(await reportWindowOpen(supabase, session.id))) {
+    return { ok: false, message: REPORT_WINDOW_CLOSED_MESSAGE }
+  }
+  if (await alreadyFiled(supabase, session.id, window)) {
+    return { ok: false, message: REPORT_ALREADY_FILED_MESSAGE }
+  }
+
+  const periodLabel = annualReportLabel(window.kind, window.year)
 
   const admin = createAdminClient()
   let storagePath: string | null = null
@@ -317,9 +378,10 @@ export async function submitProgressReportAction(
     .from('scholar_progress_reports')
     .insert({
       scholar_id: session.id,
-      period_label: parsed.data.periodLabel,
-      period_start: parsed.data.periodStart ?? null,
-      period_end: parsed.data.periodEnd ?? null,
+      period_label: periodLabel,
+      period_start: window.opensOn,
+      period_end: window.closesOn,
+      review_cycle_id: window.id,
       summary: parsed.data.summary,
       file_path: storagePath,
       status: 'submitted',
@@ -332,6 +394,9 @@ export async function submitProgressReportAction(
     if (storagePath) {
       await admin.storage.from('documents').remove([storagePath])
     }
+    if (error?.code === '23505') {
+      return { ok: false, message: REPORT_ALREADY_FILED_MESSAGE }
+    }
     return {
       ok: false,
       message: databaseMessage(error, 'The report could not be saved.'),
@@ -339,7 +404,8 @@ export async function submitProgressReportAction(
   }
 
   await writeAudit(session, 'progress.submit', created.id, null, {
-    period_label: parsed.data.periodLabel,
+    period_label: periodLabel,
+    review_cycle_id: window.id,
     has_file: String(Boolean(storagePath)),
   })
 
@@ -351,9 +417,9 @@ export async function submitProgressReportAction(
     const text = [
       `Dear ${guide.full_name},`,
       '',
-      `${session.fullName} submitted the progress report for ${parsed.data.periodLabel}.`,
+      `${session.fullName} filed the ${periodLabel}.`,
       '',
-      'Open the report in the portal to approve it or return it with a note.',
+      'Open the report in the portal to record it or return it with a note.',
       link,
       '',
       mail.signOff,
@@ -361,11 +427,11 @@ export async function submitProgressReportAction(
 
     const html = brandedEmail(
       `<p>Dear ${escapeHtml(guide.full_name)},</p>
-<p><strong>${escapeHtml(session.fullName)}</strong> submitted the progress report for <strong>${escapeHtml(parsed.data.periodLabel)}</strong>.</p>
-<p>Open the report in the portal to approve it or return it with a note.</p>`,
+<p><strong>${escapeHtml(session.fullName)}</strong> filed the <strong>${escapeHtml(periodLabel)}</strong>.</p>
+<p>Open the report in the portal to record it or return it with a note.</p>`,
       {
-        eyebrow: 'Progress report',
-        action: { label: 'Open progress reports', url: link },
+        eyebrow: 'Annual DC/APC report',
+        action: { label: 'Open annual report', url: link },
         ...(mail.org.code ? { orgCode: mail.org.code } : {}),
         ...(mail.org.name ? { orgName: mail.org.name } : {}),
       },
@@ -381,7 +447,7 @@ export async function submitProgressReportAction(
       if (guideProfile?.email) {
         await queueAndSendEmail({
           to: [{ email: guideProfile.email, name: guide.full_name }],
-          subject: `Progress report from ${session.fullName}`,
+          subject: `Annual DC/APC report from ${session.fullName}`,
           text,
           html,
           template: 'progress.submit',
@@ -401,8 +467,8 @@ export async function submitProgressReportAction(
   return {
     ok: true,
     message: guide
-      ? `Report submitted to ${guide.full_name}.`
-      : 'Report submitted. No academic guide is recorded yet, so the office will route it.',
+      ? `Annual report submitted to ${guide.full_name}.`
+      : 'Annual report submitted. No academic guide is recorded yet, so the office will route it.',
     id: created.id,
   }
 }
@@ -548,8 +614,8 @@ export async function decideProgressReportAction(
   return {
     ok: true,
     message: approved
-      ? 'Report approved. The committee has been emailed the review link.'
-      : 'Report returned to the scholar with your note.',
+      ? 'Annual report recorded. The committee has been emailed the review link.'
+      : 'Annual report returned to the scholar with your note.',
   }
 }
 
@@ -692,9 +758,9 @@ export async function resubmitProgressReportAction(
     const text = [
       `Dear ${guide.full_name},`,
       '',
-      `${session.fullName} corrected and resubmitted the progress report for ${report.period_label} (attempt ${nextAttempt}).`,
+      `${session.fullName} corrected and resubmitted the annual report for ${report.period_label} (attempt ${nextAttempt}).`,
       '',
-      'Open the report in the portal to approve it or return it with a note.',
+      'Open the report in the portal to record it or return it with a note.',
       link,
       '',
       mail.signOff,
@@ -702,11 +768,11 @@ export async function resubmitProgressReportAction(
 
     const html = brandedEmail(
       `<p>Dear ${escapeHtml(guide.full_name)},</p>
-<p><strong>${escapeHtml(session.fullName)}</strong> corrected and resubmitted the progress report for <strong>${escapeHtml(report.period_label)}</strong> (attempt ${nextAttempt}).</p>
-<p>Open the report in the portal to approve it or return it with a note.</p>`,
+<p><strong>${escapeHtml(session.fullName)}</strong> corrected and resubmitted the annual report for <strong>${escapeHtml(report.period_label)}</strong> (attempt ${nextAttempt}).</p>
+<p>Open the report in the portal to record it or return it with a note.</p>`,
       {
-        eyebrow: 'Progress report resubmitted',
-        action: { label: 'Open progress reports', url: link },
+        eyebrow: 'Annual report resubmitted',
+        action: { label: 'Open annual report', url: link },
         ...(mail.org.code ? { orgCode: mail.org.code } : {}),
         ...(mail.org.name ? { orgName: mail.org.name } : {}),
       },
@@ -722,7 +788,7 @@ export async function resubmitProgressReportAction(
       if (guideProfile?.email) {
         await queueAndSendEmail({
           to: [{ email: guideProfile.email, name: guide.full_name }],
-          subject: `Corrected progress report from ${session.fullName}`,
+          subject: `Corrected annual report from ${session.fullName}`,
           text,
           html,
           template: 'progress.submit',
@@ -742,8 +808,8 @@ export async function resubmitProgressReportAction(
   return {
     ok: true,
     message: guide
-      ? `Report resubmitted to ${guide.full_name}.`
-      : 'Report resubmitted. No academic guide is recorded yet, so the office will route it.',
+      ? `Annual report resubmitted to ${guide.full_name}.`
+      : 'Annual report resubmitted. No academic guide is recorded yet, so the office will route it.',
     id: report.id,
   }
 }
@@ -830,11 +896,11 @@ async function notifyCommittee(
       const lines = [
         `Dear ${name},`,
         '',
-        `The progress report for ${periodLabel} of ${scholar.full_name} (${program}) has been approved and is now available for review.`,
+        `The annual report for ${periodLabel} of ${scholar.full_name} (${program}) has been recorded and is now available for review.`,
       ]
       if (guideLine) lines.push(guideLine)
       lines.push(
-        'Open the private review link below. It shows only the approved reports.',
+        'Open the private review link below. It shows only the approved annual reports.',
         link,
         '',
         mail.signOff,
@@ -843,11 +909,11 @@ async function notifyCommittee(
 
       const html = brandedEmail(
         `<p>Dear ${escapeHtml(name)},</p>
-<p>The progress report for <strong>${escapeHtml(periodLabel)}</strong> of <strong>${escapeHtml(scholar.full_name)}</strong> (${escapeHtml(program)}) has been approved and is now available for review.</p>
+<p>The annual report for <strong>${escapeHtml(periodLabel)}</strong> of <strong>${escapeHtml(scholar.full_name)}</strong> (${escapeHtml(program)}) has been recorded and is now available for review.</p>
 ${guideLine ? `<p>${escapeHtml(guideLine)}</p>` : ''}
-<p>Open the private review link below. It shows only the approved reports.</p>`,
+<p>Open the private review link below. It shows only the approved annual reports.</p>`,
         {
-          eyebrow: 'Progress approved',
+          eyebrow: 'Annual report approved',
           action: { label: 'Open review link', url: link },
           ...(mail.org.code ? { orgCode: mail.org.code } : {}),
           ...(mail.org.name ? { orgName: mail.org.name } : {}),
@@ -857,7 +923,7 @@ ${guideLine ? `<p>${escapeHtml(guideLine)}</p>` : ''}
       try {
         await queueAndSendEmail({
           to: [{ email, name }],
-          subject: `Approved progress report for ${scholar.full_name}`,
+          subject: `Approved annual report for ${scholar.full_name}`,
           text,
           html,
           template: 'progress.decision',

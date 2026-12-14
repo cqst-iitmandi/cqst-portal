@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next'
 import type { ReactNode } from 'react'
 import { IBM_Plex_Mono, IBM_Plex_Sans, IBM_Plex_Serif } from 'next/font/google'
 import { ServiceWorkerRegistrar } from '@/components/pwa/register-sw'
+import { DeploymentWatcher } from '@/components/system/deployment-watcher'
 import { INSTITUTE_BRAND, appDisplayName } from '@/lib/branding'
 import './globals.css'
 
@@ -77,6 +78,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       className={`${plexSerif.variable} ${plexSans.variable} ${plexMono.variable}`}
     >
       <body className="min-h-dvh bg-paper text-ink">
+        <DeploymentWatcher buildId={process.env.NEXT_PUBLIC_BUILD_ID ?? ''} />
         <ServiceWorkerRegistrar />
         {children}
       </body>

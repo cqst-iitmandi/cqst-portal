@@ -603,8 +603,8 @@ export default async function AdminOnboardingApplicationPage({
                 />
               ) : (
                 <p className="text-[12px] leading-relaxed text-ink-500">
-                  The application moves here once the applicant verifies their email and
-                  the guide approves.
+                  The application moves here once the guide approves; a faculty
+                  application arrives directly.
                 </p>
               )}
             </CardContent>
@@ -624,35 +624,36 @@ export default async function AdminOnboardingApplicationPage({
             </Card>
           ) : null}
 
-          {row.status === 'email_verification' || row.status === 'approved' ? (
+          {row.status === 'approved' ? (
             <Card>
               <CardHeader>
                 <CardTitle>Resend applicant email</CardTitle>
                 <CardDescription>
-                  {row.status === 'email_verification'
-                    ? 'Send a fresh six-digit verification code.'
-                    : 'Send a fresh single-use link to set the password. The account password is unchanged until the link is used.'}
+                  Send a fresh single-use link to set the password. The account password
+                  is unchanged until the link is used.
                 </CardDescription>
               </CardHeader>
               <CardContent>
                 <OnboardingEmailResend
                   applicationId={row.id}
-                  label={
-                    row.status === 'email_verification'
-                      ? 'Resend verification code'
-                      : 'Resend sign-in link'
-                  }
-                  description={
-                    row.status === 'email_verification'
-                      ? `Goes to ${row.institute_email}. The previous code is replaced.`
-                      : `Goes to ${row.institute_email}. Use this if the welcome mail is pending or missing.`
-                  }
+                  label="Resend sign-in link"
+                  description={`Goes to ${row.institute_email}. Use this if the welcome mail is pending or missing.`}
                 />
-                {row.status === 'email_verification' ? (
-                  <div className="mt-5 border-t border-line pt-4">
-                    <OnboardingMarkVerified applicationId={row.id} />
-                  </div>
-                ) : null}
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {row.status === 'email_verification' ? (
+            <Card>
+              <CardHeader>
+                <CardTitle>Legacy email verification</CardTitle>
+                <CardDescription>
+                  New applications no longer wait for a code: the institute address is
+                  checked at submission. This row was created before that change.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <OnboardingMarkVerified applicationId={row.id} />
               </CardContent>
             </Card>
           ) : null}

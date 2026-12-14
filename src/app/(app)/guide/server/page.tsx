@@ -276,8 +276,8 @@ pueue log <id>`}
               </p>
               <p>
                 Request new hardware, software or storage through{' '}
-                <Link href="/requests" className="underline underline-offset-4">
-                  Office requests
+                <Link href="/tickets" className="underline underline-offset-4">
+                  an IT / Server / HPC Support ticket
                 </Link>
                 .
               </p>
@@ -315,11 +315,9 @@ pueue log <id>`}
                 parallel limits.
               </p>
               <p>
-                Provision accounts from{' '}
-                <Link href="/admin/onboarding" className="underline underline-offset-4">
-                  Onboarding
-                </Link>{' '}
-                or <code>deploy/provision-user.sh</code> after a root review.
+                Provision accounts from the onboarding console
+                (<code>/admin/onboarding</code>) or <code>deploy/provision-user.sh</code>{' '}
+                after a root review.
               </p>
               <p>
                 Manage NAS permissions and turn on quotas; approve resource and compute

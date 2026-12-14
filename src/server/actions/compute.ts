@@ -95,7 +95,10 @@ async function computeManagersForOrg(orgId: string | null): Promise<ManagerRecip
 // Enforces the CQST Workstation 75% fair-use ceiling (128 threads -> 96, 30 GB RAM -> 22 GB, 1x RTX A1000 8 GB)
 const submitJobSchema = z.object({
   title: z.string().trim().min(3).max(200),
-  commandSummary: z.string().trim().min(3).max(2000),
+  // The helper rejects a wrapped command over 2000 characters, and dispatch
+  // prepends the cd/env prefix (~250 characters). Keep the user command under
+  // 1700 so the prefix can never push a valid submission over the limit.
+  commandSummary: z.string().trim().min(3).max(1700),
   workingDirectory: z.string().trim().max(300).optional(),
   resourceId: z.string().regex(UUID).optional(),
   cpuCores: z.coerce
@@ -159,17 +162,20 @@ export async function submitComputeJobAction(
   // working directory is pinned to that account's home or NAS tree; a path from
   // another account would either fail or read files the caller cannot see.
   const account = runnerAccountForRoles(session.roles)
-  const requestedDir = parsed.data.workingDirectory?.trim() || `/srv/cqst/nas/${account}`
+  const requestedDir =
+    parsed.data.workingDirectory?.trim() || `/srv/cqst/jobs/${account}/${ref}`
   const workingDirectory = requestedDir.replace(/\/+$/, '')
   const allowedDir =
     workingDirectory === `/home/${account}` ||
     workingDirectory.startsWith(`/home/${account}/`) ||
     workingDirectory === `/srv/cqst/nas/${account}` ||
-    workingDirectory.startsWith(`/srv/cqst/nas/${account}/`)
+    workingDirectory.startsWith(`/srv/cqst/nas/${account}/`) ||
+    workingDirectory === `/srv/cqst/jobs/${account}` ||
+    workingDirectory.startsWith(`/srv/cqst/jobs/${account}/`)
   if (!allowedDir || workingDirectory.includes('..')) {
     return {
       ok: false,
-      message: `Working directory must be under /home/${account} or /srv/cqst/nas/${account}.`,
+      message: `Working directory must be under /home/${account}, /srv/cqst/nas/${account} or /srv/cqst/jobs/${account}.`,
     }
   }
 

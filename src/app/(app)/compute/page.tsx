@@ -142,6 +142,12 @@ export default async function ComputePage() {
                     <p className="mt-0.5 font-mono text-[11px] text-ink-400">
                       in {job.working_directory ?? 'the role account home'}
                     </p>
+                    {job.status === 'completed' && job.working_directory ? (
+                      <p className="mt-1 font-mono text-[11px] text-ink-500">
+                        Download: rsync -av &lt;account&gt;@172.18.72.31:
+                        {job.working_directory}/ ./
+                      </p>
+                    ) : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
                     {isManager ? (

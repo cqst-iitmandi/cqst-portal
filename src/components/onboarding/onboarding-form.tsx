@@ -74,7 +74,6 @@ interface FormValues {
   projects: ProjectEntry[]
   rollNumber: string
   joinedOn: string
-  tenureEnd: string
   guideId: string
   coGuideId: string
   taGuideId: string
@@ -118,7 +117,6 @@ const INITIAL: FormValues = {
   projects: [{ code: '', title: '', agency: '' }],
   rollNumber: '',
   joinedOn: '',
-  tenureEnd: '',
   guideId: '',
   coGuideId: '',
   taGuideId: '',
@@ -149,7 +147,10 @@ export function OnboardingForm() {
   const [idCard, setIdCard] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [submitted, setSubmitted] = useState<{ ref: string; email: string } | null>(null)
+  const [submitted, setSubmitted] = useState<{
+    ref: string
+    next: 'faculty' | 'guide' | 'office'
+  } | null>(null)
 
   // Guide pickers are fetched from the rate-limited route instead of being
   // serialised into the public page (audit 08 §2).
@@ -310,7 +311,6 @@ export function OnboardingForm() {
         ),
         rollNumber: '',
         joinedOn: '',
-        tenureEnd: '',
         guideId: '',
         coGuideId: '',
         taGuideId: '',
@@ -342,7 +342,6 @@ export function OnboardingForm() {
       projects: [],
       rollNumber: values.rollNumber,
       joinedOn: values.joinedOn,
-      tenureEnd: values.tenureEnd,
       guideId: values.guideId,
       coGuideId: values.coGuideId,
       taGuideId: values.taGuideId,
@@ -369,15 +368,11 @@ export function OnboardingForm() {
       setError('Attach a passport-style photograph before submitting.')
       return
     }
-    if (!facultyBranch && !idCard) {
-      setError('Attach your institute ID card or offer letter before submitting.')
-      return
-    }
     if (photo.size > PHOTO_MAX_BYTES) {
       setError('The photograph must be 2 MB or smaller. Resize it before submitting.')
       return
     }
-    if (!facultyBranch && idCard && idCard.size > ID_MAX_BYTES) {
+    if (idCard && idCard.size > ID_MAX_BYTES) {
       setError('The ID document must be 10 MB or smaller.')
       return
     }
@@ -392,7 +387,7 @@ export function OnboardingForm() {
     const formData = new FormData()
     formData.set('payload', JSON.stringify(buildPayload()))
     formData.set('photo', photo)
-    if (!facultyBranch && idCard) formData.set('idCard', idCard)
+    if (!facultyBranch && idCard && idCard.size > 0) formData.set('idCard', idCard)
 
     setBusy(true)
     try {
@@ -401,7 +396,7 @@ export function OnboardingForm() {
         setError(result.message)
         return
       }
-      setSubmitted({ ref: result.ref, email: values.instituteEmail.trim().toLowerCase() })
+      setSubmitted({ ref: result.ref, next: result.next })
     } catch {
       setError(
         'The application could not be submitted. Check your connection and try again.',
@@ -416,22 +411,19 @@ export function OnboardingForm() {
       <div className="mx-auto max-w-2xl rounded-sm border border-line bg-surface p-6 sm:p-8">
         <p className="text-stamp text-gold-700">Application {submitted.ref}</p>
         <h2 className="mt-3 font-display text-2xl leading-snug text-ink">
-          Check your institute email
+          {JOIN_COPY.submitted.title}
         </h2>
         <p className="mt-3 text-[13px] leading-relaxed text-ink-600">
-          A six-digit verification code was sent to{' '}
-          <span className="font-medium text-ink">{submitted.email}</span>. It is valid for
-          15 minutes. Enter it on the verification page to continue.
+          {JOIN_COPY.submitted[submitted.next]}
         </p>
         <p className="mt-2 text-[12px] leading-relaxed text-ink-400">
-          A confirmation was sent to your personal address. Keep the reference above for
-          any correspondence with the office.
+          {JOIN_COPY.submitted.followUp}
         </p>
         <a
           className="mt-6 inline-flex h-10 items-center justify-center rounded-xs bg-ink px-4 text-sm font-medium text-paper transition-colors duration-150 hover:bg-ink-700"
-          href={`/join/verify?ref=${encodeURIComponent(submitted.ref)}`}
+          href="/login"
         >
-          Open the verification page
+          {JOIN_COPY.submitted.signIn}
         </a>
       </div>
     )
@@ -482,7 +474,6 @@ export function OnboardingForm() {
     reviewRows.push(
       ['Roll / employee number', values.rollNumber || '—'],
       ['Joined', values.joinedOn || '—'],
-      ['Tenure ends', values.tenureEnd || '—'],
       ['Guide', faculty.find((person) => person.id === values.guideId)?.fullName ?? '—'],
       ['Funding', values.fundingSource || '—'],
       ['Prior institution', values.priorInstitution || '—'],
@@ -539,7 +530,10 @@ export function OnboardingForm() {
   )
 
   if (!facultyBranch) {
-    reviewRows.push(['ID document', idCard ? idCard.name : 'Not attached'])
+    reviewRows.push([
+      'ID document',
+      idCard && idCard.size > 0 ? idCard.name : 'Not attached (optional)',
+    ])
   }
 
   return (
@@ -563,7 +557,7 @@ export function OnboardingForm() {
           <Field
             id="instituteEmail"
             label="Institute email"
-            hint="Only an @iitmandi.ac.in or @students.iitmandi.ac.in address can be verified."
+            hint="Only an @iitmandi.ac.in or @students.iitmandi.ac.in address is accepted."
             required
           >
             <Input
@@ -667,8 +661,8 @@ export function OnboardingForm() {
         </div>
         {facultyBranch ? (
           <p className="border-l-2 border-gold bg-gold-50/60 px-3 py-2 text-[12px] leading-relaxed text-ink-600">
-            Faculty applications go straight to the office after email verification — no
-            guide approval is needed.
+            Faculty applications are checked against the institute directory and create
+            a professor account; no guide approval is needed.
           </p>
         ) : null}
       </Section>
@@ -916,15 +910,6 @@ export function OnboardingForm() {
                 type="date"
                 value={values.joinedOn}
                 onChange={(event) => update('joinedOn', event.target.value)}
-                required
-              />
-            </Field>
-            <Field id="tenureEnd" label="Position ends on" hint="YYYY-MM-DD" required>
-              <Input
-                id="tenureEnd"
-                type="date"
-                value={values.tenureEnd}
-                onChange={(event) => update('tenureEnd', event.target.value)}
                 required
               />
             </Field>
@@ -1263,7 +1248,6 @@ export function OnboardingForm() {
               id="idCard"
               label="Institute ID or offer letter"
               hint={JOIN_COPY.files.idCard}
-              required
             >
               <Input
                 id="idCard"
@@ -1274,6 +1258,17 @@ export function OnboardingForm() {
               />
             </Field>
           )}
+        </div>
+
+        <div className="rounded-sm border border-line bg-paper p-4">
+          <h3 className="font-display text-base text-ink">
+            {JOIN_COPY.declarations.termsTitle}
+          </h3>
+          <ul className="mt-2 list-disc space-y-2 pl-5 text-[12px] leading-relaxed text-ink-600">
+            {JOIN_COPY.declarations.terms.map((term) => (
+              <li key={term.slice(0, 32)}>{term}</li>
+            ))}
+          </ul>
         </div>
 
         <div className="flex flex-col gap-3">

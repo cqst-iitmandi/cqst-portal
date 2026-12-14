@@ -4,7 +4,9 @@ import {
   APP_NAME_FALLBACK,
   INSTITUTE_BRAND,
   appDisplayName,
+  appLogo,
   appShortName,
+  brandMark,
   hasOrgBranding,
   orgBranding,
   orgDisplayName,
@@ -187,6 +189,65 @@ describe('hasOrgBranding', () => {
     expect(hasOrgBranding(null)).toBe(false)
     expect(hasOrgBranding('')).toBe(false)
     expect(hasOrgBranding('   ')).toBe(false)
+  })
+})
+
+describe('deployment mark', () => {
+  it('is the CQST wordmark when no deployment name is configured', () => {
+    vi.stubEnv('NEXT_PUBLIC_APP_NAME', '')
+    expect(appLogo()).toEqual({
+      src: '/brand/cqst-logo.png',
+      width: 681,
+      height: 187,
+    })
+  })
+
+  it('keeps the CQST mark when the deployment names it explicitly', () => {
+    vi.stubEnv('NEXT_PUBLIC_APP_NAME', 'CQST Portal')
+    expect(appLogo()?.src).toBe('/brand/cqst-logo.png')
+  })
+
+  it('has no bundled mark for a white-label deployment', () => {
+    vi.stubEnv('NEXT_PUBLIC_APP_NAME', 'School of Computing Portal')
+    expect(appLogo()).toBeNull()
+  })
+
+  it('does not change the neutral org branding', () => {
+    vi.stubEnv('NEXT_PUBLIC_APP_NAME', '')
+    expect(orgBranding().logo).toBeNull()
+    expect(orgBranding('SCEE').logo).toBeNull()
+  })
+})
+
+describe('brandMark — deployment fallback only when no org is known', () => {
+  it('draws the deployment mark on a surface with no org', () => {
+    vi.stubEnv('NEXT_PUBLIC_APP_NAME', '')
+    expect(brandMark(orgBranding())).toEqual({
+      src: '/brand/cqst-logo.png',
+      width: 681,
+      height: 187,
+    })
+  })
+
+  it('keeps an org that has its own mark', () => {
+    vi.stubEnv('NEXT_PUBLIC_APP_NAME', '')
+    expect(brandMark(orgBranding('CQST'))?.src).toBe('/brand/cqst-logo.png')
+    expect(brandMark(orgBranding({ code: 'SCEE', logoPath: 'SCEE.png' }))?.src).toBe(
+      '/brand/orgs/SCEE.png',
+    )
+  })
+
+  it('never borrows the deployment mark for an org with no logo', () => {
+    vi.stubEnv('NEXT_PUBLIC_APP_NAME', '')
+    expect(brandMark(orgBranding('SCEE'))).toBeNull()
+    expect(
+      brandMark(orgBranding({ code: 'SCHOOL', name: 'A school without a mark' })),
+    ).toBeNull()
+  })
+
+  it('is null for a white-label deployment with no org', () => {
+    vi.stubEnv('NEXT_PUBLIC_APP_NAME', 'School of Computing Portal')
+    expect(brandMark(orgBranding())).toBeNull()
   })
 })
 

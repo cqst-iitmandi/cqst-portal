@@ -124,6 +124,35 @@ const ORG_BRANDING: Readonly<Record<string, OrgBranding>> = {
 }
 
 /**
+ * Mark for the deployment itself.
+ *
+ * Document-level surfaces — the sign-in door, a one-off token page, the install
+ * page, error pages — cannot know which org the visitor will use, so they have
+ * no `org_units.logo_path` to resolve. The CQST deployment ships the centre's
+ * wordmark and uses it there. A white-label deployment sets
+ * `NEXT_PUBLIC_APP_NAME`; it has no bundled asset, so it keeps the text
+ * wordmark rather than showing CQST's mark for another tenant.
+ */
+export function appLogo(): BrandLogo | null {
+  const configured = process.env.NEXT_PUBLIC_APP_NAME?.trim()
+  return !configured || configured === APP_NAME_FALLBACK ? CQST.logo : null
+}
+
+/**
+ * The square mark for a compact rail or drawer.
+ *
+ * The wide wordmark is legible on a document but reads as a second title in a
+ * 256px sidebar. CQST therefore uses the centre's Q monogram — the same asset
+ * as the app icon — while any other org keeps the mark it stored.
+ */
+export function compactMark(org: OrgBranding): BrandLogo | null {
+  if (org.code?.toUpperCase() === CQST.code) {
+    return { src: '/icons/icon-192.png', width: 192, height: 192 }
+  }
+  return org.logo
+}
+
+/**
  * Intrinsic box for a mark supplied only by `org_units.logo_path`.
  *
  * The database stores a path, not pixel dimensions. Marks are drawn at a fixed
@@ -196,6 +225,19 @@ export function orgBranding(input?: string | OrgBrandingInput | null): OrgBrandi
     shortName: shortName || code || resolvedName,
     logo: logoFor(value.logoPath),
   }
+}
+
+/**
+ * The mark a surface should draw for a resolved org.
+ *
+ * An org's own stored/registered logo wins. With no org at all the surface is
+ * the deployment itself, so it carries the deployment mark. An org that exists
+ * but has no logo returns `null`: the caller draws its text wordmark, never
+ * another tenant's asset.
+ */
+export function brandMark(org: OrgBranding): BrandLogo | null {
+  if (org.logo) return org.logo
+  return org.code ? null : appLogo()
 }
 
 /**

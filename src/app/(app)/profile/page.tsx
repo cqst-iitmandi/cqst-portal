@@ -8,6 +8,8 @@ import { PROFILE_COPY } from '@/components/profile/copy'
 import { InstituteRecord } from '@/components/profile/institute-record'
 import { ProfileForm } from '@/components/profile/profile-form'
 import { ProfileSummary } from '@/components/profile/profile-summary'
+import { avatarPublicUrl } from '@/lib/avatar'
+import { env } from '@/lib/env'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
 import { readOwnProfile } from '@/server/actions/profile'
@@ -60,7 +62,11 @@ export default async function ProfilePage() {
         </p>
       </header>
 
-      <ProfileSummary profile={profile} roleLabel={session.roleLabel} />
+      <ProfileSummary
+        profile={profile}
+        roleLabel={session.roleLabel}
+        avatarUrl={avatarPublicUrl(env.supabaseUrl, profile.avatarPath) ?? null}
+      />
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] xl:items-start">
         <ProfileForm

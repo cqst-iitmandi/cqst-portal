@@ -7,7 +7,7 @@ export const committeeCopy = {
     eyebrow: 'Committees',
     title: 'Scholar committees',
     description:
-      'A Departmental Committee for M.Tech (Research), an Academic Progress Committee for PhD, iPhD and Joint PhD. Members review the reports the guide has approved.',
+      'A Departmental Committee for M.Tech (Research), an Academic Progress Committee for PhD, iPhD and Joint PhD. Members read the annual reports the guide has approved.',
     searchLabel: 'Search scholars',
     searchPlaceholder: 'Name or email',
     search: 'Search',
@@ -31,7 +31,7 @@ export const committeeCopy = {
       'No members yet. Add the chair, the members and any external reviewer below.',
     reviewLink: 'Review link',
     reviewLinkHint:
-      'Only approved progress reports are visible on this page. The link stops working when it expires or the committee is closed.',
+      'Only approved annual reports are visible on this page. The link stops working when it expires or the committee is closed.',
     rotate: 'New link',
     remove: 'Remove',
     close: 'Close committee',
@@ -54,6 +54,10 @@ export const committeeCopy = {
     ta: 'TA guide',
     taHint:
       'The TA guide supervises teaching duties and is separate from the academic guide. Every change is kept in the history below.',
+    annualReport: 'Annual DC/APC report',
+    annualReportHint:
+      'The office sets one report window each year. The scholar files the annual report once; the guide records it here or on the report page, and an approved report is visible to the committee.',
+    openAnnualReport: 'Open annual report',
     taCurrent: 'Current TA guide',
     taNone: 'Not assigned',
     taChoose: 'Choose a professor',

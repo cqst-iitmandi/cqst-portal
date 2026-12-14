@@ -28,7 +28,7 @@ const FREEZE_COLUMNS =
 const CLAIM_CYCLE_COLUMNS =
   'id, year, opens_on, closes_on, grace_until, frozen_at, scope_type, scope_id, created_by, created_at, updated_at' as const
 const REVIEW_CYCLE_COLUMNS =
-  'id, year, kind, opens_on, closes_on, grace_until, frozen_at, created_by, created_at, updated_at' as const
+  'id, org_id, year, kind, opens_on, closes_on, grace_until, frozen_at, created_by, created_at, updated_at' as const
 const INCHARGE_COLUMNS =
   'id, holder_id, starts_on, ends_on, created_by, notes, created_at, updated_at' as const
 const DUTY_COLUMNS =

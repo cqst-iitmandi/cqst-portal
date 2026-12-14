@@ -14,6 +14,8 @@ export interface AppShellUser {
   role: Role
   roles?: readonly Role[]
   roleLabel: string
+  /** Public URL of the profile photo; absent renders initials. */
+  avatarUrl?: string | null
 }
 
 /** IIT Mandi academic year runs 1 August – 31 July (IST). */
@@ -117,7 +119,11 @@ export function AppShell({
         </div>
 
         <div className="shrink-0 border-t border-line px-2 py-3">
-          <ProfileCard fullName={user.fullName} roleLabel={user.roleLabel} />
+          <ProfileCard
+            fullName={user.fullName}
+            roleLabel={user.roleLabel}
+            avatarUrl={user.avatarUrl}
+          />
           <p className="flex items-center gap-2 px-2 pt-2 text-[10px] text-ink-400">
             <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-gold" />
             <span className="truncate">{academicYear}</span>

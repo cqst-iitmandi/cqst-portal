@@ -69,8 +69,9 @@ const STAFF: readonly RoleKey[] = ['super_admin', 'chair', 'office']
 const ACADEMIC_STAFF: readonly RoleKey[] = ['chair', 'prof', 'office']
 
 export const ROUTE_ACCESS: readonly RouteRule[] = [
-  // Leave: anyone may view their own record. Scholars and project staff raise
-  // their own; the office and professors may raise on another person's behalf.
+  // Leave: scholars and project staff raise their own; the office may raise on
+  // another person's behalf. Faculty and chair do not raise leave for
+  // themselves, and the chair cannot raise for anyone.
   {
     prefix: '/leave/new',
     roles: [
@@ -82,7 +83,6 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
       'postdoc',
       'project_staff',
       'office',
-      'prof',
     ],
   },
   { prefix: '/leave', roles: EVERYONE },
@@ -122,6 +122,7 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
   { prefix: '/announcements', roles: PORTAL },
 
   { prefix: '/calendar/new', roles: ACADEMIC_STAFF },
+  { prefix: '/calendar/academic', roles: [] },
   { prefix: '/calendar', roles: EVERYONE },
   { prefix: '/directory', roles: PORTAL },
   { prefix: '/guide', roles: EVERYONE },
@@ -131,19 +132,25 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
   { prefix: '/profile', roles: PORTAL },
   { prefix: '/progress', roles: EVERYONE },
 
-  // Project & group administration.
-  { prefix: '/projects', roles: ACADEMIC_STAFF },
-  { prefix: '/admin/groups', roles: ACADEMIC_STAFF },
-  { prefix: '/admin/committees', roles: ['chair', 'office', 'prof'] },
+  // Project & group administration. The centre removed the project-management
+  // surfaces in December 2026; the routes stay guarded so a bookmarked URL
+  // cannot reach them. Committees are an office record only.
+  { prefix: '/projects', roles: [] },
+  { prefix: '/admin/groups', roles: [] },
+  { prefix: '/admin/committees', roles: ['chair', 'office'] },
 
   // Tickets, resources, computation jobs, tasks & chat.
   { prefix: '/tickets', roles: EVERYONE },
   { prefix: '/resources', roles: EVERYONE },
   { prefix: '/compute', roles: EVERYONE },
-  { prefix: '/tasks', roles: EVERYONE },
-  { prefix: '/chat', roles: EVERYONE },
-  { prefix: '/requests', roles: EVERYONE },
+  { prefix: '/tasks', roles: [] },
+  { prefix: '/chat', roles: [] },
+  { prefix: '/requests', roles: [] },
   { prefix: '/bugs', roles: EVERYONE },
+
+  // Removed project / assignment surfaces.
+  { prefix: '/assignment', roles: [] },
+  { prefix: '/supervision', roles: [] },
 
   // Administration console: office runs accounts (including the chair), and the
   // chair may inspect. Super admin controls everything. The platform console is
@@ -151,6 +158,8 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
   // reachable by an org seat — platform administration is outside the org plane
   // and its policies accept only `super_admin`.
   { prefix: '/admin/platform', roles: ['super_admin'] },
+  { prefix: '/admin/audit', roles: ['super_admin'] },
+  { prefix: '/admin/requests', roles: [] },
   { prefix: '/admin', roles: STAFF },
 ]
 

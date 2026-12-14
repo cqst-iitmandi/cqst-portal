@@ -35,8 +35,8 @@ export function OnboardingMarkVerified({ applicationId }: OnboardingMarkVerified
     <div className="space-y-3">
       <p className="text-[12px] leading-relaxed text-ink-600">
         Use this only after confirming the person controls the institute address by another
-        route. It records the verification, clears the code and moves the application to the
-        office queue. A professor application then creates its account automatically.
+        route. It records the verification and moves the application to the office queue. A
+        professor application then creates its account automatically.
       </p>
       <Button type="button" variant="outline" size="sm" loading={busy} disabled={busy} onClick={mark}>
         <Check aria-hidden="true" strokeWidth={1.75} className="size-3.5" />

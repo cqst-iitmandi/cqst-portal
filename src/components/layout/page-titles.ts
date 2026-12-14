@@ -21,6 +21,7 @@ const PAGE_TITLES: readonly PageTitleRule[] = [
   { label: 'Settings', segments: ['settings'] },
   { label: 'Profile', segments: ['profile'] },
   { label: 'Install the app', segments: ['install'] },
+  { label: 'Annual DC/APC report', segments: ['progress'] },
   { label: 'Submit a claim', segments: ['claims', 'new'] },
   { label: 'Claim', segments: ['claims', '[id]'] },
   { label: 'New leave request', segments: ['leave', 'new'] },

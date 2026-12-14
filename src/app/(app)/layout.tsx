@@ -6,7 +6,9 @@ import { AppShell } from '@/components/layout/app-shell'
 import { InstallBanner } from '@/components/pwa/install-banner'
 import { ACCESS_ENDED_PATH, COURSE_BASED_ROLES } from '@/lib/access'
 import { canSuperviseAssignments } from '@/lib/assignments'
+import { avatarPublicUrl } from '@/lib/avatar'
 import { orgBranding } from '@/lib/branding'
+import { env } from '@/lib/env'
 import { getUnreadNotificationCount } from '@/server/actions/notifications'
 import { getSession } from '@/server/auth/session'
 import { loadChatUnreadTotal } from '@/server/queries/chat-unread'
@@ -45,6 +47,9 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     role: session.primaryRole,
     roles: session.roles,
     roleLabel: session.roleLabel,
+    // Resolved on the server so the client chrome receives a plain URL, never
+    // the storage path or a service key.
+    avatarUrl: avatarPublicUrl(env.supabaseUrl, session.avatarPath) ?? null,
   }
 
   const isReadOnlyLifecycle =

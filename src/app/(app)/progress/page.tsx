@@ -1,10 +1,12 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { ArrowLeft, FileText, GraduationCap } from 'lucide-react'
+import { ArrowLeft, CalendarDays, FileText, GraduationCap } from 'lucide-react'
 
 import {
   PROGRESS_SCHOLAR_ROLES,
+  committeeKindLabel,
+  day,
   progressStatusLabel,
   progressStatusStamp,
   reportPeriod,
@@ -18,6 +20,12 @@ import {
 } from '@/components/progress/data'
 import { ProgressSubmitForm } from '@/components/progress/submit-form'
 import { ProgressResubmitForm } from '@/components/progress/resubmit-form'
+import {
+  annualReportLabel,
+  annualReportWindowRange,
+  isAnnualReportForWindow,
+  type AnnualReportWindowState,
+} from '@/components/progress/window'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp } from '@/components/ui/stamp'
@@ -25,19 +33,20 @@ import { hasAnyRole } from '@/lib/rbac'
 import { pluralise } from '@/lib/utils'
 import { requirePageAccess } from '@/server/auth/guard'
 
-export const metadata: Metadata = { title: 'Progress reports' }
+export const metadata: Metadata = { title: 'Annual DC/APC report' }
 
 const CENTRE_ROLES = ['super_admin', 'chair', 'office'] as const
 const FACULTY_ROLES = ['prof', 'chair'] as const
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
- * Progress reports.
+ * The annual DC/APC report.
  *
- * A scholar sees their own record and submits a new report. A guide reaches the
- * same page with `?scholar=<id>` and decides on submitted reports; the office,
- * chair and administrator may open any scholar. The report list is read with
- * the user client, so the `progress_reports_read` policy remains the authority.
+ * This is the office's yearly record, not a monthly tracker. A scholar sees
+ * their own report and files once inside the office-set window. A guide reaches
+ * the same page with `?scholar=<id>` and decides on submitted reports; the
+ * office, chair and administrator may open any scholar. The report list is read
+ * with the user client, so `progress_reports_read` remains the authority.
  */
 export default async function ProgressPage({
   searchParams,
@@ -73,7 +82,7 @@ export default async function ProgressPage({
   }
 
   // A guide or staff member landing here without a scholar gets a picker
-  // instead of an empty page; the scholar sees their own form directly.
+  // instead of an empty page; the scholar sees their own record directly.
   if (!targetId) {
     return <PickerView isCentre={isCentre} isFaculty={isFaculty} advisorId={session.id} />
   }
@@ -84,6 +93,14 @@ export default async function ProgressPage({
   const isSelf = targetId === session.id
   const canDecide = isCentre || (!isSelf && isFaculty)
   const canSubmitHere = isSelf && canSubmit
+
+  const window = progress.window
+  const filed = window
+    ? (progress.reports.find((report) => isAnnualReportForWindow(report, window)) ??
+      null)
+    : null
+  const formOpen =
+    canSubmitHere && window !== null && progress.windowState === 'open' && !filed
 
   return (
     <div className="space-y-7">
@@ -123,7 +140,16 @@ export default async function ProgressPage({
         ) : null}
       </header>
 
-      {canSubmitHere ? (
+      <WindowCard
+        state={progress.windowState}
+        range={window ? annualReportWindowRange(window) : null}
+        kind={progress.kind ? committeeKindLabel(progress.kind) : null}
+        year={window?.year ?? null}
+        graceUntil={window?.graceUntil ?? null}
+        filed={filed ? filed.periodLabel : null}
+      />
+
+      {formOpen ? (
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
@@ -136,16 +162,29 @@ export default async function ProgressPage({
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <ProgressSubmitForm />
+            <ProgressSubmitForm
+              reportLabel={
+                progress.kind && progress.window
+                  ? annualReportLabel(progress.kind, progress.window.year)
+                  : progressCopy.title
+              }
+            />
           </CardContent>
         </Card>
+      ) : null}
+
+      {canSubmitHere && progress.window && filed ? (
+        <p className="border-l-2 border-line bg-paper px-4 py-3 text-[12px] leading-relaxed text-ink-600">
+          <span className="font-medium text-ink">{progressCopy.alreadyFiled}.</span>{' '}
+          {progressCopy.alreadyFiledHint}
+        </p>
       ) : null}
 
       <Card>
         <CardHeader>
           <CardTitle className="text-base">{progressCopy.reportsTitle}</CardTitle>
           <p className="text-[12px] text-ink-400">
-            {pluralise(progress.reports.length, 'report')}
+            {pluralise(progress.reports.length, 'annual report')}
             {isSelf ? null : ' · approved reports are visible to the committee'}
           </p>
         </CardHeader>
@@ -157,8 +196,8 @@ export default async function ProgressPage({
               title={progressCopy.noReports}
               description={
                 canSubmitHere
-                  ? 'Submit the first report above.'
-                  : 'The scholar has not submitted a report yet.'
+                  ? 'File the report when the office opens the window.'
+                  : 'The scholar has not filed a report yet.'
               }
             />
           </CardContent>
@@ -252,6 +291,86 @@ export default async function ProgressPage({
         )}
       </Card>
     </div>
+  )
+}
+
+const WINDOW_STAMP: Record<
+  AnnualReportWindowState,
+  { variant: 'approved' | 'pending' | 'rejected' | 'neutral'; label: string }
+> = {
+  open: { variant: 'approved', label: progressCopy.windowOpen },
+  upcoming: { variant: 'pending', label: progressCopy.windowUpcoming },
+  closed: { variant: 'neutral', label: progressCopy.windowClosed },
+  frozen: { variant: 'rejected', label: progressCopy.windowFrozen },
+  'not-set': { variant: 'neutral', label: progressCopy.windowNotSet },
+}
+
+const WINDOW_HINT: Record<AnnualReportWindowState, string> = {
+  open: progressCopy.windowOpenHint,
+  upcoming: progressCopy.windowUpcomingHint,
+  closed: progressCopy.windowClosedHint,
+  frozen: progressCopy.windowFrozenHint,
+  'not-set': progressCopy.windowNotSetHint,
+}
+
+function WindowCard({
+  state,
+  range,
+  kind,
+  year,
+  graceUntil,
+  filed,
+}: {
+  state: AnnualReportWindowState
+  range: string | null
+  kind: string | null
+  year: number | null
+  graceUntil: string | null
+  filed: string | null
+}) {
+  const stamp = WINDOW_STAMP[state]
+
+  return (
+    <Card>
+      <CardHeader className="flex-row items-start justify-between gap-4">
+        <div>
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+            <CalendarDays
+              aria-hidden="true"
+              strokeWidth={1.75}
+              className="size-4 text-ink-300"
+            />
+            {progressCopy.windowTitle}
+            <StatusStamp variant={stamp.variant}>{stamp.label}</StatusStamp>
+          </CardTitle>
+          <p className="mt-1 text-[12px] text-ink-400">
+            {kind ? `${kind}${year ? ` · ${year}` : ''}` : progressCopy.windowTitle}
+          </p>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        <p className="max-w-2xl text-[13px] leading-relaxed text-ink-600">
+          {WINDOW_HINT[state]}
+        </p>
+        {range ? (
+          <p className="text-[12px] text-ink-500">
+            {progressCopy.windowRange}: <span className="text-ink">{range}</span>
+            {graceUntil ? (
+              <>
+                <span className="mx-2 text-ink-300">·</span>
+                {progressCopy.windowGrace}:{' '}
+                <span className="text-ink">{day(graceUntil)}</span>
+              </>
+            ) : null}
+          </p>
+        ) : null}
+        {filed ? (
+          <p className="text-[12px] text-ink-500">
+            {progressCopy.filedOn}: <span className="text-ink">{filed}</span>
+          </p>
+        ) : null}
+      </CardContent>
+    </Card>
   )
 }
 

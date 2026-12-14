@@ -171,6 +171,16 @@ export default async function DashboardPage({
   const canDecide = session.roles.some((role) =>
     ['prof', 'chair', 'office', 'super_admin'].includes(role),
   )
+  // Chair, professors and the platform admin approve leave but never raise a
+  // self request, so the "New request" shortcut would only bounce them.
+  const canRaiseLeave =
+    session.roles.some((role) => ['phd', 'msc', 'btech', 'postdoc', 'project_staff', 'office'].includes(role)) ||
+    session.isOrgOffice ||
+    session.isSuperAdmin
+  const canOpenApprovals =
+    session.roles.some((role) => ['prof', 'chair', 'office'].includes(role)) ||
+    session.isOrgOffice ||
+    session.isOrgChair
 
   return (
     <div className="space-y-8">
@@ -257,7 +267,7 @@ export default async function DashboardPage({
                     : 'Your own requests that are still moving.'}
                 </p>
               </div>
-              {canDecide ? (
+              {canOpenApprovals ? (
                 <Link
                   href="/approvals"
                   className="inline-flex items-center gap-1 rounded-xs text-[12px] font-medium text-ink-500 hover:text-ink"
@@ -319,12 +329,14 @@ export default async function DashboardPage({
                   title="No requests yet"
                   description="Your leave requests will appear here."
                   action={
-                    <Link
-                      href="/leave/new"
-                      className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                    >
-                      New request
-                    </Link>
+                    canRaiseLeave ? (
+                      <Link
+                        href="/leave/new"
+                        className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                      >
+                        New request
+                      </Link>
+                    ) : undefined
                   }
                 />
               ) : (
