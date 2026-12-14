@@ -110,6 +110,11 @@ export interface MfaRequirementFacts {
    * value).
    */
   policyEnabled?: boolean
+  /**
+   * Temporary operational bypass: when `MFA_DISABLED=true`, no session is
+   * required to complete AAL2. Re-enable by removing the flag and restarting.
+   */
+  disabled?: boolean
 }
 
 /**
@@ -123,6 +128,7 @@ export interface MfaRequirementFacts {
  * switched off, so an existing authenticator is never quietly bypassed.
  */
 export function requiresMfa(facts: MfaRequirementFacts): boolean {
+  if (facts.disabled) return false
   if (facts.mfaEnrolled) return true
   if (facts.policyEnabled === false) return false
   return isPrivileged(facts.roles) || facts.hasOrgSeat

@@ -1168,6 +1168,7 @@ export type ComputeJobRow = {
   resource_id: string | null
   title: string
   command_summary: string
+  working_directory: string | null
   cpu_cores: number
   gpu_count: number
   memory_gb: number

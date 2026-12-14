@@ -45,6 +45,7 @@ export function SubmitComputeJobForm() {
   const [pending, startTransition] = useTransition()
   const [title, setTitle] = useState('')
   const [commandSummary, setCommandSummary] = useState('')
+  const [workingDirectory, setWorkingDirectory] = useState('')
   const [cpuCores, setCpuCores] = useState(8)
   const [gpuCount, setGpuCount] = useState(0)
   const [memoryGb, setMemoryGb] = useState(8)
@@ -69,6 +70,7 @@ export function SubmitComputeJobForm() {
       const res = await submitComputeJobAction({
         title,
         commandSummary,
+        workingDirectory,
         cpuCores,
         gpuCount,
         memoryGb,
@@ -81,9 +83,10 @@ export function SubmitComputeJobForm() {
       }
       setTitle('')
       setCommandSummary('')
+      setWorkingDirectory('')
       setNotice({
         tone: 'ok',
-        text: 'Computation job queued in Pueue/portal scheduler.',
+        text: 'Job queued for the resources manager. Once scheduled it runs under your role account in Pueue.',
       })
       router.refresh()
     })
@@ -172,17 +175,25 @@ export function SubmitComputeJobForm() {
           />
         </div>
       </div>
+      <Input
+        value={workingDirectory}
+        onChange={(e) => setWorkingDirectory(e.target.value)}
+        placeholder="Working directory (optional): /srv/cqst/nas/cqst_student/project"
+        aria-label="Working directory"
+      />
       <Textarea
         required
         rows={3}
         value={commandSummary}
         onChange={(e) => setCommandSummary(e.target.value)}
-        placeholder="Command to run (e.g. cd ~/pavan/code && ~/miniconda3/bin/python train.py)"
+        placeholder="Command to run, for example: python train.py --epochs 50"
         aria-label="Command to run"
       />
       <p className="text-[11px] text-ink-400">
-        Fair-use limits enforced automatically: 75% ceiling (96/128 threads, 22/30 GiB RAM),
-        `OMP_NUM_THREADS` / `MKL_NUM_THREADS` pinned, and 1 GPU job at a time.
+        Leave the directory blank to start in your role account&rsquo;s NAS folder. The
+        path must be under that account&rsquo;s home or <code>/srv/cqst/nas/</code>; the
+        scheduler rejects anything else. Fair-use caps (96/128 threads, 22/30 GiB,
+        one GPU job) are applied automatically.
       </p>
       {notice ? (
         <p

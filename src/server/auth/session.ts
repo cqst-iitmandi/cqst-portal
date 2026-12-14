@@ -270,6 +270,7 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
     hasOrgSeat: sessionOrgs.some((org) => org.office || org.chair),
     mfaEnrolled,
     policyEnabled: mfaEnabled ?? true,
+    disabled: process.env.MFA_DISABLED === 'true',
   })
 
   let statusReason: string | null = null

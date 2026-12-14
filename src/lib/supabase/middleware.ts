@@ -255,7 +255,10 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
       const aalData = aalResult.data
       const enrolled = aalData?.nextLevel === 'aal2'
       const flagEnabled = mfaFlag ? Boolean(mfaFlag.enabled) : true
-      const required = enrolled || (flagEnabled && (isPrivileged(roles) || hasOrgSeat))
+      // Temporary production bypass; remove MFA_DISABLED to restore AAL2.
+      const mfaDisabled = process.env.MFA_DISABLED === 'true'
+      const required =
+        !mfaDisabled && (enrolled || (flagEnabled && (isPrivileged(roles) || hasOrgSeat)))
 
       if (required && aalData?.currentLevel !== 'aal2') {
         if (pathname.startsWith('/api/')) {

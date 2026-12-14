@@ -13,6 +13,7 @@ import {
   roleRecipients,
   sendPortalEmail,
 } from '@/server/email/notify'
+import { runnerAccountForRoles } from '@/server/services/compute-runner'
 
 import { actionEmailOrg, actionSubjectTag } from './email-org'
 
@@ -95,6 +96,7 @@ async function computeManagersForOrg(orgId: string | null): Promise<ManagerRecip
 const submitJobSchema = z.object({
   title: z.string().trim().min(3).max(200),
   commandSummary: z.string().trim().min(3).max(2000),
+  workingDirectory: z.string().trim().max(300).optional(),
   resourceId: z.string().regex(UUID).optional(),
   cpuCores: z.coerce
     .number()
@@ -153,6 +155,24 @@ export async function submitComputeJobAction(
   const supabase = await createClient()
   const ref = `JOB-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`
 
+  // The job runs as the shared account matching the submitter's role. The
+  // working directory is pinned to that account's home or NAS tree; a path from
+  // another account would either fail or read files the caller cannot see.
+  const account = runnerAccountForRoles(session.roles)
+  const requestedDir = parsed.data.workingDirectory?.trim() || `/srv/cqst/nas/${account}`
+  const workingDirectory = requestedDir.replace(/\/+$/, '')
+  const allowedDir =
+    workingDirectory === `/home/${account}` ||
+    workingDirectory.startsWith(`/home/${account}/`) ||
+    workingDirectory === `/srv/cqst/nas/${account}` ||
+    workingDirectory.startsWith(`/srv/cqst/nas/${account}/`)
+  if (!allowedDir || workingDirectory.includes('..')) {
+    return {
+      ok: false,
+      message: `Working directory must be under /home/${account} or /srv/cqst/nas/${account}.`,
+    }
+  }
+
   // A named resource must be one the submitter can actually see: `resource_id`
   // is a free UUID in the body and nothing in the insert policy ties it to the
   // caller's org (audit 09 F12).
@@ -176,6 +196,7 @@ export async function submitComputeJobAction(
       resource_id: parsed.data.resourceId ?? null,
       title: parsed.data.title,
       command_summary: parsed.data.commandSummary,
+      working_directory: workingDirectory,
       cpu_cores: parsed.data.cpuCores,
       gpu_count: parsed.data.gpuCount,
       memory_gb: parsed.data.memoryGb,
@@ -347,7 +368,9 @@ export async function updateComputeJobAction(
   if (parsed.data.status === 'running' || parsed.data.status === 'scheduled') {
     const { data: job } = await supabase
       .from('compute_jobs')
-      .select('id, ref, command_summary, cpu_cores, gpu_count, submitted_by')
+      .select(
+        'id, ref, command_summary, working_directory, cpu_cores, gpu_count, submitted_by',
+      )
       .eq('id', parsed.data.jobId)
       .maybeSingle()
     if (job) {
@@ -369,6 +392,7 @@ export async function updateComputeJobAction(
         cpuCores: job.cpu_cores,
         gpuCount: job.gpu_count,
         account,
+        workingDir: job.working_directory ?? undefined,
       })
 
       await supabase

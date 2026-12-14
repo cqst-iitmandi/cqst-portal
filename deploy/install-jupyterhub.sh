@@ -19,6 +19,15 @@ if [ ! -x /usr/local/bin/configurable-http-proxy ]; then
   npm install -g configurable-http-proxy >/dev/null
 fi
 
+# JupyterLab creates ~/.local/share/jupyter and ~/.jupyter on first spawn. Files
+# created by an earlier root-run install can leave those parents root-owned and
+# make the professor server fail with PermissionError.
+for account in cqst_prof cqst_student; do
+  for dir in .local .config .cache .jupyter; do
+    [ -e "/home/$account/$dir" ] && chown -R "$account:$account" "/home/$account/$dir"
+  done
+done
+
 install -d -o root -g root -m 0700 /etc/jupyterhub /var/lib/jupyterhub
 
 if [ ! -f /var/lib/jupyterhub/jupyterhub_cookie_secret ]; then
