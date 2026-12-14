@@ -25,7 +25,9 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 
+import { canAccessPath } from '@/lib/access'
 import { isCqstOrg } from '@/lib/org-features'
+import type { RoleKey } from '@/lib/rbac'
 import { pageTitleForPath } from './page-titles'
 
 export type Role =
@@ -257,7 +259,17 @@ export function navForRoles(
   return NAV_SECTIONS.map((section) => ({
     ...section,
     items: section.items.filter(
-      (item) => item.roles.some(holds) && navConditionMet(item.when, flags),
+      (item) =>
+        item.roles.some(holds) &&
+        navConditionMet(item.when, flags) &&
+        // The route table is the authority. This closes the gaps where an item
+        // listed a role the route deliberately excludes (for example the
+        // platform super-admin on Projects or Committees).
+        canAccessPath(roles as readonly RoleKey[], item.href, {
+          isSuperAdmin: flags.isSuperAdmin,
+          isOrgOffice: flags.isOrgOffice,
+          isOrgChair: flags.isOrgChair,
+        }),
     ),
   })).filter((section) => section.items.length > 0)
 }

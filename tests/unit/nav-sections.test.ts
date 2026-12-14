@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { NAV_SECTIONS, navForRoles } from '@/components/layout/nav-config'
+import { canAccessPath } from '@/lib/access'
+import { NAV_SECTIONS, navForRoles, type Role } from '@/components/layout/nav-config'
 
 /**
  * The sidebar is the only map of the portal. These tests pin the grouping and
@@ -107,5 +108,37 @@ describe('navigation grouping', () => {
     expect(navForRoles(['phd']).flatMap((section) => section.items)).not.toContainEqual(
       expect.objectContaining({ href: '/guide/server/jupyter' }),
     )
+  })
+
+  it('never shows a link the route access table denies', () => {
+    const roles: Role[] = [
+      'super_admin',
+      'chair',
+      'prof',
+      'resources_manager',
+      'office',
+      'phd',
+      'iphd',
+      'joint_phd',
+      'mtech',
+      'mtech_coursework',
+      'btech',
+      'msc',
+      'postdoc',
+      'project_staff',
+      'intern',
+    ]
+
+    for (const role of roles) {
+      const visible = navForRoles([role]).flatMap((section) => section.items)
+      for (const item of visible) {
+        expect(
+          canAccessPath([role], item.href, {
+            isSuperAdmin: role === 'super_admin',
+          }),
+          `${role} sees ${item.href} but cannot open it`,
+        ).toBe(true)
+      }
+    }
   })
 })
