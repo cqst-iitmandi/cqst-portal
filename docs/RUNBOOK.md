@@ -378,3 +378,25 @@ production without a dry run, and record the run as described below.
 - **Deploy:** `deploy-safe.sh` built the new release in staging and rolled it in; `/api/health` is
   green, the integrity manifest was refreshed, and the previous release remains under
   `/opt/cqst-services/releases/previous` for rollback.
+
+## Maintenance mode
+
+The super administrator can close the portal from **Platform console → Flags** by enabling
+`platform.maintenance`.
+
+While it is on:
+
+- `/login`, `/auth/*`, `/api/health` and static assets stay reachable;
+- every other page, including `/join`, `/install`, `/verify` and `/events`, redirects to
+  `/login?maintenance=1`; API calls return 503;
+- a signed-in `super_admin` bypasses the gate so they can reach the platform console and switch it
+  off;
+- everyone else stays on the sign-in screen with a maintenance notice.
+
+The switch is a `feature_flags` row (`0084_maintenance_mode.sql`), default **off**. Toggle it in the
+console, not by editing code. To verify from the server:
+
+```bash
+curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' http://127.0.0.1:3000/join
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/health
+```

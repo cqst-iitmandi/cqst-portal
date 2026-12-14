@@ -28,6 +28,7 @@ import { createAdminClient } from '@/lib/supabase/server'
 import { brandedEmail } from '@/server/email/brand'
 import { queueAndSendEmail } from '@/server/email/queue'
 import { officeRecipients } from '@/server/email/recipients'
+import { autoApproveFacultyApplication } from '@/server/services/onboarding-faculty'
 import { canManageOrg, hasRequiredAal } from '@/server/auth/authority'
 import { requirePageAccess } from '@/server/auth/guard'
 import { clientAddress, enforceRateLimit } from '@/server/security/rate-limit'
@@ -370,19 +371,14 @@ const onboardingSchema = z
       return
     }
 
-    // Non-faculty: the guide is mandatory and the academic window must hold.
+    // Non-faculty: the academic window must hold. The guide requirement is
+    // checked after parsing so a centre with no professor account yet can still
+    // take applications; those go to the office to assign a guide.
     if (!data.rollNumber) {
       ctx.addIssue({
         code: 'custom',
         path: ['rollNumber'],
         message: 'Enter your roll or employee number.',
-      })
-    }
-    if (!data.guideId) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['guideId'],
-        message: 'Choose your CQST guide.',
       })
     }
     if (!data.joinedOn || !isValidIsoDate(data.joinedOn)) {
@@ -654,7 +650,12 @@ function verifyUrl(ref: string): string {
   return `${env.appUrl}/join/verify?ref=${encodeURIComponent(ref)}`
 }
 
-async function sendOtpEmail(applicant: ApplicantSummary, otp: string): Promise<void> {
+async function sendOtpEmail(
+  applicant: ApplicantSummary,
+  otp: string,
+  options: { includeReceipt?: boolean } = {},
+): Promise<void> {
+  const includeReceipt = options.includeReceipt ?? true
   const name = escapeHtml(applicant.fullName)
   const ref = escapeHtml(applicant.ref)
   const code = escapeHtml(otp)
@@ -701,7 +702,13 @@ async function sendOtpEmail(applicant: ApplicantSummary, otp: string): Promise<v
     html,
     // The code must not be readable from the mail ledger by office/chair.
     redactPayload: true,
+    // A resend must create a new row. The default dedupe key only sees the
+    // subject and first line, so every code would collide and the second code
+    // would never leave the outbox.
+    idempotencyKey: `onboarding-otp:${applicant.ref}:${sha256Hex(otp)}`,
   })
+
+  if (!includeReceipt) return
 
   // Confirmation to the personal address: no code, so a typo in the institute
   // address cannot hand the code to a stranger.
@@ -1004,6 +1011,22 @@ export async function submitOnboardingAction(
     }
   }
   const faculty = isFacultyRole(data.roleKey)
+  let guideRequired = !faculty
+
+  if (!faculty && !data.guideId) {
+    // If a professor exists, the guide is still a required approval step. If
+    // the centre has no professor account yet, accept the application and let
+    // the office assign one after verification instead of dead-ending the form.
+    const admin = createAdminClient()
+    const { count } = await admin
+      .from('user_roles')
+      .select('user_id', { count: 'exact', head: true })
+      .eq('role_key', 'prof')
+    if ((count ?? 0) > 0) {
+      return { ok: false, message: 'Choose your CQST guide from the list.' }
+    }
+    guideRequired = false
+  }
 
   if (data.personalEmail === data.instituteEmail) {
     return {
@@ -1075,32 +1098,38 @@ export async function submitOnboardingAction(
   try {
     // Guides must be current CQST faculty, not just any profile id.
     if (!faculty) {
-      if (!data.guideId || !UUID.test(data.guideId)) {
-        return { ok: false, message: 'Choose your guide from the list.' }
-      }
-      if (!(await isEligibleCqstGuide(admin, data.guideId))) {
-        return {
-          ok: false,
-          message: 'That guide is not an active CQST faculty member.',
+      if (!data.guideId) {
+        if (guideRequired) {
+          return { ok: false, message: 'Choose your guide from the list.' }
         }
-      }
-      if (data.coGuideId && data.coGuideId === data.guideId) {
-        return { ok: false, message: 'The co-guide must be different from the guide.' }
-      }
-      if (
-        data.taGuideId &&
-        (data.taGuideId === data.guideId || data.taGuideId === data.coGuideId)
-      ) {
-        return {
-          ok: false,
-          message: 'Choose a different TA guide, or leave it as "Same as guide".',
+      } else {
+        if (!UUID.test(data.guideId)) {
+          return { ok: false, message: 'Choose your guide from the list.' }
         }
-      }
-      for (const extraId of [data.coGuideId, data.taGuideId]) {
-        if (extraId && !(await isEligibleCqstGuide(admin, extraId))) {
+        if (!(await isEligibleCqstGuide(admin, data.guideId))) {
           return {
             ok: false,
-            message: 'Each co-guide and TA guide must be an active CQST faculty member.',
+            message: 'That guide is not an active CQST faculty member.',
+          }
+        }
+        if (data.coGuideId && data.coGuideId === data.guideId) {
+          return { ok: false, message: 'The co-guide must be different from the guide.' }
+        }
+        if (
+          data.taGuideId &&
+          (data.taGuideId === data.guideId || data.taGuideId === data.coGuideId)
+        ) {
+          return {
+            ok: false,
+            message: 'Choose a different TA guide, or leave it as "Same as guide".',
+          }
+        }
+        for (const extraId of [data.coGuideId, data.taGuideId]) {
+          if (extraId && !(await isEligibleCqstGuide(admin, extraId))) {
+            return {
+              ok: false,
+              message: 'Each co-guide and TA guide must be an active CQST faculty member.',
+            }
           }
         }
       }
@@ -1401,10 +1430,14 @@ export async function verifyOnboardingEmailAction(
 
   if (faculty) {
     // A self-declared role plus an institute mailbox is not proof of faculty
-    // status. Faculty applications go to the office queue like every other
-    // privileged role; the office grants `prof` after checking the roster.
-    await sendOfficeNotification({ applicant, reason: 'verified' }).catch(() => {})
-    return { ok: true, needsGuide: false, autoApproved: false }
+    // status. The office still checks the roster; the account is created now
+    // so the first professor does not depend on an empty guide list and can
+    // receive a temporary password immediately.
+    const autoApproved = await autoApproveFacultyApplication(application.id)
+    if (!autoApproved) {
+      await sendOfficeNotification({ applicant, reason: 'verified' }).catch(() => {})
+    }
+    return { ok: true, needsGuide: false, autoApproved }
   }
 
   if (!guideToken) {
@@ -1525,7 +1558,23 @@ export async function resendOnboardingOtpAction(
     return { ok: false, message: 'A new code could not be issued. Try again.' }
   }
 
-  await sendOtpEmail(summaryOf(application), otp).catch(() => {})
+  // A code supersedes every older code for this application. Drop anything
+  // still queued or failed so the dispatcher cannot deliver an expired code
+  // after the new one.
+  await admin
+    .from('email_outbox')
+    .update({
+      status: 'suppressed',
+      last_error: 'Superseded by a newer verification code.',
+    })
+    .eq('template', 'onboarding-otp')
+    .eq('to_email', application.institute_email)
+    .like('subject', `%${reference}%`)
+    .in('status', ['queued', 'failed'])
+
+  await sendOtpEmail(summaryOf(application), otp, { includeReceipt: false }).catch(
+    () => {},
+  )
   return { ok: true, ref: reference }
 }
 

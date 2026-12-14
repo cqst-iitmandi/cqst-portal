@@ -91,7 +91,7 @@ export const VERIFY_COPY = {
   verifiedOffice:
     'Your email is verified. The office will review the application next.',
   verifiedFaculty:
-    'Your email is verified and your professor account has been created. Check your institute email for the single-use link to set your password.',
+    'Your email is verified and your professor account has been created. Check your institute email for the temporary password and sign in.',
 } as const
 
 export const GUIDE_COPY = {

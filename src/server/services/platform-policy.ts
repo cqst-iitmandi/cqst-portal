@@ -40,6 +40,7 @@ export const PLATFORM_FLAG_KEYS = [
   'module.email_inbound',
   'policy.mfa_required',
   'onboarding.enabled',
+  'platform.maintenance',
 ] as const
 
 export type PlatformFlagKey = (typeof PLATFORM_FLAG_KEYS)[number]

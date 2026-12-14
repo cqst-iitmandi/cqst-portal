@@ -130,7 +130,24 @@ Google can rate-limit or suspend an account. The outbox, retry policy, delivery-
 - Display name: `CQST IIT Mandi — Leave Portal`, with a plain professional signature.
 - Onboarding copy states plainly that mail arrives from a Gmail address, so it does not read as unofficial.
 - Out-of-hours auto-replies are harmless by design: `Auto-Submitted` and `Precedence: bulk` are respected and auto-responders never trigger actions.
-- Never put balances, medical detail, bank details or attachments in a message body — only a reference and an authenticated link.
+- Never put balances, medical detail, bank details or attachments in a message body - only a reference and an authenticated link.
+
+## Onboarding mail, resends and the panel
+
+- The outbox dispatcher (`cqst-email-dispatch.service`) must run as `cqstapp`, the group that
+  can read `.env.production`. Running it as `cqst_server` makes every attempt fail before the
+  HTTP call and leaves OTP mail pending. Check with
+  `systemctl status cqst-email-dispatch.service` and `journalctl -u cqst-email-dispatch`.
+- An OTP resend gets its own outbox idempotency key. Older queued or failed codes for the same
+  application are marked `suppressed` before the new one is queued, so only the current code can
+  arrive. A resend sends the code only; it does not send another "application received" receipt.
+- The admin application page has a **Resend applicant email** panel:
+  - `email_verification` → a fresh six-digit code;
+  - `guide_pending` → the guide invitation (existing panel);
+  - `approved` → a fresh single-use password link.
+- Approved accounts receive a temporary password **and** the single-use link. The temporary
+  password is emailed once and never stored in clear text; the person should change it in
+  Settings. The single-use link remains available if the mail or password is lost.
 
 ## Upgrade path to a domain
 

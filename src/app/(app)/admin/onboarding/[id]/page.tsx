@@ -7,6 +7,7 @@ import { ArrowLeft, Download } from 'lucide-react'
 import { canCreateRole } from '@/components/admin/permissions'
 import { formatDateTime, formatDay } from '@/components/admin/format'
 import { OnboardingDecisionForm } from '@/components/onboarding/admin-decision-form'
+import { OnboardingEmailResend } from '@/components/onboarding/admin-resend-email'
 import { OnboardingReleasePanel } from '@/components/onboarding/admin-release-button'
 import { OnboardingGuideResend } from '@/components/onboarding/admin-resend-guide'
 import { OnboardingRemoveButton } from '@/components/onboarding/admin-remove-button'
@@ -617,6 +618,34 @@ export default async function AdminOnboardingApplicationPage({
                 <OnboardingGuideResend
                   applicationId={row.id}
                   hasGuide={row.guide_id !== null}
+                />
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {row.status === 'email_verification' || row.status === 'approved' ? (
+            <Card>
+              <CardHeader>
+                <CardTitle>Resend applicant email</CardTitle>
+                <CardDescription>
+                  {row.status === 'email_verification'
+                    ? 'Send a fresh six-digit verification code.'
+                    : 'Send a fresh single-use link to set the password. The account password is unchanged until the link is used.'}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <OnboardingEmailResend
+                  applicationId={row.id}
+                  label={
+                    row.status === 'email_verification'
+                      ? 'Resend verification code'
+                      : 'Resend sign-in link'
+                  }
+                  description={
+                    row.status === 'email_verification'
+                      ? `Goes to ${row.institute_email}. The previous code is replaced.`
+                      : `Goes to ${row.institute_email}. Use this if the welcome mail is pending or missing.`
+                  }
                 />
               </CardContent>
             </Card>

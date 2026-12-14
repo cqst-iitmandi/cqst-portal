@@ -25,6 +25,7 @@ import { normalizeActionLink } from '@/server/email/action-link'
 import { brandedEmail } from '@/server/email/brand'
 import { portalAccessText } from '@/server/email/access-hint'
 import { loadOnboardingApplication } from '@/server/queries/onboarding'
+import { generateTemporaryPassword } from '@/server/services/temp-password'
 import {
   canTogglePublicOnboarding,
   decisionLease,
@@ -415,17 +416,23 @@ async function sendApplicantWelcome(args: {
   name: string
   ref: string
   link: string
+  temporaryPassword: string | null
   orgId: string | null
 }): Promise<void> {
-  const { email, name, ref, link } = args
+  const { email, name, ref, link, temporaryPassword } = args
   const mail = await actionEmailOrg({ orgId: args.orgId })
   const subject = `${actionSubjectTag(mail.org, ref)} Your ${mail.portalLabel} account`
+  const passwordBlock = temporaryPassword
+    ? `<p>Use this temporary password for the first sign-in:</p>` +
+      `<p style="margin:12px 0;font:700 20px/1.4 'Courier New',monospace;letter-spacing:.06em">${escapeHtml(temporaryPassword)}</p>` +
+      `<p>You can also choose a password with the single-use link below. Change the temporary password in Settings after signing in.</p>`
+    : `<p>Choose a password with the single-use link below. If it has expired, ` +
+      `open the portal and request a reset, or ask ${escapeHtml(mail.officeLabel)}.</p>`
   const bodyHtml =
     `<p>Hello ${escapeHtml(name)},</p>` +
     `<p>Your application <strong>${escapeHtml(ref)}</strong> has been approved. ` +
     `Your ${escapeHtml(mail.portalLabel)} account uses <strong>${escapeHtml(email)}</strong>.</p>` +
-    `<p>Choose a password with the single-use link below. If it has expired, ` +
-    `open the portal and request a reset, or ask ${escapeHtml(mail.officeLabel)}.</p>`
+    passwordBlock
 
   await getEmailProvider().send({
     to: [{ email, name }],
@@ -434,12 +441,16 @@ async function sendApplicantWelcome(args: {
       `Hello ${name},\n\n` +
       `Your application ${ref} has been approved.\n` +
       `Your ${mail.portalLabel} account uses ${email}.\n\n` +
-      `Choose a password with this single-use link:\n${link}\n\n` +
+      (temporaryPassword
+        ? `Temporary password: ${temporaryPassword}\n` +
+          `Sign in at ${env.appUrl}/login and change it in Settings.\n\n` +
+          `You can also choose a password with this single-use link:\n${link}\n\n`
+        : `Choose a password with this single-use link:\n${link}\n\n`) +
       `If the link has expired, open the portal and request a reset.\n\n` +
       portalAccessText(),
     html: brandedEmail(bodyHtml, {
       eyebrow: 'Application approved',
-      action: { label: 'Choose a password', url: link },
+      action: { label: temporaryPassword ? 'Sign in' : 'Choose a password', url: temporaryPassword ? `${env.appUrl}/login` : link },
       ...(mail.org.code ? { orgCode: mail.org.code } : {}),
       ...(mail.org.name ? { orgName: mail.org.name } : {}),
     }),
@@ -645,6 +656,7 @@ export async function approveOnboardingApplication(
   // call failed or succeeded.
   let userId: string | null = null
   let createdNewUser = false
+  let temporaryPassword: string | null = null
   let existingProfile: { status: ProfileStatus; safe: Partial<ProfileRow> } | null = null
   let grantInserted = false
   let membershipInsertedId: string | null = null
@@ -702,9 +714,11 @@ export async function approveOnboardingApplication(
   }
 
   try {
+    temporaryPassword = generateTemporaryPassword()
     const { data: created, error: createError } = await admin.auth.admin.createUser({
       email: row.institute_email,
       email_confirm: true,
+      password: temporaryPassword,
       user_metadata: { full_name: row.full_name },
     })
 
@@ -712,6 +726,7 @@ export async function approveOnboardingApplication(
       userId = created.user.id
       createdNewUser = true
     } else {
+      temporaryPassword = null
       const message = createError?.message ?? 'Could not create the account.'
       if (!isAlreadyRegistered(message)) {
         return { ok: false, message }
@@ -1331,6 +1346,7 @@ export async function approveOnboardingApplication(
           name: row.full_name,
           ref,
           link,
+          temporaryPassword,
           orgId: row.org_id,
         })
       } catch {
@@ -1387,6 +1403,93 @@ export async function approveOnboardingApplication(
     // give the lease back so a failed attempt does not block the next one (M11).
     if (!approved) await compensate()
     await releaseLease()
+  }
+}
+
+// ── Resend a pending onboarding email ────────────────────────────────────────
+
+const resendEmailSchema = z.object({ applicationId: z.string().uuid() })
+
+/**
+ * Resend the message the applicant is waiting for, from the admin panel:
+ * verification code, guide invitation, or the account welcome/single-use link.
+ */
+export async function resendOnboardingEmailAction(
+  input: unknown,
+): Promise<OnboardingActionResult> {
+  const gate = await requireOnboardingStaff()
+  if (!gate.ok) return { ok: false, message: gate.message }
+
+  const parsed = resendEmailSchema.safeParse(input)
+  if (!parsed.success) return { ok: false, message: 'Choose an application.' }
+
+  const admin = createAdminClient()
+  const { data: row } = await admin
+    .from('onboarding_applications')
+    .select(
+      'id, ref, status, org_id, full_name, institute_email, created_user_id, guide_id',
+    )
+    .eq('id', parsed.data.applicationId)
+    .maybeSingle()
+
+  if (!row) return { ok: false, message: 'That application could not be found.' }
+  if (!mayDecideApplication(gate.session, row.org_id)) {
+    return { ok: false, message: OTHER_ORG_DENIAL }
+  }
+
+  if (row.status === 'email_verification' && row.ref) {
+    const { resendOnboardingOtpAction } = await import('./onboarding')
+    const result = await resendOnboardingOtpAction(row.ref)
+    return result.ok
+      ? {
+          ok: true,
+          message: `A new verification code is queued for ${row.institute_email}.`,
+        }
+      : { ok: false, message: result.message }
+  }
+
+  if (row.status === 'guide_pending') {
+    const { resendGuideInvitationAction } = await import('./onboarding')
+    const result = await resendGuideInvitationAction({ applicationId: row.id })
+    return result.ok
+      ? { ok: true, message: `A guide invitation is queued for ${result.sentTo}.` }
+      : { ok: false, message: result.message }
+  }
+
+  if (row.status === 'approved' && row.created_user_id) {
+    const { data: linkData, error: linkError } = await admin.auth.admin.generateLink({
+      type: 'recovery',
+      email: row.institute_email,
+      options: { redirectTo: `${env.appUrl}/reset-password` },
+    })
+    const link = linkData?.properties?.action_link
+      ? normalizeActionLink(linkData.properties.action_link)
+      : null
+    if (linkError || !link) {
+      return { ok: false, message: 'Could not create a new single-use link.' }
+    }
+
+    try {
+      await sendApplicantWelcome({
+        email: row.institute_email,
+        name: row.full_name,
+        ref: row.ref ?? row.id.slice(0, 8),
+        link,
+        temporaryPassword: null,
+        orgId: row.org_id,
+      })
+      return {
+        ok: true,
+        message: `A new single-use sign-in link is queued for ${row.institute_email}.`,
+      }
+    } catch {
+      return { ok: false, message: 'The link was created, but the email could not be sent.' }
+    }
+  }
+
+  return {
+    ok: false,
+    message: 'This application has no pending applicant email to resend.',
   }
 }
 

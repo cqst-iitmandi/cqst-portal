@@ -164,6 +164,67 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
   const isAuthenticated = userId !== null
   const { pathname, search, searchParams } = request.nextUrl
 
+  // Maintenance mode: close every surface except the sign-in door, auth
+  // callbacks, health checks and static assets. A super administrator stays
+  // signed in so they can reach the platform console and switch it off.
+  let maintenance = false
+  let isSuperAdmin = false
+  try {
+    // `feature_flags_select` is authenticated-only, and maintenance must also
+    // work for anonymous /join traffic. Read this one platform switch with the
+    // service role; it carries no personal data.
+    const secretKey =
+      process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY
+    const flagClient = secretKey
+      ? createSupabaseClient<Database>(url, secretKey, {
+          auth: {
+            persistSession: false,
+            autoRefreshToken: false,
+            detectSessionInUrl: false,
+          },
+        })
+      : supabase
+    const { data: maintenanceFlag } = await flagClient
+      .from('feature_flags')
+      .select('enabled')
+      .eq('key', 'platform.maintenance')
+      .maybeSingle()
+    maintenance = Boolean(maintenanceFlag?.enabled)
+
+    if (maintenance && userId) {
+      const { data: roleRows } = await supabase
+        .from('user_roles')
+        .select('role_key, expires_at')
+        .eq('user_id', userId)
+      isSuperAdmin = (roleRows ?? []).some(
+        (row) =>
+          row.role_key === 'super_admin' &&
+          (row.expires_at === null || Date.parse(row.expires_at) > Date.now()),
+      )
+    }
+  } catch {
+    maintenance = false
+  }
+
+  const maintenanceAllowed =
+    pathname === LOGIN_PATH ||
+    pathname === `${LOGIN_PATH}/` ||
+    pathname.startsWith('/auth/') ||
+    pathname === '/api/health' ||
+    pathname.startsWith('/_next/')
+
+  if (maintenance && !isSuperAdmin && !maintenanceAllowed) {
+    if (pathname.startsWith('/api/')) {
+      return NextResponse.json(
+        { ok: false, error: 'The portal is temporarily under maintenance.' },
+        { status: 503 },
+      )
+    }
+    const loginUrl = new URL(LOGIN_PATH, request.url)
+    loginUrl.searchParams.set('maintenance', '1')
+    return withRefreshedCookies(NextResponse.redirect(loginUrl), response)
+  }
+
   if (userId) {
     let accountStatus: string | null = null
     try {
@@ -282,6 +343,11 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
     !hasLifecycleError &&
     (pathname === LOGIN_PATH || pathname === `${LOGIN_PATH}/`)
   ) {
+    // During maintenance a non-super signed-in visitor stays on the sign-in
+    // door instead of bouncing between /login and /dashboard.
+    if (maintenance && !isSuperAdmin) {
+      return response
+    }
     const homeUrl = new URL(HOME_PATH, request.url)
     return withRefreshedCookies(NextResponse.redirect(homeUrl), response)
   }
@@ -317,6 +383,6 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
  */
 export const config = {
   matcher: [
-    '/((?!api/cron(?:/|$)|api/inbound(?:/|$)|api/action(?:/|$)|api/ics(?:/|$)|api/checkin(?:/|$)|join(?:/|$)|committee(?:/|$)|verify(?:/|$)|events(?:/|$)|_next/static|_next/image|favicon\\.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|avif|ico|bmp|css|js|map|txt|xml|woff2?|ttf|otf)$).*)',
+    '/((?!api/cron(?:/|$)|api/inbound(?:/|$)|_next/static|_next/image|favicon\\.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|avif|ico|bmp|css|js|map|txt|xml|woff2?|ttf|otf)$).*)',
   ],
 }
