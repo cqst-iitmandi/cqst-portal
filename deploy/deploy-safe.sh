@@ -40,7 +40,8 @@ wait_healthy() {
 wait_serving_build() {
   local i served
   for i in $(seq 1 15); do
-    served=$(curl -fsS --max-time 5 "$VERSION_URL" 2>/dev/null | tr -d '[:space:]') || served=''
+    served=$(curl -fsS --max-time 5 "$VERSION_URL" 2>/dev/null |
+      sed -n 's/.*"buildId":"\([^"]*\)".*/\1/p') || served=''
     if [ "$served" = "$BUILD_ID" ]; then
       return 0
     fi
