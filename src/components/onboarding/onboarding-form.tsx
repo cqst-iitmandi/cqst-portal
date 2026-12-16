@@ -31,6 +31,7 @@ import {
   type OnboardingAffiliation,
   type OnboardingRoleKey,
 } from '@/lib/onboarding'
+import { compressPhoto } from '@/lib/photo-compress'
 import { submitOnboardingAction } from '@/server/actions/onboarding'
 
 import { JOIN_COPY } from './copy'
@@ -384,13 +385,16 @@ export function OnboardingForm() {
       return
     }
 
-    const formData = new FormData()
-    formData.set('payload', JSON.stringify(buildPayload()))
-    formData.set('photo', photo)
-    if (!facultyBranch && idCard && idCard.size > 0) formData.set('idCard', idCard)
-
     setBusy(true)
     try {
+      // Re-encode a large phone/camera photo to a bounded JPEG so the
+      // multipart request stays under proxy and Server Action body limits.
+      const uploadPhoto = await compressPhoto(photo)
+      const formData = new FormData()
+      formData.set('payload', JSON.stringify(buildPayload()))
+      formData.set('photo', uploadPhoto)
+      if (!facultyBranch && idCard && idCard.size > 0) formData.set('idCard', idCard)
+
       const result = await submitOnboardingAction(formData)
       if (!result.ok) {
         setError(result.message)
@@ -557,7 +561,7 @@ export function OnboardingForm() {
           <Field
             id="instituteEmail"
             label="Institute email"
-            hint="Only an @iitmandi.ac.in or @students.iitmandi.ac.in address is accepted."
+            hint="Only an @iitmandi.ac.in, @students.iitmandi.ac.in or @projects.iitmandi.ac.in address is accepted."
             required
           >
             <Input

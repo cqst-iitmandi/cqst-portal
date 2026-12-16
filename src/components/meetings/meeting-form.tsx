@@ -25,6 +25,13 @@ export interface MeetingPerson {
   role_title: string | null
 }
 
+/** A named set of people (my group, one project) for one-click selection. */
+export interface MeetingShortcut {
+  id: string
+  label: string
+  memberIds: ReadonlyArray<string>
+}
+
 /** Prefilled values when the form edits an existing meeting (0063). */
 export interface MeetingFormInitial {
   title: string
@@ -44,6 +51,11 @@ export interface MeetingFormProps {
   mode?: 'create' | 'edit'
   meetingId?: string
   initial?: MeetingFormInitial
+  /** Prefill for a call started from the group or a project shortcut. */
+  defaultTitle?: string
+  defaultInviteeIds?: ReadonlyArray<string>
+  /** Quick-select sets for the invitee picker (my group, my projects). */
+  shortcuts?: ReadonlyArray<MeetingShortcut>
 }
 
 export function MeetingForm({
@@ -52,18 +64,21 @@ export function MeetingForm({
   mode = 'create',
   meetingId,
   initial,
+  defaultTitle,
+  defaultInviteeIds,
+  shortcuts = [],
 }: MeetingFormProps) {
   const router = useRouter()
   const editing = mode === 'edit' && Boolean(meetingId)
 
-  const [title, setTitle] = useState(initial?.title ?? '')
+  const [title, setTitle] = useState(initial?.title ?? defaultTitle ?? '')
   const [agenda, setAgenda] = useState(initial?.agenda ?? '')
   const [start, setStart] = useState(initial?.startsAt ?? '')
   const [end, setEnd] = useState(initial?.endsAt ?? '')
   const [roomId, setRoomId] = useState(initial?.roomId ?? '')
   const [joinUrl, setJoinUrl] = useState(initial?.joinUrl ?? '')
   const [selected, setSelected] = useState<Set<string>>(
-    () => new Set(initial?.inviteeIds ?? []),
+    () => new Set(initial?.inviteeIds ?? defaultInviteeIds ?? []),
   )
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
@@ -91,6 +106,15 @@ export function MeetingForm({
     setSelected((current) => {
       const next = new Set(current)
       for (const person of shown) next.add(person.id)
+      return next
+    })
+  }
+
+  function addShortcut(ids: ReadonlyArray<string>) {
+    const selectable = new Set(people.map((person) => person.id))
+    setSelected((current) => {
+      const next = new Set(current)
+      for (const id of ids) if (selectable.has(id)) next.add(id)
       return next
     })
   }
@@ -259,6 +283,28 @@ export function MeetingForm({
               </button>
             </div>
           </div>
+
+          {shortcuts.length > 0 ? (
+            <div className="border-b border-line bg-paper/50 px-3 py-2">
+              <p className="text-stamp text-ink-400">Shortcut — select people</p>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {shortcuts.map((shortcut) => (
+                  <button
+                    key={shortcut.id}
+                    type="button"
+                    disabled={shortcut.memberIds.length === 0}
+                    onClick={() => addShortcut(shortcut.memberIds)}
+                    className="rounded-xs border border-line bg-surface px-2 py-1 text-[11px] text-ink-600 transition-colors duration-150 hover:border-gold hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {shortcut.label}
+                    <span className="ml-1 font-mono text-[10px] text-ink-400">
+                      {shortcut.memberIds.length}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
 
           <div className="border-b border-line p-2">
             <Input

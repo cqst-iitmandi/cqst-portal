@@ -574,7 +574,8 @@ export async function assignScholarToGroup(input: unknown): Promise<GroupActionR
     }
   }
 
-  const { data: scholar } = await supabase
+  const admin = createAdminClient()
+  const { data: scholar } = await admin
     .from('profiles')
     .select('id, status, group_id')
     .eq('id', parsed.data.studentId)
@@ -597,7 +598,6 @@ export async function assignScholarToGroup(input: unknown): Promise<GroupActionR
 
   // `profiles_update_admin` excludes the office, so the checked write below uses
   // the service-role client; the actor was asserted above.
-  const admin = createAdminClient()
   const { data: updated, error } = await admin
     .from('profiles')
     .update({ group_id: group.id })

@@ -106,22 +106,22 @@ export function meetingToItem(
 export type CalendarBookingRow = Pick<
   HallBookingDirectoryRow,
   'id' | 'requested_by' | 'title' | 'starts_at' | 'ends_at' | 'status'
->
+> & {
+  /** Enriched server-side for the calendar so the centre sees who and why. */
+  purpose?: string | null
+  requester_name?: string | null
+}
 
 /** The directory view's placeholder for a booking the viewer may not open. */
 const MASKED_BOOKING_TITLE = 'Booked'
 
-/** Roles whose members may read every booking in the org (mirrors 0043/0059). */
+/** Roles whose members may open every booking record (mirrors 0043/0059). */
 const BOOKING_READERS: readonly string[] = ['office', 'chair', 'super_admin']
 
 /**
- * A hall booking on the timeline.
- *
- * `hall_booking_directory` already masks another member's title and reference
- * (0059), but the calendar must not rely on that alone: a masked row is also not
- * a record the viewer may open, so it links to the hall instead of a detail page
- * that would answer 404. The masked label is deliberately vague — that is the
- * point: the centre sees *that* the hall is busy, not *why*.
+ * A hall booking on the timeline: title, room, who booked it, the reason and
+ * any pending-approval note. The link still goes to the record only when the
+ * viewer may open it; otherwise it lands on the hall page.
  */
 export function bookingToItem(
   row: CalendarBookingRow,
@@ -129,9 +129,6 @@ export function bookingToItem(
   viewer: CalendarViewer,
 ): CalendarItem {
   const masked = row.title === MASKED_BOOKING_TITLE
-  // Both signals must agree: the directory masks a row the viewer may not read,
-  // so a masked row is not a record to link to even if the viewer's roles say
-  // they usually may.
   const mayRead =
     !masked &&
     (row.requested_by === viewer.id ||
@@ -139,6 +136,8 @@ export function bookingToItem(
 
   const detail = [
     roomName ?? 'Room',
+    row.requester_name ? `By ${row.requester_name}` : null,
+    row.purpose ? `For: ${row.purpose}` : null,
     row.status === 'requested' ? 'requested, awaiting the office' : null,
   ]
     .filter(Boolean)
@@ -147,7 +146,7 @@ export function bookingToItem(
   return {
     id: row.id,
     source: 'booking',
-    title: mayRead ? row.title : 'Hall booked',
+    title: masked ? 'Hall booking' : row.title,
     startsAt: row.starts_at,
     endsAt: row.ends_at,
     allDay: false,

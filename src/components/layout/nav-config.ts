@@ -159,6 +159,7 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     id: 'research',
     label: 'Research',
     items: [
+      { href: '/group', label: 'My group', icon: UsersRound, roles: ['prof', 'chair'] },
       { href: '/admin/committees', label: 'Committees', icon: UsersRound, roles: ['chair', 'office'] },
       { href: '/admin/advisees', label: 'Guides', icon: GraduationCap, roles: STAFF },
     ],

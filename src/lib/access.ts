@@ -124,6 +124,8 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
   { prefix: '/calendar/new', roles: ACADEMIC_STAFF },
   { prefix: '/calendar/academic', roles: [] },
   { prefix: '/calendar', roles: EVERYONE },
+  // A professor's own research group and project roster.
+  { prefix: '/group', roles: ['prof', 'chair'] },
   { prefix: '/directory', roles: PORTAL },
   { prefix: '/guide', roles: EVERYONE },
   { prefix: '/settings', roles: PORTAL },

@@ -23,6 +23,8 @@ export interface ProjectFormProps {
   creatorName: string
   /** Active professors other than the creator. Empty when the PI is fixed. */
   piOptions: readonly PiOption[]
+  /** Where to go after creation; defaults to the project detail page. */
+  afterCreatePath?: string
 }
 
 export function ProjectForm({
@@ -30,6 +32,7 @@ export function ProjectForm({
   creatorIsFaculty,
   creatorName,
   piOptions,
+  afterCreatePath,
 }: ProjectFormProps) {
   const router = useRouter()
 
@@ -82,7 +85,7 @@ export function ProjectForm({
         return
       }
 
-      router.push(`/projects/${encodeURIComponent(result.code)}`)
+      router.push(afterCreatePath ?? `/projects/${encodeURIComponent(result.code)}`)
       router.refresh()
     } finally {
       setBusy(false)
@@ -231,7 +234,7 @@ export function ProjectForm({
           Create project
         </Button>
         <p className="text-[12px] text-ink-400">
-          The project starts as active. Members are added on its page.
+          The project starts as active. Add members from the project card on this page.
         </p>
       </div>
     </form>

@@ -70,6 +70,9 @@ export function CreateResourceForm() {
   return (
     <form onSubmit={onSubmit} className="space-y-4 rounded-sm border border-line bg-surface p-5">
       <h2 className="font-display text-lg text-ink">Add resource (Resources Manager)</h2>
+      <p className="text-[12px] text-ink-500">
+        Choose who can see or book it: everyone, selected roles, or named people.
+      </p>
       <div className="grid gap-3 sm:grid-cols-3">
         <Input required value={code} onChange={(e) => setCode(e.target.value)} placeholder="Code (e.g. QPU-SIM-01)" />
         <Input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Resource name" />

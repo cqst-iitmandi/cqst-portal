@@ -1148,6 +1148,7 @@ export type ResourceRow = {
   allowed_user_ids: string[]
   requires_approval: boolean
   active: boolean
+  org_id: string | null
   managed_by: string | null
   created_by: string
   created_at: string
@@ -1743,6 +1744,7 @@ export type MeetingRow = {
   ends_at: string
   status: MeetingStatus
   called_by: string
+  scanner_id: string | null
   room_booking_id: string | null
   created_at: string
   updated_at: string
@@ -1777,6 +1779,9 @@ export type MeetingInviteeRow = {
   user_id: string
   response: MeetingResponse
   responded_at: string | null
+  qr_token: string
+  attended_at: string | null
+  attended_by: string | null
   created_at: string
 }
 

@@ -234,17 +234,21 @@ describe('hall bookings and blocks', () => {
     id: 'b1',
     requested_by: 'u2',
     title: 'PhD defence — Rohan Iyer',
+    purpose: 'Doctoral thesis defence',
+    requester_name: 'Rohan Iyer',
     starts_at: ist('2026-12-18', '10:00'),
     ends_at: ist('2026-12-18', '12:00'),
     status: 'confirmed' as const,
   }
 
-  it('never leaks another member booking title', () => {
+  it('names the booking, who booked it and the purpose for every member', () => {
     const mapped = bookingToItem(booking, 'Common Hall', viewer())
 
     expect(mapped.source).toBe('booking')
-    expect(mapped.title).toBe('Hall booked')
-    expect(mapped.detail).toBe('Common Hall')
+    expect(mapped.title).toBe(booking.title)
+    expect(mapped.detail).toBe(
+      'Common Hall · By Rohan Iyer · For: Doctoral thesis defence',
+    )
     expect(mapped.href).toBe('/bookings')
   })
 
@@ -273,17 +277,19 @@ describe('hall bookings and blocks', () => {
       viewer(),
     )
 
-    expect(mapped.detail).toBe('Seminar room · requested, awaiting the office')
+    expect(mapped.detail).toBe(
+      'Seminar room · By Rohan Iyer · For: Doctoral thesis defence · requested, awaiting the office',
+    )
   })
 
-  it('treats the directory’s masked placeholder as not readable', () => {
+  it('falls back to a generic title for a masked placeholder', () => {
     const mapped = bookingToItem(
       { ...booking, title: 'Booked' },
       'Common Hall',
       viewer({ roles: ['office'] }),
     )
 
-    expect(mapped.title).toBe('Hall booked')
+    expect(mapped.title).toBe('Hall booking')
     expect(mapped.href).toBe('/bookings')
   })
 

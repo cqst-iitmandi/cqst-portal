@@ -109,6 +109,7 @@ export default async function NewBookingPage({
         rooms={rooms}
         existing={existing}
         autoConfirm={autoConfirm}
+        bookerName={session.fullName}
         initial={{
           roomId: requestedRoom?.id,
           startsAt: instantOrUndefined(params.start),

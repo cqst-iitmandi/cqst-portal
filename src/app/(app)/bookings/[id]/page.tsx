@@ -172,7 +172,7 @@ export default async function BookingDetailPage({
             </div>
 
             <div>
-              <dt className="text-stamp text-ink-400">Requested by</dt>
+              <dt className="text-stamp text-ink-400">By whom</dt>
               <dd className="mt-1 text-[13px] text-ink">
                 {requester?.full_name ?? 'A member'}
                 {requester?.email ? (
@@ -196,7 +196,7 @@ export default async function BookingDetailPage({
       {booking.purpose ? (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Purpose</CardTitle>
+            <CardTitle className="text-base">Why — reason for booking</CardTitle>
           </CardHeader>
           <CardContent>
             <p className="text-[13px] leading-relaxed whitespace-pre-line text-ink-600">

@@ -59,15 +59,15 @@ export function HallBookingRequestEmail({
 
       <DataTable
         rows={[
-          { label: 'Requested by', value: requesterName },
+          { label: 'By whom', value: requesterName },
           { label: 'Space', value: roomName, emphasis: true },
-          { label: 'Purpose', value: title },
+          { label: 'Booking title', value: title },
           { label: 'From', value: startsAt, mono: true },
           { label: 'To', value: endsAt, mono: true },
         ]}
       />
 
-      {purpose ? <NoteBox label="Notes from the requester" text={purpose} /> : null}
+      {purpose ? <NoteBox label="Why — reason for booking" text={purpose} /> : null}
 
       <ActionButton href={actionUrl} label="Confirm or decline" />
 

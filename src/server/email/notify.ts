@@ -109,6 +109,8 @@ export interface PortalEmailInput {
   subject: string
   /** Body paragraphs, unescaped. The helper escapes them for HTML. */
   paragraphs: readonly string[]
+  /** Trusted, pre-escaped HTML appended to the body (e.g. an attendance QR). */
+  extraHtml?: string
   /** Short uppercase line above the body. */
   eyebrow?: string
   /** Record reference shown in the body and used by the subject tag. */
@@ -202,6 +204,7 @@ export async function sendPortalEmail(input: PortalEmailInput): Promise<void> {
           `<p style="margin:0 0 12px;color:${emailPalette.inkMuted};font-size:12px">${escapeHtmlMultiline(referenceLine)}</p>`,
         ]
       : []),
+    ...(input.extraHtml ? [input.extraHtml] : []),
     `<p style="margin:0;color:${emailPalette.inkMuted};font-size:12px">Open the portal: <a href="${escapeHtml(url)}">${escapeHtml(url)}</a></p>`,
   ].join('')
 

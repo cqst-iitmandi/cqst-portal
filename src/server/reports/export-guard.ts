@@ -105,10 +105,12 @@ export async function resolveExportScope(
   if (session.status === 'blocked' || session.status === 'suspended') {
     throw new ExportError('This account cannot export records.', 403)
   }
-  // Exports carry personal data, so step-up is unconditional. A seat-only
-  // office holder never satisfies `isPrivileged(roles)`, hence the explicit
-  // check rather than `session.mfaRequired`.
-  if (session.aal !== 'aal2') {
+  // Mirror the rest of the portal's MFA rule: `session.mfaRequired` already
+  // includes org seat holders and the platform `policy.mfa_required` switch,
+  // and respects the documented `MFA_DISABLED` operational bypass. Requiring
+  // AAL2 unconditionally locked office users out of exports when MFA was
+  // switched off.
+  if (session.mfaRequired && session.aal !== 'aal2') {
     throw new ExportError('Complete two-factor authentication before exporting.', 403)
   }
 

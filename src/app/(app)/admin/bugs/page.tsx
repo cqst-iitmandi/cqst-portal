@@ -56,7 +56,9 @@ export default async function AdminBugsPage({
   const [{ data: reports }, staff] = await Promise.all([
     supabase
       .from('bug_reports')
-      .select('id, ref, title, category, severity, status, created_by, assigned_to, created_at')
+      .select(
+        'id, ref, title, description, category, severity, page_url, browser_info, status, created_by, assigned_to, resolution_note, resolved_at, created_at',
+      )
       .order('created_at', { ascending: false })
       .limit(500),
     listBugStaff(),
@@ -243,8 +245,40 @@ export default async function AdminBugsPage({
                 </Link>
                 <p className="mt-1 text-[12px] text-ink-500">
                   {nameById.get(selected.created_by) ?? 'Member'} ·{' '}
-                  {bugSeverityLabel(selected.severity)} severity
+                  {bugSeverityLabel(selected.severity)} severity ·{' '}
+                  {receivedOn(selected.created_at)}
                 </p>
+                <p className="mt-1 text-[11px] text-ink-400">
+                  {bugCategoryLabel(selected.category)}
+                </p>
+                <div className="mt-3 border-t border-line pt-3">
+                  <p className="text-stamp text-ink-400">What happened</p>
+                  <p className="mt-1 whitespace-pre-wrap text-[12px] leading-relaxed text-ink-600">
+                    {selected.description}
+                  </p>
+                </div>
+                <dl className="mt-3 space-y-1.5 border-t border-line pt-3 text-[11px]">
+                  <div className="flex gap-2">
+                    <dt className="w-16 shrink-0 text-ink-400">Page</dt>
+                    <dd className="min-w-0 break-all text-ink-600">
+                      {selected.page_url ?? '—'}
+                    </dd>
+                  </div>
+                  <div className="flex gap-2">
+                    <dt className="w-16 shrink-0 text-ink-400">Browser</dt>
+                    <dd className="min-w-0 break-all text-ink-600">
+                      {selected.browser_info ?? '—'}
+                    </dd>
+                  </div>
+                  {selected.resolution_note ? (
+                    <div className="flex gap-2">
+                      <dt className="w-16 shrink-0 text-ink-400">Resolution</dt>
+                      <dd className="min-w-0 whitespace-pre-wrap text-ink-600">
+                        {selected.resolution_note}
+                      </dd>
+                    </div>
+                  ) : null}
+                </dl>
               </div>
               <BugDecisionPanel
                 reportId={selected.id}

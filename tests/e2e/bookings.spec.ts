@@ -25,7 +25,7 @@ test.describe('hall booking decision', () => {
     await page.getByLabel('Starts').fill(istDateTimeLocal(45, 14, 0))
     await page.getByLabel('Ends').fill(istDateTimeLocal(45, 15, 0))
     await page
-      .getByLabel('Purpose')
+      .getByLabel('Why — reason for booking')
       .fill('E2E fixture: a one-hour reading group for the booking flow.')
 
     const requestRoom = page.getByRole('button', { name: 'Request the room' })

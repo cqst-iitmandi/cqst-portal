@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { SETTINGS_COPY } from '@/components/profile/copy'
 import { AVATAR_ACCEPT, AVATAR_MAX_BYTES, isAvatarMime } from '@/lib/avatar'
+import { compressPhoto } from '@/lib/photo-compress'
 import { removeOwnAvatar, updateOwnAvatar } from '@/server/actions/profile'
 
 export interface AvatarFormProps {
@@ -71,13 +72,8 @@ export function AvatarForm({ fullName, avatarUrl, canEdit }: AvatarFormProps) {
       return
     }
 
-    if (picked.size > AVATAR_MAX_BYTES) {
-      event.target.value = ''
-      select(null)
-      setNotice({ ok: false, text: 'The photo must be 2 MB or smaller.' })
-      return
-    }
-
+    // Large camera photos are re-encoded in the browser before upload, so the
+    // 2 MB policy is enforced on the compressed file in `upload` below.
     select(picked)
   }
 
@@ -94,8 +90,13 @@ export function AvatarForm({ fullName, avatarUrl, canEdit }: AvatarFormProps) {
     setNotice(null)
 
     try {
+      const uploadFile = await compressPhoto(file)
+      if (uploadFile.size > AVATAR_MAX_BYTES) {
+        setNotice({ ok: false, text: 'The photo must be 2 MB or smaller.' })
+        return
+      }
       const body = new FormData()
-      body.set('avatar', file)
+      body.set('avatar', uploadFile)
       const result = await updateOwnAvatar(body)
 
       setNotice({

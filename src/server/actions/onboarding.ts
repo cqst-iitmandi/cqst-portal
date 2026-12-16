@@ -27,7 +27,10 @@ import { createAdminClient } from '@/lib/supabase/server'
 import { brandedEmail } from '@/server/email/brand'
 import { queueAndSendEmail } from '@/server/email/queue'
 import { officeRecipients } from '@/server/email/recipients'
-import { autoApproveFacultyApplication } from '@/server/services/onboarding-faculty'
+import {
+  autoApproveFacultyApplication,
+  autoApproveProjectStaffApplication,
+} from '@/server/services/onboarding-faculty'
 import { canManageOrg, hasRequiredAal } from '@/server/auth/authority'
 import { requirePageAccess } from '@/server/auth/guard'
 import { clientAddress, enforceRateLimit } from '@/server/security/rate-limit'
@@ -59,9 +62,9 @@ import { actionEmailOrg } from './email-org'
  *   - no error message reveals another applicant's data.
  */
 
-/** Exactly the two IIT Mandi domains the centre issues addresses on. */
+/** The IIT Mandi domains the centre issues addresses on (including project staff). */
 const INSTITUTE_EMAIL =
-  /^[A-Za-z0-9._%+-]+@(?:iitmandi\.ac\.in|students\.iitmandi\.ac\.in)$/
+  /^[A-Za-z0-9._%+-]+@(?:iitmandi\.ac\.in|students\.iitmandi\.ac\.in|projects\.iitmandi\.ac\.in)$/
 const MOBILE = /^[0-9]{10}$/
 const PHONE = /^\+?[0-9]{7,15}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -191,7 +194,7 @@ const onboardingSchema = z
       .toLowerCase()
       .regex(
         INSTITUTE_EMAIL,
-        'Use your @iitmandi.ac.in or @students.iitmandi.ac.in address.',
+        'Use your @iitmandi.ac.in, @students.iitmandi.ac.in or @projects.iitmandi.ac.in address.',
       ),
     personalEmail: z
       .string()
@@ -620,10 +623,10 @@ interface ApplicantSummary {
 type ApplicantNextStep = 'faculty' | 'guide' | 'office'
 
 /**
- * Acknowledgement to the personal address: no code and no link that changes the
- * application, so a typo in the institute address cannot hand anything away.
- * The institute address is already restricted to the two IIT Mandi domains, so
- * this is a receipt rather than a verification step.
+ * Acknowledgement sent to the institute address only: the portal never mails
+ * the personal address on onboarding. The institute address is already
+ * restricted to the IIT Mandi domains, so this is a receipt rather than a
+ * verification step.
  */
 async function sendApplicantReceipt(
   applicant: ApplicantSummary,
@@ -667,7 +670,7 @@ async function sendApplicantReceipt(
   )
 
   await queueAndSendEmail({
-    to: [{ email: applicant.personalEmail, name: applicant.fullName }],
+    to: [{ email: applicant.instituteEmail, name: applicant.fullName }],
     subject: `[${singleLine(applicant.ref)}] Application received`,
     template: 'onboarding-received',
     entityType: 'onboarding_application',
@@ -932,7 +935,8 @@ async function routeSubmittedApplication(args: {
       () => false,
     )
     if (autoApproved) {
-      await sendApplicantReceipt(applicant, 'faculty').catch(() => {})
+      // The auto-approval welcome mail already carries the receipt details; a
+      // second acknowledgement would duplicate the same onboarding mail.
       return 'faculty'
     }
     await sendOfficeNotification({ applicant, reason: 'submitted' }).catch(() => {})
@@ -967,7 +971,8 @@ async function routeSubmittedApplication(args: {
   }
 
   if (guideSent) {
-    await sendOfficeNotification({ applicant, reason: 'submitted' }).catch(() => {})
+    // The office is told once, when the guide approves and the application is
+    // actually ready for review; no duplicate "submitted" copy is needed.
     await sendApplicantReceipt(applicant, 'guide').catch(() => {})
     return 'guide'
   }
@@ -1412,20 +1417,32 @@ async function recordGuideDecision(
   const applicant = summaryOf(application)
 
   if (decision === 'approve') {
-    let guideName: string | undefined
-    if (application.guide_id) {
-      const { data: guide } = await admin
-        .from('profiles')
-        .select('full_name')
-        .eq('id', application.guide_id)
-        .maybeSingle()
-      guideName = guide?.full_name
+    const projectDomain = application.institute_email
+      .toLowerCase()
+      .endsWith('@projects.iitmandi.ac.in')
+    const autoApproved =
+      projectDomain && application.role_key === 'project_staff'
+        ? await autoApproveProjectStaffApplication(application.id).catch(() => false)
+        : false
+    if (autoApproved) {
+      // Project staff with an @projects.iitmandi.ac.in address are approved by
+      // their professor; the account is created and the office is not queued.
+    } else {
+      let guideName: string | undefined
+      if (application.guide_id) {
+        const { data: guide } = await admin
+          .from('profiles')
+          .select('full_name')
+          .eq('id', application.guide_id)
+          .maybeSingle()
+        guideName = guide?.full_name
+      }
+      await sendOfficeNotification({
+        applicant,
+        reason: 'guide_approved',
+        guideName,
+      }).catch(() => {})
     }
-    await sendOfficeNotification({
-      applicant,
-      reason: 'guide_approved',
-      guideName,
-    }).catch(() => {})
   } else {
     await sendApplicantRejectionEmail({
       applicant,

@@ -141,9 +141,9 @@ describe('the public intake verifies the institute domain, not a code', () => {
     expect(ONBOARDING_ACTION).not.toMatch(/register_onboarding_otp_attempt/)
   })
 
-  it('keeps the two institute domains as the only accepted addresses', () => {
+  it('keeps the IIT Mandi institute domains (including project staff) as the accepted addresses', () => {
     expect(ONBOARDING_ACTION).toMatch(
-      /@\(\?:iitmandi\\\.ac\\\.in\|students\\\.iitmandi\\\.ac\\\.in\)\$/,
+      /@\(\?:iitmandi\\\.ac\\\.in\|students\\\.iitmandi\\\.ac\\\.in\|projects\\\.iitmandi\\\.ac\\\.in\)\$/,
     )
   })
 

@@ -1,8 +1,12 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { ArrowLeft, ExternalLink, MapPin, Pencil, Users, Video } from 'lucide-react'
+import { ArrowLeft, Download, ExternalLink, MapPin, Pencil, Users, Video } from 'lucide-react'
 
+import {
+  MeetingAttendanceScanner,
+  ScannerAssignment,
+} from '@/components/meetings/attendance-panel'
 import { CancelMeetingButton } from '@/components/meetings/cancel-button'
 import { CompleteMeetingButton } from '@/components/meetings/complete-button'
 import { MinutesPanel } from '@/components/meetings/minutes-panel'
@@ -18,6 +22,7 @@ import { Avatar } from '@/components/ui/avatar'
 import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { StatusStamp } from '@/components/ui/stamp'
+import { env } from '@/lib/env'
 import { createClient } from '@/lib/supabase/server'
 import { hasAnyRole } from '@/lib/rbac'
 import { requirePageAccess } from '@/server/auth/guard'
@@ -50,7 +55,7 @@ export default async function MeetingDetailPage({
   const { data: meeting } = await supabase
     .from('meetings')
     .select(
-      'id, ref, title, agenda, room_id, join_url, starts_at, ends_at, status, called_by, room_booking_id, created_at',
+      'id, ref, title, agenda, room_id, join_url, starts_at, ends_at, status, called_by, scanner_id, room_booking_id, created_at',
     )
     .eq('id', id)
     .maybeSingle()
@@ -84,19 +89,29 @@ export default async function MeetingDetailPage({
 
   const { data: inviteeRows } = await supabase
     .from('meeting_invitees')
-    .select('id, user_id, response, responded_at')
+    .select('id, user_id, response, responded_at, qr_token, attended_at, attended_by')
     .eq('meeting_id', id)
     .order('created_at', { ascending: true })
 
   const invitees = inviteeRows ?? []
   const peopleIds = [
-    ...new Set([meeting.called_by, ...invitees.map((invitee) => invitee.user_id)]),
+    ...new Set([
+      meeting.called_by,
+      ...(meeting.scanner_id ? [meeting.scanner_id] : []),
+      ...invitees.flatMap((invitee) =>
+        invitee.attended_by ? [invitee.user_id, invitee.attended_by] : [invitee.user_id],
+      ),
+    ]),
   ]
 
-  const { data: people } = await supabase
-    .from('directory')
-    .select('id, full_name, email')
-    .in('id', peopleIds)
+  const [{ data: people }, { data: directoryPeople }] = await Promise.all([
+    supabase.from('directory').select('id, full_name, email').in('id', peopleIds),
+    supabase
+      .from('directory')
+      .select('id, full_name')
+      .order('full_name', { ascending: true })
+      .limit(300),
+  ])
 
   const personById = new Map((people ?? []).map((person) => [person.id, person]))
   const organiser = personById.get(meeting.called_by)
@@ -110,11 +125,39 @@ export default async function MeetingDetailPage({
   }
 
   const joinHref = httpHref(meeting.join_url)
-  const hasEnded = Date.parse(meeting.ends_at) <= new Date().getTime()
+  const now = new Date().getTime()
+  const hasEnded = Date.parse(meeting.ends_at) <= now
   const canManage =
     meeting.called_by === session.id || hasAnyRole(session.roles, STAFF)
+  const isScanner = meeting.scanner_id === session.id
+  const canScan = canManage || isScanner
+  const isLive =
+    meeting.status === 'scheduled' &&
+    Date.parse(meeting.starts_at) <= now &&
+    Date.parse(meeting.ends_at) >= now
   const canRsvp = meeting.status === 'scheduled' && myInvite !== null
   const canCancel = meeting.status === 'scheduled' && canManage
+  const canExportAttendance =
+    meeting.status === 'completed' &&
+    (canManage || isScanner || hasAnyRole(session.roles, STAFF))
+
+  const scannerOptions = (directoryPeople ?? [])
+    .filter((person) => person.id !== meeting.called_by)
+    .map((person) => ({ id: person.id, name: person.full_name }))
+    .filter((person, index, all) => all.findIndex((p) => p.id === person.id) === index)
+
+  let myQrDataUrl: string | null = null
+  if (isLive && myInvite?.qr_token) {
+    const QRCode = (await import('qrcode')).default
+    const checkinUrl = `${env.appUrl}/api/checkin?type=meeting&token=${encodeURIComponent(myInvite.qr_token)}`
+    myQrDataUrl = await QRCode.toDataURL(checkinUrl, { width: 220, margin: 1 })
+  }
+  const scannerInvitees = invitees.map((invitee) => ({
+    id: invitee.id,
+    name: personById.get(invitee.user_id)?.full_name ?? 'Member',
+    token: invitee.qr_token,
+    attendedAt: invitee.attended_at,
+  }))
 
   return (
     <div className="space-y-7">
@@ -157,6 +200,18 @@ export default async function MeetingDetailPage({
             <p className="text-[11px] text-ink-400">
               Change the time, room or guest list without cancelling.
             </p>
+          </div>
+        ) : null}
+
+        {canExportAttendance ? (
+          <div className="mt-3">
+            <a
+              href={`/api/export/meetings/${meeting.id}/attendance`}
+              className={buttonVariants({ variant: 'outline', size: 'sm' })}
+            >
+              <Download aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
+              Download attendance Excel
+            </a>
           </div>
         ) : null}
       </div>
@@ -242,6 +297,15 @@ export default async function MeetingDetailPage({
                 {meetingStamp(meeting.created_at)}
               </dd>
             </div>
+
+            {meeting.scanner_id ? (
+              <div>
+                <dt className="text-stamp text-ink-400">Attendance scanner</dt>
+                <dd className="mt-1 text-[13px] text-ink">
+                  {personById.get(meeting.scanner_id)?.full_name ?? 'Assigned member'}
+                </dd>
+              </div>
+            ) : null}
           </dl>
 
           {joinHref ? (
@@ -269,6 +333,53 @@ export default async function MeetingDetailPage({
             </p>
           </CardContent>
         </Card>
+      ) : null}
+
+      {isLive && myInvite ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Your attendance QR</CardTitle>
+            <p className="text-[12px] text-ink-400">
+              Show this QR to the organiser or the assigned scanner during the meeting.
+            </p>
+          </CardHeader>
+          <CardContent className="flex flex-wrap items-center gap-5">
+            {myQrDataUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={myQrDataUrl}
+                alt="Meeting attendance QR code"
+                width={220}
+                height={220}
+                className="rounded-sm border border-line bg-surface p-2"
+              />
+            ) : null}
+            <div className="space-y-2">
+              {myInvite.attended_at ? (
+                <StatusStamp variant="approved">Attendance marked</StatusStamp>
+              ) : (
+                <StatusStamp variant="pending">Not marked yet</StatusStamp>
+              )}
+              <p className="text-[12px] leading-relaxed text-ink-500">
+                {myInvite.attended_at
+                  ? `Marked present at ${meetingStamp(myInvite.attended_at)}.`
+                  : 'Attendance can only be marked while the meeting is running.'}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {canManage && meeting.status === 'scheduled' ? (
+        <ScannerAssignment
+          meetingId={meeting.id}
+          currentScannerId={meeting.scanner_id}
+          options={scannerOptions}
+        />
+      ) : null}
+
+      {isLive && canScan ? (
+        <MeetingAttendanceScanner invitees={scannerInvitees} />
       ) : null}
 
       {canRsvp && myInvite ? (
@@ -349,6 +460,11 @@ export default async function MeetingDetailPage({
                       <StatusStamp variant={responseStampVariant(invitee.response)}>
                         {MEETING_RESPONSE_LABELS[invitee.response]}
                       </StatusStamp>
+                      {invitee.attended_at ? (
+                        <StatusStamp variant="approved">Present</StatusStamp>
+                      ) : canScan && hasEnded ? (
+                        <StatusStamp variant="neutral">Not marked</StatusStamp>
+                      ) : null}
                       {invitee.responded_at ? (
                         <span className="text-[10px] text-ink-400">
                           {meetingStamp(invitee.responded_at)}

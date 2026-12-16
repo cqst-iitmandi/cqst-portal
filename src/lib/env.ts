@@ -121,7 +121,10 @@ export const env = {
     return read('EMAIL_FROM_NAME') ?? 'CQST IIT Mandi — Leave Portal'
   },
   get allowedEmailDomains() {
-    return (read('ALLOWED_EMAIL_DOMAINS') ?? 'iitmandi.ac.in,students.iitmandi.ac.in')
+    return (
+      read('ALLOWED_EMAIL_DOMAINS') ??
+      'iitmandi.ac.in,students.iitmandi.ac.in,projects.iitmandi.ac.in'
+    )
       .split(',')
       .map((d) => d.trim().toLowerCase())
       .filter(Boolean)

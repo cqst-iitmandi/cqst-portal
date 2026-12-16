@@ -47,6 +47,8 @@ export interface BookingFormProps {
   }
   /** Staff roles skip the approval queue. */
   autoConfirm?: boolean
+  /** Name of the signed-in person the booking is recorded under. */
+  bookerName?: string
 }
 
 export function BookingForm({
@@ -54,6 +56,7 @@ export function BookingForm({
   existing,
   initial,
   autoConfirm = false,
+  bookerName,
 }: BookingFormProps) {
   const router = useRouter()
 
@@ -231,6 +234,13 @@ export function BookingForm({
         </Field>
       </div>
 
+      {bookerName ? (
+        <p className="text-[12px] text-ink-500">
+          <span className="text-stamp mr-2 text-ink-400">By whom</span>
+          <span className="font-medium text-ink">{bookerName}</span>
+        </p>
+      ) : null}
+
       <div className="grid gap-4 sm:grid-cols-2">
         <Field id="startsAt" label="Starts" required>
           <Input
@@ -260,7 +270,7 @@ export function BookingForm({
 
       <Field
         id="purpose"
-        label="Purpose"
+        label="Why — reason for booking"
         hint="What the room is for, and anything the office should know."
       >
         <Textarea

@@ -1,4 +1,3 @@
-import Image from 'next/image'
 import { cn, initialsOf } from '@/lib/utils'
 
 export type AvatarSize = 'sm' | 'md' | 'lg'
@@ -43,11 +42,16 @@ export function Avatar({ name, src, size = 'md', className }: AvatarProps) {
 
   if (src) {
     return (
-      <Image
+      // Plain img: the avatar is served from the local Supabase public bucket,
+      // and next/image host allow-listing is build-time-only, which broke the
+      // photo in deployments whose storage host was configured later.
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
         src={src}
         alt={name}
         width={dims.px}
         height={dims.px}
+        loading="lazy"
         className={base}
       />
     )

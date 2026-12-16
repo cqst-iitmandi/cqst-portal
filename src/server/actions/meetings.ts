@@ -10,7 +10,8 @@ import {
   meetingChangeKinds,
   type MeetingSnapshot,
 } from '@/components/meetings/changes'
-import { createClient } from '@/lib/supabase/server'
+import { env } from '@/lib/env'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { hasAnyRole } from '@/lib/rbac'
 import { canManageOrg, canManageOrgId } from '@/lib/authority'
 import { getSession } from '@/server/auth/session'
@@ -416,26 +417,47 @@ export async function createMeeting(formData: FormData): Promise<MeetingActionRe
     // lets the column default resolve), so that org is the record's org.
     const mail = await actionEmailOrg({ orgId: session.orgId })
 
-    await sendPortalEmail({
-      to: invitees.map((recipient) => ({
-        email: recipient.email,
-        name: recipient.name,
-      })),
-      subject: `${actionSubjectTag(mail.org, meeting.ref)} Meeting invitation`,
-      eyebrow: 'Meeting invitation',
-      reference: meeting.ref,
-      paragraphs: [
-        `${caller?.name ?? `A ${mail.memberLabel}`} called "${parsed.data.title}" for ${when} IST.`,
-        ...(where ? [where] : []),
-        ...(parsed.data.agenda ? [`Agenda: ${parsed.data.agenda}`] : []),
-        'Open the meeting page to accept, decline or mark tentative.',
-      ],
-      action: { label: 'Open meeting', path: `/meetings/${meeting.id}` },
-      orgId: mail.orgId,
-      template: 'meeting-invitation',
-      entityType: 'meeting',
-      entityId: meeting.id,
-    })
+    const { data: inviteeTokens } = await supabase
+      .from('meeting_invitees')
+      .select('user_id, qr_token')
+      .eq('meeting_id', meeting.id)
+    const tokenByUser = new Map(
+      (inviteeTokens ?? []).map((row) => [row.user_id, row.qr_token] as const),
+    )
+
+    for (const recipient of invitees) {
+      const token = tokenByUser.get(recipient.id)
+      const checkinPath = token
+        ? `/api/checkin?type=meeting&token=${encodeURIComponent(token)}`
+        : null
+      const checkinUrl = checkinPath ? `${env.appUrl}${checkinPath}` : null
+      const qrUrl = token
+        ? `${env.appUrl}/api/checkin?type=meeting&token=${encodeURIComponent(token)}&image=png`
+        : null
+      const extraHtml = qrUrl
+        ? `<p style="margin:16px 0 6px;font-weight:600">Your attendance QR</p><p style="margin:0 0 8px"><img src="${qrUrl}" alt="Meeting attendance QR code" width="220" height="220" /></p><p style="margin:0 0 12px;font-size:12px;color:#3E5670">Show this QR to the organiser or the assigned scanner during the meeting. Or open: <a href="${checkinUrl}">${checkinUrl}</a></p>`
+        : ''
+
+      await sendPortalEmail({
+        to: [{ email: recipient.email, name: recipient.name }],
+        subject: `${actionSubjectTag(mail.org, meeting.ref)} Meeting invitation`,
+        eyebrow: 'Meeting invitation',
+        reference: meeting.ref,
+        paragraphs: [
+          `${caller?.name ?? `A ${mail.memberLabel}`} called "${parsed.data.title}" for ${when} IST.`,
+          ...(where ? [where] : []),
+          ...(parsed.data.agenda ? [`Agenda: ${parsed.data.agenda}`] : []),
+          'Open the meeting page to accept, decline or mark tentative.',
+          ...(checkinUrl ? [`Attendance QR link: ${checkinUrl}`] : []),
+        ],
+        ...(extraHtml ? { extraHtml } : {}),
+        action: { label: 'Open meeting', path: `/meetings/${meeting.id}` },
+        orgId: mail.orgId,
+        template: 'meeting-invitation',
+        entityType: 'meeting',
+        entityId: meeting.id,
+      })
+    }
   } catch {
     // Notifications are best-effort.
   }
@@ -686,10 +708,13 @@ export async function updateMeeting(
     const [currentInviteeRows, caller] = await Promise.all([
       supabase
         .from('meeting_invitees')
-        .select('user_id')
+        .select('user_id, qr_token')
         .eq('meeting_id', updated.id),
       profileRecipient(session.id),
     ])
+    const tokenByUser = new Map(
+      (currentInviteeRows.data ?? []).map((row) => [row.user_id, row.qr_token] as const),
+    )
 
     const addedSet = new Set(updated.added)
 
@@ -735,27 +760,38 @@ export async function updateMeeting(
 
     if (updated.added.length > 0) {
       const added = await profileRecipients(updated.added)
-      await sendPortalEmail({
-        to: added.map((recipient) => ({
-          email: recipient.email,
-          name: recipient.name,
-        })),
-        subject: `${subjectPrefix} Meeting invitation`,
-        eyebrow: 'Meeting invitation',
-        reference: subjectTag,
-        paragraphs: [
-          `${caller?.name ?? `A ${mail.memberLabel}`} added you to "${after.title}" for ${when} IST.`,
-          where,
-          ...(after.agenda ? [`Agenda: ${after.agenda}`] : []),
-          'Open the meeting page to accept, decline or mark tentative.',
-        ],
-        action: { label: 'Open meeting', path: `/meetings/${updated.id}` },
-        orgId: mail.orgId,
-        template: 'meeting-invitation',
-        eventKey: 'meeting.invite',
-        entityType: 'meeting',
-        entityId: updated.id,
-      })
+      for (const recipient of added) {
+        const token = tokenByUser.get(recipient.id)
+        const checkinUrl = token
+          ? `${env.appUrl}/api/checkin?type=meeting&token=${encodeURIComponent(token)}`
+          : null
+        const qrUrl = token
+          ? `${env.appUrl}/api/checkin?type=meeting&token=${encodeURIComponent(token)}&image=png`
+          : null
+        const extraHtml = qrUrl
+          ? `<p style="margin:16px 0 6px;font-weight:600">Your attendance QR</p><p style="margin:0 0 8px"><img src="${qrUrl}" alt="Meeting attendance QR code" width="220" height="220" /></p><p style="margin:0 0 12px;font-size:12px;color:#3E5670">Show this QR to the organiser or the assigned scanner during the meeting. Or open: <a href="${checkinUrl}">${checkinUrl}</a></p>`
+          : ''
+        await sendPortalEmail({
+          to: [{ email: recipient.email, name: recipient.name }],
+          subject: `${subjectPrefix} Meeting invitation`,
+          eyebrow: 'Meeting invitation',
+          reference: subjectTag,
+          paragraphs: [
+            `${caller?.name ?? `A ${mail.memberLabel}`} added you to "${after.title}" for ${when} IST.`,
+            where,
+            ...(after.agenda ? [`Agenda: ${after.agenda}`] : []),
+            'Open the meeting page to accept, decline or mark tentative.',
+            ...(checkinUrl ? [`Attendance QR link: ${checkinUrl}`] : []),
+          ],
+          ...(extraHtml ? { extraHtml } : {}),
+          action: { label: 'Open meeting', path: `/meetings/${updated.id}` },
+          orgId: mail.orgId,
+          template: 'meeting-invitation',
+          eventKey: 'meeting.invite',
+          entityType: 'meeting',
+          entityId: updated.id,
+        })
+      }
     }
 
     if (updated.removed.length > 0) {
@@ -826,6 +862,77 @@ export async function completeMeeting(id: string): Promise<ActionResult> {
   revalidatePath(`/meetings/${id}`)
   revalidatePath('/bookings')
   revalidatePath('/calendar')
+  return { ok: true }
+}
+
+const scannerSchema = z.object({
+  meetingId: z.string().regex(UUID, 'That meeting could not be found.'),
+  scannerId: z.string().trim().optional(),
+})
+
+/**
+ * Assign (or clear) the member who scans attendance QR codes for a meeting.
+ * The organiser chooses the scanner; the scanner can be any active member
+ * (often an invitee/student who helps at the door).
+ */
+export async function assignMeetingScanner(
+  input: unknown,
+): Promise<ActionResult> {
+  const session = await getSession()
+  if (!session) {
+    return { ok: false, message: 'Your session expired. Sign in again.' }
+  }
+  if (session.status !== 'active') {
+    return { ok: false, message: 'Only active members can assign a scanner.' }
+  }
+  const parsed = scannerSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the scanner.' }
+  }
+  const scannerId = parsed.data.scannerId ? parsed.data.scannerId : null
+  if (scannerId && !UUID.test(scannerId)) {
+    return { ok: false, message: 'Choose a valid scanner.' }
+  }
+
+  const admin = createAdminClient()
+  const { data: meeting } = await admin
+    .from('meetings')
+    .select('id, called_by, org_id, status')
+    .eq('id', parsed.data.meetingId)
+    .maybeSingle()
+  if (!meeting) return { ok: false, message: 'That meeting could not be found.' }
+
+  const allowed =
+    meeting.called_by === session.id || canManageOrgId(session, meeting.org_id)
+  if (!allowed) {
+    return { ok: false, message: 'Only the organiser or staff can assign a scanner.' }
+  }
+  if (meeting.status !== 'scheduled') {
+    return { ok: false, message: 'A scanner can only be assigned to a scheduled meeting.' }
+  }
+
+  if (scannerId) {
+    const { data: profile } = await admin
+      .from('profiles')
+      .select('id, status')
+      .eq('id', scannerId)
+      .maybeSingle()
+    if (!profile || profile.status !== 'active') {
+      return { ok: false, message: 'Choose an active member as the scanner.' }
+    }
+  }
+
+  const { error } = await admin
+    .from('meetings')
+    .update({ scanner_id: scannerId })
+    .eq('id', meeting.id)
+  if (error) {
+    console.error('assignMeetingScanner failed', error.message)
+    return { ok: false, message: 'The scanner could not be saved. Try again.' }
+  }
+
+  revalidatePath(`/meetings/${meeting.id}`)
+  revalidatePath('/meetings')
   return { ok: true }
 }
 

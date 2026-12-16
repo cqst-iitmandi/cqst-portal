@@ -174,6 +174,12 @@ export async function createResourceAction(
   }
 
   const validRoles = parsed.data.allowedRoles.filter(isRoleKey)
+  if (parsed.data.accessScope === 'role_based' && validRoles.length === 0) {
+    return {
+      ok: false,
+      message: 'Choose at least one role for a role-based resource.',
+    }
+  }
 
   // A per-user grant is meaningful only inside the org that owns the resource.
   // A foreign id would be a dangling grant (and an audit trail pointing at
@@ -214,6 +220,7 @@ export async function createResourceAction(
       managed_by: session.id,
       created_by: session.id,
       active: true,
+      ...(session.orgId ? { org_id: session.orgId } : {}),
     })
     .select('id')
     .single()

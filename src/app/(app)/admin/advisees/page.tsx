@@ -55,10 +55,14 @@ export default async function AdvisorsPage() {
     ]),
   ]
 
+  // Resolve names with the service read: the directory view can hide a profile
+  // (missing org membership or a suspended/legacy row), which used to render
+  // "Unknown scholar" even though the assignment row itself was valid.
+  const admin = createAdminClient()
   const nameById = new Map<string, string>()
   if (personIds.length > 0) {
-    const { data: people } = await supabase
-      .from('directory')
+    const { data: people } = await admin
+      .from('profiles')
       .select('id, full_name')
       .in('id', personIds)
 
@@ -72,8 +76,6 @@ export default async function AdvisorsPage() {
       ...pending.map((row) => row.advisor_id),
     ]),
   ]
-
-  const admin = createAdminClient()
 
   const [{ data: guideGroupRows }, { data: studentRows }] = await Promise.all([
     guideIds.length > 0

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { ArrowRight, CalendarClock, CalendarDays, MapPin, Plus, Video } from 'lucide-react'
+import { ArrowRight, CalendarClock, CalendarDays, MapPin, Plus, Users, Video } from 'lucide-react'
 
 import { MEETING_COPY } from '@/components/meetings/copy'
 import {
@@ -62,7 +62,7 @@ export default async function MeetingsPage() {
   const supabase = await createClient()
   const canCall = hasAnyRole(session.roles, CALLERS)
 
-  const [{ data: calledData }, { data: inviteRows }, { data: roomRows }] =
+  const [{ data: calledData }, { data: inviteRows }, { data: roomRows }, { data: myGroup }] =
     await Promise.all([
       supabase.from('meetings').select(MEETING_COLUMNS).eq('called_by', session.id),
       supabase
@@ -70,6 +70,13 @@ export default async function MeetingsPage() {
         .select('meeting_id, response')
         .eq('user_id', session.id),
       supabase.from('rooms').select('id, name').order('name'),
+      hasAnyRole(session.roles, ['prof', 'chair'])
+        ? supabase
+            .from('prof_groups')
+            .select('id')
+            .eq('advisor_id', session.id)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
     ])
 
   const called = calledData ?? []
@@ -185,6 +192,15 @@ export default async function MeetingsPage() {
               <CalendarDays aria-hidden="true" strokeWidth={1.75} className="size-4" />
               Calendar
             </Link>
+            {myGroup ? (
+              <Link
+                href="/meetings/new?group=1"
+                className={buttonVariants({ variant: 'outline', size: 'md' })}
+              >
+                <Users aria-hidden="true" strokeWidth={1.75} className="size-4" />
+                Call with my group
+              </Link>
+            ) : null}
             <Link
               href="/meetings/new"
               className={buttonVariants({ variant: 'primary', size: 'md' })}

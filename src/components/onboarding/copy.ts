@@ -16,7 +16,7 @@ export const JOIN_COPY = {
       number: '01',
       title: 'Identity',
       description:
-        'Use your IIT Mandi institute address — @iitmandi.ac.in or @students.iitmandi.ac.in. Portal mail goes to that address, and the domain is how the application is verified.',
+        'Use your IIT Mandi institute address — @iitmandi.ac.in, @students.iitmandi.ac.in or @projects.iitmandi.ac.in (project staff). Portal mail goes to that address, and the domain is how the application is verified.',
     },
     role: {
       number: '02',

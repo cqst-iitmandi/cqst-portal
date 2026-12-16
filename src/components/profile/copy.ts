@@ -106,7 +106,7 @@ export const SETTINGS_COPY = {
   photoTitle: 'Profile photo',
   photoHint:
     'Shown on your profile card, in the directory and in the top bar. Your initials are used when no photo is set.',
-  photoFormat: 'JPEG or PNG, at most 2 MB.',
+  photoFormat: 'JPEG or PNG, at most 2 MB. Larger photos are resized automatically.',
   photoChoose: 'Choose photo',
   photoUpload: 'Upload photo',
   photoUploading: 'Uploading…',

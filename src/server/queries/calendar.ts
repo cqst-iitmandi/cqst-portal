@@ -323,6 +323,42 @@ export async function loadCalendarItems({
     throw new Error('The calendar could not be loaded. Try again.')
   }
 
+  // Hall bookings on the calendar show who booked the room and why (requested
+  // explicitly). The directory view is member-readable but masks other
+  // bookings; enrich the visible window with the booking title/purpose and the
+  // requester's directory name via the service client, scoped to these IDs.
+  const bookingDetails = new Map<
+    string,
+    { title: string; purpose: string | null; requested_by: string }
+  >()
+  const requesterNameById = new Map<string, string>()
+  const visibleBookings = bookingRows ?? []
+  if (visibleBookings.length > 0) {
+    const admin = createAdminClient()
+    const bookingIds = visibleBookings.map((row) => row.id)
+    const { data: detailRows } = await admin
+      .from('hall_bookings')
+      .select('id, title, purpose, requested_by')
+      .in('id', bookingIds)
+    for (const row of detailRows ?? []) bookingDetails.set(row.id, row)
+
+    const requesterIds = [
+      ...new Set([
+        ...visibleBookings.map((row) => row.requested_by),
+        ...(detailRows ?? []).map((row) => row.requested_by),
+      ]),
+    ]
+    if (requesterIds.length > 0) {
+      const { data: people } = await admin
+        .from('profiles')
+        .select('id, full_name')
+        .in('id', requesterIds)
+      for (const person of people ?? []) {
+        requesterNameById.set(person.id, person.full_name)
+      }
+    }
+  }
+
   const groupIds = new Set<string>()
   if (profile?.group_id) groupIds.add(profile.group_id)
   for (const group of advisedGroups ?? []) groupIds.add(group.id)
@@ -369,9 +405,20 @@ export async function loadCalendarItems({
         row.join_url,
       ),
     ),
-    ...(bookingRows ?? []).map((row) =>
-      bookingToItem(row, reference.roomNameById[row.room_id] ?? 'Room', viewer),
-    ),
+    ...visibleBookings.map((row) => {
+      const detail = bookingDetails.get(row.id)
+      const requesterId = detail?.requested_by ?? row.requested_by
+      return bookingToItem(
+        {
+          ...row,
+          title: detail?.title ?? row.title,
+          purpose: detail?.purpose ?? null,
+          requester_name: requesterNameById.get(requesterId) ?? null,
+        },
+        reference.roomNameById[row.room_id] ?? 'Room',
+        viewer,
+      )
+    }),
     ...(blockRows ?? []).map((row) =>
       hallBlockToItem(row, reference.roomNameById[row.room_id] ?? 'Room'),
     ),

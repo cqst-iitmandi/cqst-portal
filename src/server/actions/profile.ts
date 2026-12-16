@@ -604,8 +604,11 @@ export async function updateOwnAvatar(formData: FormData): Promise<ActionResult>
     return { ok: false, message: 'The photo must be a JPEG or PNG image.' }
   }
 
-  const supabase = await createClient()
-  const { data: current, error: readError } = await supabase
+  // The session and ownership are asserted above. Storage and the profile row
+  // are written with the service client so a seat/policy edge cannot reject a
+  // valid self-service photo update; the path is always `${session.id}/...`.
+  const admin = createAdminClient()
+  const { data: current, error: readError } = await admin
     .from('profiles')
     .select('avatar_path')
     .eq('id', session.id)
@@ -616,7 +619,7 @@ export async function updateOwnAvatar(formData: FormData): Promise<ActionResult>
   }
 
   const path = newAvatarPath(session.id, mime, randomUUID())
-  const { error: uploadError } = await supabase.storage
+  const { error: uploadError } = await admin.storage
     .from(AVATAR_BUCKET)
     .upload(path, bytes, { contentType: mime, upsert: false, cacheControl: '3600' })
 
@@ -625,14 +628,14 @@ export async function updateOwnAvatar(formData: FormData): Promise<ActionResult>
     return { ok: false, message: 'The photo could not be uploaded. Try again.' }
   }
 
-  const { error: updateError } = await supabase
+  const { error: updateError } = await admin
     .from('profiles')
     .update({ avatar_path: path })
     .eq('id', session.id)
 
   if (updateError) {
     // Leave nothing orphaned when the row write fails.
-    const { error: rollbackError } = await supabase.storage
+    const { error: rollbackError } = await admin.storage
       .from(AVATAR_BUCKET)
       .remove([path])
     if (rollbackError) {
@@ -643,7 +646,7 @@ export async function updateOwnAvatar(formData: FormData): Promise<ActionResult>
 
   const previous = current?.avatar_path ?? null
   if (previous && previous !== path && isOwnAvatarPath(previous, session.id)) {
-    const { error: removeError } = await supabase.storage
+    const { error: removeError } = await admin.storage
       .from(AVATAR_BUCKET)
       .remove([previous])
     // A failed cleanup is not a failed change: the profile already points at the
@@ -674,8 +677,8 @@ export async function removeOwnAvatar(): Promise<ActionResult> {
     return { ok: false, message: 'Only an active account can change its photo.' }
   }
 
-  const supabase = await createClient()
-  const { data: current, error: readError } = await supabase
+  const admin = createAdminClient()
+  const { data: current, error: readError } = await admin
     .from('profiles')
     .select('avatar_path')
     .eq('id', session.id)
@@ -685,7 +688,7 @@ export async function removeOwnAvatar(): Promise<ActionResult> {
     return { ok: false, message: 'Your profile could not be read. Try again.' }
   }
 
-  const { error } = await supabase
+  const { error } = await admin
     .from('profiles')
     .update({ avatar_path: null })
     .eq('id', session.id)
@@ -694,7 +697,7 @@ export async function removeOwnAvatar(): Promise<ActionResult> {
 
   const previous = current?.avatar_path ?? null
   if (previous && isOwnAvatarPath(previous, session.id)) {
-    const { error: removeError } = await supabase.storage
+    const { error: removeError } = await admin.storage
       .from(AVATAR_BUCKET)
       .remove([previous])
     if (removeError) {

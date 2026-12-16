@@ -1,7 +1,7 @@
 import 'server-only'
 
 import { isRoleKey, type RoleKey } from '@/lib/rbac'
-import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { createAdminClient } from '@/lib/supabase/server'
 
 /**
  * People reads shared by the group and guide screens.
@@ -44,8 +44,7 @@ export async function peopleWithRoles(
 
   if (ids.length === 0) return []
 
-  const supabase = await createClient()
-  const { data: people } = await supabase
+  const { data: people } = await admin
     .from('profiles')
     .select('id, full_name, status')
     .in('id', ids)

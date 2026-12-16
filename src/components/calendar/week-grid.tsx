@@ -303,6 +303,11 @@ export function WeekGrid({ weekStartKey, items, nowMinutes, dayHref }: WeekGridP
                       {istTime(item.startsAt)}
                       {lanes <= 2 ? `–${istTime(itemEndsAt(item))}` : ''}
                     </span>
+                    {item.detail && height >= 42 ? (
+                      <span className="block truncate text-[8px] opacity-75">
+                        {item.detail}
+                      </span>
+                    ) : null}
                   </Link>
                 )
               })}
