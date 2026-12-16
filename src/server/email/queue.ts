@@ -59,6 +59,13 @@ export interface QueueEmailInput {
   entityType?: string
   entityId?: string
   /**
+   * Where the in-app notification and digest item should send the recipient.
+   * Without it both fall back to `/notifications`, which is only a landing page:
+   * an approval or decision notification must point at the screen holding the
+   * record (for example `/approvals`).
+   */
+  deepLink?: string | null
+  /**
    * The org of the record this message belongs to (the event, claim, leave...).
    * The service role bypasses RLS, so an outbox row written without it lands in
    * the default org; 0060 put `email_outbox` in the org plane and its policy is
@@ -186,7 +193,7 @@ async function planForQueue(input: QueueEmailInput): Promise<PlanForQueue | null
         urgency: policy.urgency,
         title: input.subject.slice(0, 160),
         body: firstLine(input.text)?.slice(0, 500) ?? null,
-        deep_link: '/notifications',
+        deep_link: input.deepLink ?? '/notifications',
         record_type: input.entityType ?? null,
         record_id:
           input.entityType && input.entityId && /^[0-9a-f-]{36}$/i.test(input.entityId)
@@ -232,7 +239,7 @@ async function planForQueue(input: QueueEmailInput): Promise<PlanForQueue | null
         urgency: plan.urgency,
         title: input.subject.slice(0, 160),
         body: firstLine(input.text)?.slice(0, 500) ?? null,
-        deep_link: '/notifications',
+        deep_link: input.deepLink ?? '/notifications',
         record_type: input.entityType ?? null,
         record_id:
           input.entityType && input.entityId && /^[0-9a-f-]{36}$/i.test(input.entityId)
@@ -331,7 +338,7 @@ export async function queueAndSendEmail(input: QueueEmailInput): Promise<{
           payload: {
             title: input.subject.slice(0, 160),
             body: firstLine(input.text)?.slice(0, 500) ?? null,
-            deepLink: '/notifications',
+            deepLink: input.deepLink ?? '/notifications',
             subject: input.subject,
             text: input.text,
             html: input.html,
@@ -353,7 +360,7 @@ export async function queueAndSendEmail(input: QueueEmailInput): Promise<{
           payload: {
             title: input.subject.slice(0, 160),
             body: firstLine(input.text)?.slice(0, 500) ?? null,
-            deepLink: '/notifications',
+            deepLink: input.deepLink ?? '/notifications',
             subject: input.subject,
             text: input.text,
             html: input.html,

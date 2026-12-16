@@ -739,6 +739,9 @@ async function sendGuideInviteEmail(args: {
     entityType: 'onboarding_application',
     entityId: args.applicant.ref,
     orgId: args.applicant.orgId,
+    // The in-portal queue lives in Approvals; without this the bell row would
+    // link back to /notifications and the guide could not open the request.
+    deepLink: '/approvals#guide-onboarding-heading',
     text,
     html,
   })
@@ -796,6 +799,7 @@ async function sendOfficeNotification(args: {
     entityType: 'onboarding_application',
     entityId: args.applicant.ref,
     orgId: args.applicant.orgId,
+    deepLink: '/admin/onboarding',
     text,
     html,
   })
