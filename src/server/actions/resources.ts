@@ -5,6 +5,7 @@ import { z } from 'zod'
 
 import { istStamp, parseIstLocalInput } from '@/lib/datetime'
 import { hasAnyRole, isRoleKey } from '@/lib/rbac'
+import { encryptField } from '@/lib/secure-fields'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { getSession, type SessionUser } from '@/server/auth/session'
 import {
@@ -108,6 +109,29 @@ async function resourceManagersForOrg(orgId: string | null): Promise<ManagerReci
   }))
 }
 
+const optionalShortText = (max: number) =>
+  z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.string().trim().max(max).optional(),
+  )
+
+const optionalPort = z.preprocess(
+  (value) =>
+    value === '' || value === null || value === undefined ? undefined : Number(value),
+  z.number().int().min(1).max(65535).optional(),
+)
+
+const credentialSchema = z.object({
+  label: z.string().trim().min(2, 'Give this credential set a label.').max(120),
+  allowedRoles: z.array(z.string()).default([]),
+  host: optionalShortText(255),
+  port: optionalPort,
+  username: optionalShortText(200),
+  password: optionalShortText(500),
+  notes: optionalShortText(2000),
+  temporary: z.boolean().default(false),
+})
+
 const createResourceSchema = z.object({
   code: z.string().trim().min(2).max(40),
   name: z.string().trim().min(2).max(160),
@@ -136,6 +160,7 @@ const createResourceSchema = z.object({
   allowedRoles: z.array(z.string()).default([]),
   allowedUserIds: z.array(z.string().regex(UUID)).default([]),
   requiresApproval: z.boolean().default(false),
+  credential: credentialSchema.optional(),
 })
 
 const requestResourceSchema = z.object({
@@ -236,8 +261,208 @@ export async function createResourceAction(
     return { ok: false, message: 'Could not create the resource. Please try again.' }
   }
 
+  if (parsed.data.credential) {
+    const credential = parsed.data.credential
+    const credentialRoles = credential.allowedRoles.filter(isRoleKey)
+    const { error: credentialError } = await supabase
+      .from('resource_credentials')
+      .insert({
+        resource_id: data.id,
+        org_id: session.orgId ?? null,
+        label: credential.label,
+        allowed_roles: credentialRoles,
+        username_enc: credential.username ? encryptField(credential.username) : null,
+        password_enc: credential.password ? encryptField(credential.password) : null,
+        host: credential.host ?? null,
+        port: credential.port ?? null,
+        notes: credential.notes ?? null,
+        temporary: credential.temporary ?? false,
+        created_by: session.id,
+      })
+
+    if (credentialError) {
+      console.error(
+        'resource credential insert failed:',
+        credentialError.code ?? 'unknown',
+        credentialError.message,
+      )
+      await supabase.from('resources').delete().eq('id', data.id)
+      return {
+        ok: false,
+        message: 'Could not save the access credentials. Please try again.',
+      }
+    }
+  }
+
   revalidatePath('/resources')
   return { ok: true, id: data.id }
+}
+
+const updateCredentialSchema = z.object({
+  label: z.string().trim().min(2, 'Give this credential set a label.').max(120),
+  allowedRoles: z.array(z.string()).default([]),
+  host: optionalShortText(255),
+  port: optionalPort,
+  username: optionalShortText(200),
+  password: z.string().max(500).optional(),
+  notes: optionalShortText(2000),
+  temporary: z.boolean().default(false),
+})
+
+/** Resources Manager / chair / super-admin: publish a role-scoped credential set. */
+export async function createResourceCredentialAction(
+  resourceId: string,
+  input: unknown,
+): Promise<{ ok: true; id: string } | { ok: false; message: string }> {
+  const session = await getSession()
+  if (!session || session.status !== 'active') {
+    return { ok: false, message: 'Active session required.' }
+  }
+  if (!canManageResources(session)) {
+    return {
+      ok: false,
+      message: 'Only a Resources Manager, Chair, or Super Admin can add credentials.',
+    }
+  }
+  if (!UUID.test(resourceId)) return { ok: false, message: 'Choose a resource.' }
+  const parsed = createCredentialInputSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the credentials.' }
+  }
+
+  const supabase = await createClient()
+  const { data: resource } = await supabase
+    .from('resources')
+    .select('id, org_id')
+    .eq('id', resourceId)
+    .maybeSingle()
+  if (!resource) return { ok: false, message: 'Resource not found or not managed by your organisation.' }
+
+  const allowedRoles = parsed.data.allowedRoles.filter(isRoleKey)
+  const { data, error } = await supabase
+    .from('resource_credentials')
+    .insert({
+      resource_id: resourceId,
+      org_id: resource.org_id ?? session.orgId ?? null,
+      label: parsed.data.label,
+      allowed_roles: allowedRoles,
+      username_enc: parsed.data.username ? encryptField(parsed.data.username) : null,
+      password_enc: parsed.data.password ? encryptField(parsed.data.password) : null,
+      host: parsed.data.host ?? null,
+      port: parsed.data.port ?? null,
+      notes: parsed.data.notes ?? null,
+      temporary: parsed.data.temporary ?? false,
+      created_by: session.id,
+    })
+    .select('id')
+    .single()
+
+  if (error || !data) {
+    console.error('resource credential insert failed:', error?.code ?? 'unknown', error?.message)
+    return { ok: false, message: 'Could not save the access credentials. Please try again.' }
+  }
+
+  revalidatePath('/resources')
+  return { ok: true, id: data.id }
+}
+
+const createCredentialInputSchema = credentialSchema
+
+export async function updateResourceCredentialAction(
+  credentialId: string,
+  input: unknown,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const session = await getSession()
+  if (!session || session.status !== 'active') {
+    return { ok: false, message: 'Active session required.' }
+  }
+  if (!canManageResources(session)) {
+    return {
+      ok: false,
+      message: 'Only a Resources Manager, Chair, or Super Admin can change credentials.',
+    }
+  }
+  if (!UUID.test(credentialId)) return { ok: false, message: 'Choose a credential set.' }
+  const parsed = updateCredentialSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Check the credentials.' }
+  }
+
+  const supabase = await createClient()
+  const update: {
+    label: string
+    allowed_roles: string[]
+    host: string | null
+    port: number | null
+    notes: string | null
+    temporary: boolean
+    username_enc?: string | null
+    password_enc?: string
+  } = {
+    label: parsed.data.label,
+    allowed_roles: parsed.data.allowedRoles.filter(isRoleKey),
+    host: parsed.data.host ?? null,
+    port: parsed.data.port ?? null,
+    notes: parsed.data.notes ?? null,
+    temporary: parsed.data.temporary ?? false,
+  }
+  if (parsed.data.username !== undefined) {
+    update.username_enc = encryptField(parsed.data.username)
+  }
+  if (typeof parsed.data.password === 'string' && parsed.data.password.trim().length > 0) {
+    update.password_enc = encryptField(parsed.data.password) ?? undefined
+  }
+
+  const { data, error } = await supabase
+    .from('resource_credentials')
+    .update(update)
+    .eq('id', credentialId)
+    .select('id')
+
+  if (error) {
+    console.error('resource credential update failed:', error.code ?? 'unknown', error.message)
+    return { ok: false, message: 'Could not update the credentials. Please try again.' }
+  }
+  if (!data || data.length === 0) {
+    return { ok: false, message: 'Credential set not found or not managed by your organisation.' }
+  }
+
+  revalidatePath('/resources')
+  return { ok: true }
+}
+
+export async function deleteResourceCredentialAction(
+  credentialId: string,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const session = await getSession()
+  if (!session || session.status !== 'active') {
+    return { ok: false, message: 'Active session required.' }
+  }
+  if (!canManageResources(session)) {
+    return {
+      ok: false,
+      message: 'Only a Resources Manager, Chair, or Super Admin can remove credentials.',
+    }
+  }
+  if (!UUID.test(credentialId)) return { ok: false, message: 'Choose a credential set.' }
+
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from('resource_credentials')
+    .delete()
+    .eq('id', credentialId)
+    .select('id')
+
+  if (error) {
+    console.error('resource credential delete failed:', error.code ?? 'unknown', error.message)
+    return { ok: false, message: 'Could not remove the credential set.' }
+  }
+  if (!data || data.length === 0) {
+    return { ok: false, message: 'Credential set not found or not managed by your organisation.' }
+  }
+
+  revalidatePath('/resources')
+  return { ok: true }
 }
 
 /**

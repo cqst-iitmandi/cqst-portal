@@ -12,7 +12,7 @@ import {
 } from 'pdf-lib'
 
 import { reportPalette, toWinAnsi } from './theme'
-import { INSTITUTE, reportOrgName, type ReportDocument, type ReportTable } from './types'
+import { INSTITUTE, type ReportDocument, type ReportTable } from './types'
 
 /**
  * A4 renderer for {@link ReportDocument}.
@@ -67,6 +67,7 @@ export async function renderReportPdf(
     ink: hex(reportPalette.ink),
     inkMuted: hex(reportPalette.inkMuted),
     inkSoft: hex(reportPalette.inkSoft),
+    success: hex(reportPalette.success),
     white: rgb(1, 1, 1),
   }
 
@@ -156,7 +157,7 @@ export async function renderReportPdf(
     logoBottom = Math.min(logoBottom, headerTop - fitted.height)
   }
   if (orgLogo) {
-    const fitted = orgLogo.scaleToFit(132, 36)
+    const fitted = orgLogo.scaleToFit(184, 50)
     cursor.page.drawImage(orgLogo, {
       x: PAGE_WIDTH - MARGIN - fitted.width,
       y: headerTop - fitted.height,
@@ -168,8 +169,6 @@ export async function renderReportPdf(
   cursor.y = logoBottom - 12
   drawCentred(INSTITUTE.name, cursor.y, fonts.serifBold, 13, colours.navy)
   cursor.y -= 14
-  drawCentred(reportOrgName(doc), cursor.y, fonts.sans, 9.5, colours.ink)
-  cursor.y -= 12
   drawCentred(INSTITUTE.address, cursor.y, fonts.sans, 8, colours.inkMuted)
   cursor.y -= 10
   rule(cursor.y, colours.navy, 1.1)
@@ -269,7 +268,7 @@ export async function renderReportPdf(
     const groups = chunk(doc.signatures, 3)
     for (const group of groups) {
       const boxWidth = (CONTENT_WIDTH - 16) / 3
-      const boxHeight = 68
+      const boxHeight = 82
       ensure(boxHeight + 8)
       const top = cursor.y
       group.forEach((signature, index) => {
@@ -317,6 +316,26 @@ export async function renderReportPdf(
             boxWidth - 12,
           )
         }
+        if (signature.signature) {
+          draw(
+            'DIGITALLY SIGNED',
+            x + 6,
+            top - 72,
+            fonts.monoBold,
+            5.6,
+            colours.success,
+            boxWidth - 12,
+          )
+          draw(
+            `sig:${signature.signature}`,
+            x + 6,
+            top - 79,
+            fonts.mono,
+            5.8,
+            colours.inkMuted,
+            boxWidth - 12,
+          )
+        }
       })
       cursor.y = top - boxHeight - 10
     }
@@ -328,7 +347,7 @@ export async function renderReportPdf(
   drawTable(doc.officeUse.table, cursor, fonts, colours, ensure)
 
   if (doc.officeUse.signatures.length > 0) {
-    ensure(56)
+    ensure(72)
     const top = cursor.y
     const columnWidth = CONTENT_WIDTH / doc.officeUse.signatures.length
     doc.officeUse.signatures.forEach((signature, index) => {
@@ -359,8 +378,28 @@ export async function renderReportPdf(
           columnWidth - 20,
         )
       }
+      if (signature.signature) {
+        draw(
+          'DIGITALLY SIGNED',
+          x + 4,
+          top - 60,
+          fonts.monoBold,
+          5.4,
+          colours.success,
+          columnWidth - 20,
+        )
+        draw(
+          `sig:${signature.signature}`,
+          x + 4,
+          top - 67,
+          fonts.mono,
+          5.6,
+          colours.inkMuted,
+          columnWidth - 20,
+        )
+      }
     })
-    cursor.y = top - 58
+    cursor.y = top - 72
   }
 
   if (doc.officeUse.note) {

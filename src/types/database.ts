@@ -1155,6 +1155,23 @@ export type ResourceRow = {
   updated_at: string
 }
 
+export type ResourceCredentialRow = {
+  id: string
+  resource_id: string
+  org_id: string | null
+  label: string
+  allowed_roles: string[]
+  username_enc: string | null
+  password_enc: string | null
+  host: string | null
+  port: number | null
+  notes: string | null
+  temporary: boolean
+  created_by: string | null
+  created_at: string
+  updated_at: string
+}
+
 export type ResourceRequestRow = {
   id: string
   resource_id: string
@@ -2280,6 +2297,15 @@ export type Database = {
         Row: ResourceRow
         Insert: InsertShape<ResourceRow, 'code' | 'name' | 'category' | 'created_by'>
         Update: Partial<ResourceRow>
+        Relationships: []
+      }
+      resource_credentials: {
+        Row: ResourceCredentialRow
+        Insert: InsertShape<
+          ResourceCredentialRow,
+          'resource_id' | 'label'
+        >
+        Update: Partial<ResourceCredentialRow>
         Relationships: []
       }
       resource_requests: {

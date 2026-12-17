@@ -94,7 +94,7 @@ export function AppShell({
         Skip to content
       </a>
 
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col border-r border-line bg-surface lg:flex">
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col border-r border-line bg-surface lg:flex print:hidden">
         <div className="shrink-0 border-b border-line px-3 py-3">
           <BrandHeader
             compact
@@ -137,24 +137,26 @@ export function AppShell({
         </div>
       </aside>
 
-      <div className="lg:pl-64">
-        <Topbar
-          user={user}
-          orgCode={orgCode}
-          orgName={orgName}
-          orgs={orgs}
-          studentAssignment={studentAssignment}
-          supervision={supervision}
-          isOrgOffice={isOrgOffice}
-          isOrgChair={isOrgChair}
-          isSuperAdmin={isSuperAdmin}
-          unreadNotifications={unreadNotifications}
-          unreadChat={unreadChat}
-          onSetActiveOrg={setActiveOrgAction}
-        />
+      <div className="lg:pl-64 print:pl-0">
+        <div className="print:hidden">
+          <Topbar
+            user={user}
+            orgCode={orgCode}
+            orgName={orgName}
+            orgs={orgs}
+            studentAssignment={studentAssignment}
+            supervision={supervision}
+            isOrgOffice={isOrgOffice}
+            isOrgChair={isOrgChair}
+            isSuperAdmin={isSuperAdmin}
+            unreadNotifications={unreadNotifications}
+            unreadChat={unreadChat}
+            onSetActiveOrg={setActiveOrgAction}
+          />
+        </div>
         <main
           id="main"
-          className="mx-auto w-full max-w-[1240px] px-5 py-8 lg:px-8 lg:py-10"
+          className="mx-auto w-full max-w-[1240px] px-5 py-8 lg:px-8 lg:py-10 print:max-w-none print:p-0"
         >
           {children}
         </main>

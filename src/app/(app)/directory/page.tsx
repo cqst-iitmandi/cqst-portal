@@ -8,7 +8,7 @@ import { PersonCard, type DirectoryPerson } from '@/components/directory/person-
 import { buttonVariants } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { InlineError } from '@/components/ui/inline-error'
-import { createClient } from '@/lib/supabase/server'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
 import { pluralise } from '@/lib/utils'
 import { requirePageAccess } from '@/server/auth/guard'
@@ -94,9 +94,173 @@ export default async function DirectoryPage({
       rolesByUser.set(row.user_id, held)
     }
 
+    // Office staff always display their legal full name. Role rows are not
+    // readable for everyone through RLS, so a narrow service read adds the
+    // office marker that drives the naming rule and the office chip.
+    try {
+      const admin = createAdminClient()
+      const { data: officeRows } = await admin
+        .from('user_roles')
+        .select('user_id')
+        .eq('role_key', 'office')
+        .in('user_id', ids)
+      for (const row of officeRows ?? []) {
+        const held = rolesByUser.get(row.user_id) ?? []
+        if (!held.includes('office')) held.push('office')
+        rolesByUser.set(row.user_id, held)
+      }
+    } catch {
+      // A role lookup failure must not take the directory down.
+    }
+
     for (const held of rolesByUser.values()) {
       held.sort((a, b) => ROLES[b].rank - ROLES[a].rank)
     }
+  }
+
+  // Research group and guide: the directory view omits interior profile fields,
+  // so this narrow service read resolves group names and current advisors for
+  // the listed people only.
+  const groupsByUser = new Map<string, string>()
+  const advisorByUser = new Map<string, string>()
+  if (people.length > 0) {
+    try {
+      const admin = createAdminClient()
+      const ids = people.map((person) => person.id)
+      const today = new Date().toISOString().slice(0, 10)
+      const [{ data: profileGroups }, { data: assignments }] = await Promise.all([
+        admin.from('profiles').select('id, group_id').in('id', ids),
+        admin
+          .from('advisor_assignments')
+          .select('student_id, advisor_id')
+          .in('student_id', ids)
+          .eq('status', 'accepted')
+          .eq('is_primary', true)
+          .lte('effective_from', today)
+          .or(`effective_to.is.null,effective_to.gte.${today}`),
+      ])
+      const direct = new Map(
+        (profileGroups ?? []).map((row) => [row.id, row.group_id] as const),
+      )
+      const advisorIds = [
+        ...new Set((assignments ?? []).map((row) => row.advisor_id)),
+      ]
+      const { data: advisorProfiles } = advisorIds.length
+        ? await admin
+            .from('profiles')
+            .select('id, full_name, group_id')
+            .in('id', advisorIds)
+        : { data: [] as Array<{ id: string; full_name: string; group_id: string | null }> }
+      const advisorMap = new Map(
+        (advisorProfiles ?? []).map((row) => [row.id, row] as const),
+      )
+      const groupIds = [
+        ...new Set(
+          [
+            ...direct.values(),
+            ...(advisorProfiles ?? []).map((row) => row.group_id),
+          ].filter((value): value is string => Boolean(value)),
+        ),
+      ]
+      const { data: groups } = groupIds.length
+        ? await admin
+            .from('prof_groups')
+            .select('id, name, code')
+            .in('id', groupIds)
+        : { data: [] as Array<{ id: string; name: string; code: string | null }> }
+      const groupLabel = new Map(
+        (groups ?? []).map((group) => [
+          group.id,
+          group.code ? `${group.name} (${group.code})` : group.name,
+        ]),
+      )
+      const assignmentByStudent = new Map(
+        (assignments ?? []).map((row) => [row.student_id, row.advisor_id] as const),
+      )
+      for (const person of people) {
+        let groupId = direct.get(person.id) ?? null
+        const advisorId = assignmentByStudent.get(person.id)
+        if (advisorId) {
+          const advisor = advisorMap.get(advisorId)
+          if (advisor) {
+            advisorByUser.set(person.id, advisor.full_name)
+            if (!groupId && advisor.group_id) groupId = advisor.group_id
+          }
+        }
+        if (groupId) {
+          const label = groupLabel.get(groupId)
+          if (label) groupsByUser.set(person.id, label)
+        }
+      }
+    } catch {
+      // Group/guide enrichment is optional; the directory itself still renders.
+    }
+  }
+
+  type DirectorySectionKey = 'faculty' | 'students' | 'staff' | 'office'
+  const STUDENT_ROLE_KEYS: readonly RoleKey[] = [
+    'phd',
+    'iphd',
+    'joint_phd',
+    'mtech',
+    'mtech_coursework',
+    'msc',
+    'btech',
+    'intern',
+  ]
+  const STAFF_ROLE_KEYS: readonly RoleKey[] = ['postdoc', 'project_staff']
+  function sectionOf(roles: readonly RoleKey[]): DirectorySectionKey {
+    if (roles.includes('chair') || roles.includes('prof')) return 'faculty'
+    if (roles.some((role) => STUDENT_ROLE_KEYS.includes(role))) return 'students'
+    if (roles.some((role) => STAFF_ROLE_KEYS.includes(role))) return 'staff'
+    return 'office'
+  }
+  const SECTIONS: readonly {
+    key: DirectorySectionKey
+    title: string
+    description: string
+  }[] = [
+    {
+      key: 'faculty',
+      title: 'Faculty — Professors / FAs',
+      description: 'Chairperson and faculty advisors (FA), with their research group.',
+    },
+    {
+      key: 'students',
+      title: 'Students',
+      description: 'Scholars grouped by their research group and guide / FA.',
+    },
+    {
+      key: 'staff',
+      title: 'Research staff',
+      description: 'Postdoctoral fellows and project staff.',
+    },
+    {
+      key: 'office',
+      title: 'Office & administration',
+      description: 'Office staff, resources managers and platform administration.',
+    },
+  ]
+  const peopleBySection = new Map<DirectorySectionKey, DirectoryPerson[]>()
+  for (const person of people) {
+    const key = sectionOf(rolesByUser.get(person.id) ?? [])
+    const list = peopleBySection.get(key) ?? []
+    list.push(person)
+    peopleBySection.set(key, list)
+  }
+  const groupedByResearchGroup = (rows: readonly DirectoryPerson[]) => {
+    const groups = new Map<string, DirectoryPerson[]>()
+    for (const person of rows) {
+      const group = groupsByUser.get(person.id) ?? 'Research group not assigned'
+      const list = groups.get(group) ?? []
+      list.push(person)
+      groups.set(group, list)
+    }
+    return [...groups.entries()].sort(([a], [b]) => {
+      if (a.startsWith('Research group not assigned')) return 1
+      if (b.startsWith('Research group not assigned')) return -1
+      return a.localeCompare(b, 'en')
+    })
   }
 
   return (
@@ -161,13 +325,62 @@ export default async function DirectoryPage({
           }
         />
       ) : (
-        <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {people.map((person) => (
-            <li key={person.id} className="min-w-0">
-              <PersonCard person={person} roles={rolesByUser.get(person.id) ?? []} />
-            </li>
-          ))}
-        </ul>
+        <div className="space-y-9">
+          {SECTIONS.map((section) => {
+            const rows = peopleBySection.get(section.key)
+            if (!rows || rows.length === 0) return null
+            const grouped = section.key === 'students' || section.key === 'staff'
+            return (
+              <section key={section.key} className="space-y-4">
+                <div className="border-b border-line pb-2">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h2 className="font-display text-xl leading-tight text-ink">
+                      {section.title}
+                    </h2>
+                    <span className="font-mono text-[11px] text-ink-400">
+                      {pluralise(rows.length, 'person', 'people')}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[12px] text-ink-500">{section.description}</p>
+                </div>
+                {grouped ? (
+                  <div className="space-y-6">
+                    {groupedByResearchGroup(rows).map(([groupName, members]) => (
+                      <div key={groupName} className="space-y-2">
+                        <h3 className="text-stamp text-gold-700">{groupName}</h3>
+                        <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                          {members.map((person) => (
+                            <li key={person.id} className="min-w-0">
+                              <PersonCard
+                                person={person}
+                                roles={rolesByUser.get(person.id) ?? []}
+                                researchGroup={groupsByUser.get(person.id) ?? null}
+                                advisorName={advisorByUser.get(person.id) ?? null}
+                              />
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                    {rows.map((person) => (
+                      <li key={person.id} className="min-w-0">
+                        <PersonCard
+                          person={person}
+                          roles={rolesByUser.get(person.id) ?? []}
+                          researchGroup={groupsByUser.get(person.id) ?? null}
+                          advisorName={advisorByUser.get(person.id) ?? null}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )
+          })}
+        </div>
       )}
     </div>
   )

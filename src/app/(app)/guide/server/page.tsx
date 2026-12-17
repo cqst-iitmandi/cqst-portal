@@ -291,7 +291,10 @@ pueue log <id>`}
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-2 text-[12px] leading-relaxed text-ink-600">
-              <p>Use your own SSH account; never share a login.</p>
+              <p>
+                Use the shared role account assigned to your role; keep your work in your
+                own folder and never share the credentials outside CQST.
+              </p>
               <p>
                 Submit to <code>cpu</code> or <code>gpu</code>; one GPU job at a time, 96
                 CPU and 22 GB RAM are the hard caps.
@@ -331,14 +334,38 @@ pueue log <id>`}
       <section className="rounded-sm border border-line bg-surface p-4 text-[12px] leading-relaxed text-ink-600">
         <div className="flex flex-wrap items-center gap-2">
           <StatusStamp variant="info">Current server accounts</StatusStamp>
-          <code>cqst_prof</code> (placeholder, no key yet) and <code>cqst_student</code>{' '}
-          (in use).
+          <code>cqst_prof</code> (faculty, office, managers) and <code>cqst_student</code>{' '}
+          (scholars, postdocs, project staff) — both active; passwords are in the table
+          above.
         </div>
         <p className="mt-3">
-          Shared generic accounts are for the initial setup only. Real access should be a
-          per-person account with the person&apos;s own SSH key; the office provisions it
-          and the resources manager records it. The responsibility chair account (
-          <code>chaircqst@</code>) is chair-only and cannot guide or use a research group.
+          Shared role accounts are the current access model. The resources manager can
+          replace them with a per-person account and SSH key on request. The responsibility
+          chair account (<code>chaircqst@</code>) is chair-only and cannot guide or use a
+          research group.
+        </p>
+      </section>
+
+      <section className="rounded-sm border border-dashed border-danger/60 bg-danger-soft/20 p-4 text-[12px] leading-relaxed text-ink-600">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1 rounded-xs border border-danger/50 bg-danger-soft/30 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wide text-danger uppercase">
+            <span aria-hidden="true">✕</span>
+            <span className="line-through">Temporary</span>
+            <span>· will be removed</span>
+          </span>
+          <span className="font-medium text-ink">
+            RustDesk desktop: host ID <code>117448021</code>, password{' '}
+            <code>CQST@server12345</code>
+          </span>
+        </div>
+        <p className="mt-2">
+          ID/relay server <code>172.18.72.31</code>, key{' '}
+          <code>AhVWpOGBMuHb3gN5+QYxiiY6JO+jWjKXFT9O6G1stxI=</code>. These credentials are
+          temporary and will be removed; see{' '}
+          <Link href="/guide/server/rustdesk" className="underline underline-offset-4">
+            GUI access (RustDesk)
+          </Link>
+          .
         </p>
       </section>
     </div>

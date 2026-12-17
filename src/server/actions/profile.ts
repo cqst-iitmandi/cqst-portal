@@ -22,6 +22,7 @@ import {
   sniffAvatarMime,
 } from '@/lib/avatar'
 import { decryptField, encryptField, maskSecret } from '@/lib/secure-fields'
+import { formatEmergencyContact } from '@/lib/contact'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
 import type { Json, ProfileStatus, TablesUpdate } from '@/types/database'
@@ -250,7 +251,9 @@ export async function readOwnProfile(): Promise<OwnProfile | null> {
     contact: {
       phone: decryptField(profile.phone_enc),
       address: decryptField(profile.address_enc),
-      emergencyContact: decryptField(profile.emergency_contact_enc),
+      emergencyContact: formatEmergencyContact(
+        decryptField(profile.emergency_contact_enc),
+      ),
     },
     payment: {
       bankName: decryptField(profile.bank_name_enc),
@@ -443,7 +446,7 @@ export async function updateOwnProfile(input: unknown): Promise<ActionResult> {
 
   if (
     differs(
-      decryptField(current.emergency_contact_enc),
+      formatEmergencyContact(decryptField(current.emergency_contact_enc)),
       parsed.data.emergencyContact,
     )
   ) {

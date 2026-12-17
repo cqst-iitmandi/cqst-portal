@@ -70,7 +70,6 @@ export function ReportSheet({ doc, qrDataUrl }: ReportSheetProps) {
                   alt={reportOrgName(doc)}
                   style={styles.orgLogo}
                 />
-                <div style={styles.instituteCentre}>{reportOrgName(doc)}</div>
                 <div style={styles.formBox}>
                   <div style={styles.formBoxLabel}>Form</div>
                   <div style={styles.reference}>{doc.reference}</div>
@@ -120,9 +119,7 @@ export function ReportSheet({ doc, qrDataUrl }: ReportSheetProps) {
               {signature.detail ? (
                 <p style={styles.signatureDetail}>{signature.detail}</p>
               ) : null}
-              {signature.signature ? (
-                <p style={styles.signatureHash}>sig:{signature.signature}</p>
-              ) : null}
+              <DigitalSignatureMark code={signature.signature} />
             </div>
           ))}
         </div>
@@ -365,6 +362,16 @@ function SignatureGrid({ signatures }: { signatures: ReportSignature[] }) {
   )
 }
 
+function DigitalSignatureMark({ code }: { code?: string }) {
+  if (!code) return null
+  return (
+    <div style={styles.digitalSignature}>
+      <span style={styles.digitalSignatureBadge}>✓ Digitally signed</span>
+      <span style={styles.signatureHash}>sig:{code}</span>
+    </div>
+  )
+}
+
 function SignatureBox({ signature }: { signature: ReportSignature }) {
   return (
     <div style={styles.signatureBox}>
@@ -373,9 +380,7 @@ function SignatureBox({ signature }: { signature: ReportSignature }) {
       <div style={styles.signatureRule} />
       <p style={styles.signatureName}>{signature.name}</p>
       {signature.detail ? <p style={styles.signatureDetail}>{signature.detail}</p> : null}
-      {signature.signature ? (
-        <p style={styles.signatureHash}>sig:{signature.signature}</p>
-      ) : null}
+      <DigitalSignatureMark code={signature.signature} />
     </div>
   )
 }
@@ -425,7 +430,7 @@ const styles: Record<string, CSSProperties> = {
   fullWidth: { width: '100%', borderCollapse: 'collapse' },
   brandCell: { borderCollapse: 'collapse' },
   instituteLogo: { display: 'block', height: '58px', width: 'auto', objectFit: 'contain' },
-  orgLogo: { display: 'inline-block', height: '30px', width: 'auto', objectFit: 'contain', marginBottom: '4px' },
+  orgLogo: { display: 'block', height: '46px', width: 'auto', objectFit: 'contain', marginBottom: '6px' },
   instituteHindi: {
     fontFamily: reportFonts.sans,
     fontSize: '10px',
@@ -445,6 +450,25 @@ const styles: Record<string, CSSProperties> = {
     fontSize: '12.5px',
     fontWeight: 600,
     color: reportPalette.ink,
+  },
+  digitalSignature: {
+    marginTop: '4px',
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: '4px',
+  },
+  digitalSignatureBadge: {
+    display: 'inline-block',
+    padding: '1px 5px',
+    border: `1px solid ${reportPalette.success}`,
+    borderRadius: '2px',
+    fontFamily: reportFonts.mono,
+    fontSize: '7px',
+    fontWeight: 600,
+    letterSpacing: '0.06em',
+    textTransform: 'uppercase',
+    color: reportPalette.success,
   },
   instituteAddress: {
     marginTop: '2px',

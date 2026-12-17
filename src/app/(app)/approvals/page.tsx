@@ -16,7 +16,7 @@ import {
 } from '@/components/leave/copy'
 import { loadLeaveQueue, type QueueItem } from '@/components/leave/data'
 import { DecisionForm } from '@/components/leave/decision-form'
-import { GuidePortalQueue } from '@/components/onboarding/guide-portal-queue'
+import { GuideApprovedList, GuidePortalQueue } from '@/components/onboarding/guide-portal-queue'
 import { GUIDE_QUEUE_COPY } from '@/components/onboarding/copy'
 import { buttonVariants } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -24,7 +24,10 @@ import { StatusStamp } from '@/components/ui/stamp'
 import { hasAnyRole } from '@/lib/rbac'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
-import { loadGuideOnboardingQueue } from '@/server/queries/onboarding'
+import {
+  loadGuideOnboardingApproved,
+  loadGuideOnboardingQueue,
+} from '@/server/queries/onboarding'
 import type { SessionUser } from '@/server/auth/session'
 
 export const metadata: Metadata = {
@@ -63,6 +66,9 @@ export default async function ApprovalsPage() {
   const claimQueue = await loadClaimQueue(supabase, session)
   const guideQueue = session.roles.includes('prof')
     ? await loadGuideOnboardingQueue(session.id)
+    : []
+  const guideApproved = session.roles.includes('prof')
+    ? await loadGuideOnboardingApproved(session.id)
     : []
 
   const isChair =
@@ -220,6 +226,24 @@ export default async function ApprovalsPage() {
             </StatusStamp>
           </div>
           <GuidePortalQueue rows={guideQueue} />
+
+          <div className="mt-8 border-t border-line pt-5">
+            <div className="flex items-end justify-between gap-4">
+              <div>
+                <h3 className="font-display text-lg leading-tight text-ink">
+                  Approved by you as guide
+                </h3>
+                <p className="mt-1 max-w-2xl text-[12px] text-ink-500">
+                  Students whose onboarding application you approved. Their account is
+                  created or reviewed by the office.
+                </p>
+              </div>
+              <StatusStamp variant="approved">
+                {guideApproved.length} {guideApproved.length === 1 ? 'student' : 'students'}
+              </StatusStamp>
+            </div>
+            <GuideApprovedList rows={guideApproved} />
+          </div>
         </section>
       ) : null}
 

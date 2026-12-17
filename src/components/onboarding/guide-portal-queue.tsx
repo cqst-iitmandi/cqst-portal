@@ -10,6 +10,9 @@ import { Field } from '@/components/ui/field'
 import { Textarea } from '@/components/ui/input'
 import { affiliationLabel, roleLabel } from '@/lib/onboarding'
 import { decideOnboardingGuideInPortalAction } from '@/server/actions/onboarding'
+import { onboardingStatusLabel, onboardingStatusVariant } from './status'
+import { StatusStamp } from '@/components/ui/stamp'
+import type { OnboardingStatus } from '@/types/database'
 
 import { GUIDE_QUEUE_COPY } from './copy'
 
@@ -30,6 +33,53 @@ export interface GuideQueueItem {
  * The action re-reads the row and requires `guide_id = session.id`, so this
  * list is a convenience: it never carries authority of its own.
  */
+export interface GuideApprovedItem {
+  id: string
+  ref: string | null
+  full_name: string
+  role_key: string
+  affiliation: string
+  affiliation_other: string | null
+  joined_on: string | null
+  guide_approved_at: string
+  status: string
+}
+
+/** Students this professor already approved as guide; read-only history. */
+export function GuideApprovedList({ rows }: { rows: readonly GuideApprovedItem[] }) {
+  if (rows.length === 0) {
+    return <p className="mt-4 text-[12px] text-ink-400">No students approved as guide yet.</p>
+  }
+  return (
+    <ul className="mt-4 divide-y divide-line rounded-sm border border-line bg-surface">
+      {rows.map((row) => (
+        <li key={row.id} className="flex flex-wrap items-start justify-between gap-3 px-4 py-3">
+          <div className="min-w-0">
+            <p className="font-mono text-[11px] tracking-wide text-ink-400">
+              {row.ref ?? row.id.slice(0, 8)}
+            </p>
+            <p className="mt-0.5 truncate font-display text-base leading-snug text-ink">
+              {row.full_name}
+            </p>
+            <p className="mt-0.5 text-[12px] text-ink-500">
+              {roleLabel(row.role_key)}
+              <span aria-hidden="true" className="mx-1.5 text-ink-300">·</span>
+              {row.affiliation === 'other'
+                ? row.affiliation_other?.trim() || 'Other'
+                : affiliationLabel(row.affiliation)}
+              <span aria-hidden="true" className="mx-1.5 text-ink-300">·</span>
+              Approved as guide on {formatDay(row.guide_approved_at)}
+            </p>
+          </div>
+          <StatusStamp variant={onboardingStatusVariant(row.status as OnboardingStatus)}>
+            {onboardingStatusLabel(row.status)}
+          </StatusStamp>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 export function GuidePortalQueue({ rows }: { rows: readonly GuideQueueItem[] }) {
   if (rows.length === 0) {
     return <p className="mt-4 text-[12px] text-ink-400">{GUIDE_QUEUE_COPY.empty}</p>

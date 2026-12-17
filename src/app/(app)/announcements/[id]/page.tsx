@@ -15,6 +15,7 @@ import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { StatusStamp, type StampVariant } from '@/components/ui/stamp'
 import { orgBranding } from '@/lib/branding'
+import { PLATFORM_CHANGELOG_AUTHOR } from '@/lib/changelog'
 import { createClient } from '@/lib/supabase/server'
 import { hasAnyRole, requirePageAccess } from '@/server/auth/guard'
 import { archiveAnnouncement, publishAnnouncement } from '@/server/actions/announcements'
@@ -78,6 +79,10 @@ export default async function AnnouncementDetailPage({
   const roleTarget =
     targets?.find((target) => target.target_type === 'role')?.target_value ?? null
   const audience = audienceLabel(announcement.audience, presetFromTarget(roleTarget))
+  const authorLabel =
+    announcement.kind === 'changelog'
+      ? PLATFORM_CHANGELOG_AUTHOR
+      : (author?.full_name ?? `${org.shortName} office`)
 
   const canManage =
     announcement.created_by === session.id || hasAnyRole(session.roles, OVERSEERS)
@@ -105,7 +110,7 @@ export default async function AnnouncementDetailPage({
               {announcement.title}
             </h1>
             <p className="mt-1.5 text-[12px] text-ink-500">
-              {author?.full_name ?? `${org.shortName} office`} ·{' '}
+              {authorLabel} ·{' '}
               {announcement.published_at
                 ? announcementDate(announcement.published_at)
                 : 'Not published'}{' '}
@@ -163,9 +168,7 @@ export default async function AnnouncementDetailPage({
             <CardContent className="space-y-3">
               <div>
                 <p className="text-stamp text-ink-400">Author</p>
-                <p className="mt-1 text-[12px] text-ink-600">
-                  {author?.full_name ?? `${org.shortName} office`}
-                </p>
+                <p className="mt-1 text-[12px] text-ink-600">{authorLabel}</p>
               </div>
               <div>
                 <p className="text-stamp text-ink-400">Published</p>

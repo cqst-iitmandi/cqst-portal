@@ -1121,14 +1121,8 @@ export async function decideLeave(
       const chairs = applicantIsChair
         ? await officeRecipients()
         : await leaveStageRecipients(2, request.applicant_id)
-      // The office is notified once the guide approves a scholar request (and
-      // on time-based/emergency requests), never on the student's initial raise.
-      const guideApprovedScholar =
-        authorityRoute === 'guide_chair' && request.current_stage === 1
-      const extra =
-        request.emergency_exception || guideApprovedScholar ? await officeRecipients() : []
       await sendPortalEmail({
-        to: [...chairs, ...extra]
+        to: chairs
           .filter((recipient) => recipient.id !== session.id)
           .map((recipient) => ({
             email: recipient.email,

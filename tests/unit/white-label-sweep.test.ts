@@ -290,8 +290,7 @@ describe('source contracts — no CQST literal in generic copy', () => {
     expect(offenders).toEqual([])
   })
 
-  it('keeps the CQST-only exceptions genuinely gated', () => {
-    expect(repoFile('src/app/(app)/resources/page.tsx')).toContain('isCqstOrg')
-    expect(repoFile('src/app/(app)/resources/page.tsx')).toContain('showCqstWorkstation')
+  it('keeps resource credentials role-filtered instead of CQST-gated', () => {
+    expect(repoFile('src/app/(app)/resources/page.tsx')).toContain('resource_credentials')
   })
 })

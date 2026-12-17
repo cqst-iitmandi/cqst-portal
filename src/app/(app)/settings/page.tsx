@@ -83,7 +83,7 @@ export default async function SettingsPage() {
           </CardHeader>
           <CardContent>
             <AvatarForm
-              fullName={session.fullName}
+              fullName={session.displayName}
               avatarUrl={avatarUrl}
               canEdit={session.status === 'active'}
             />

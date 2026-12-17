@@ -42,7 +42,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   }
 
   const user = {
-    fullName: session.fullName,
+    fullName: session.displayName,
     email: session.email,
     role: session.primaryRole,
     roles: session.roles,

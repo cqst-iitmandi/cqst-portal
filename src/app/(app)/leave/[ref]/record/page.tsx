@@ -4,7 +4,6 @@ import { notFound } from 'next/navigation'
 import { ArrowLeft, Download, ShieldCheck } from 'lucide-react'
 
 import { buttonVariants } from '@/components/ui/button'
-import { BrandHeader } from '@/components/layout/brand-header'
 import { requirePageAccess } from '@/server/auth/guard'
 import { ReportSheet } from '@/server/reports/sheet'
 
@@ -60,12 +59,8 @@ export default async function LeaveRecordPrintPage({
         </div>
       </div>
 
-      {/* Print-only letterhead: the screen toolbar already labels the page, so
-          the printed copy is what actually needs the two marks and the name. */}
-      <div className="hidden print:mb-5 print:block print:border-b print:border-line print:pb-4">
-        <BrandHeader compact orgCode={bundle.orgCode} />
-      </div>
-
+      {/* The printed sheet carries its own logo letterhead in ReportSheet; no
+          extra page chrome is printed. */}
       <div className="mx-auto max-w-[880px] border border-line bg-surface print:max-w-none print:border-0">
         <ReportSheet doc={bundle.doc} qrDataUrl={bundle.qrDataUrl} />
       </div>

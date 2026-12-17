@@ -83,6 +83,42 @@ export interface GuideOnboardingQueueRow {
  * `guide_id = <the caller>` and the four columns the queue renders; the action
  * re-checks the same `guide_id` before writing.
  */
+/** Applications the signed-in guide has already approved, newest first. */
+export interface GuideApprovedListRow {
+  id: string
+  ref: string | null
+  full_name: string
+  role_key: string
+  affiliation: string
+  affiliation_other: string | null
+  joined_on: string | null
+  guide_approved_at: string
+  status: string
+}
+
+export async function loadGuideOnboardingApproved(
+  guideId: string,
+  limit = 20,
+): Promise<GuideApprovedListRow[]> {
+  const admin = createAdminClient()
+  const { data, error } = await admin
+    .from('onboarding_applications')
+    .select(
+      'id, ref, full_name, role_key, affiliation, affiliation_other, joined_on, guide_approved_at, status',
+    )
+    .eq('guide_id', guideId)
+    .not('guide_approved_at', 'is', null)
+    .order('guide_approved_at', { ascending: false })
+    .limit(limit)
+
+  if (error) {
+    console.error('guide approved onboarding read failed:', error.message)
+    return []
+  }
+
+  return (data ?? []) as GuideApprovedListRow[]
+}
+
 export async function loadGuideOnboardingQueue(
   guideId: string,
   limit = 20,

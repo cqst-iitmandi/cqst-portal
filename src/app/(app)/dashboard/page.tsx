@@ -216,7 +216,7 @@ export default async function DashboardPage({
         <div>
           <p className="text-stamp text-gold-700">{istLongDate()}</p>
           <h1 className="mt-3 font-display text-3xl leading-tight text-ink sm:text-[34px]">
-            {greeting()}, {session.fullName.split(' ')[0]}.
+            {greeting()}, {session.displayName.split(' ')[0]}.
           </h1>
           <p className="mt-2 max-w-xl text-sm leading-relaxed text-ink-500">
             {queue.length > 0

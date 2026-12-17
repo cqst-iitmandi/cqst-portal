@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import { notFound } from 'next/navigation'
 import { ShieldAlert, ShieldCheck, ShieldQuestion } from 'lucide-react'
 
-import { formatMoment, STATUS_LABELS, statusVariant } from '@/components/leave/copy'
+import { formatMoment, leaveTypeLabel, STATUS_LABELS, statusVariant } from '@/components/leave/copy'
 import { BrandHeader } from '@/components/layout/brand-header'
 import { StatusStamp } from '@/components/ui/stamp'
 import { sha256Hex } from '@/lib/crypto'
@@ -28,6 +28,12 @@ interface VerifyRequestRow {
   ref: string | null
   applicant_id: string
   status: LeaveStatus
+  leave_type: string
+  starts_on: string
+  ends_on: string
+  total_days: number
+  half_day_start: boolean | null
+  half_day_end: boolean | null
   decided_at: string | null
 }
 
@@ -139,27 +145,6 @@ function recomputeApprovalChain(
 }
 
 /**
- * Applicant initials only.
- *
- * A verifier needs a weak human signal that the record belongs to the person
- * they think it does. Initials give that without publishing a name, roll
- * number, email address or any other identifier.
- */
-function initialsOf(fullName: string | null | undefined): string {
-  if (!fullName) return '—'
-  const parts = fullName.trim().split(/\s+/).filter(Boolean)
-  if (parts.length === 0) return '—'
-  if (parts.length === 1) {
-    return (parts[0] ?? '').slice(0, 2).toUpperCase()
-  }
-  return parts
-    .slice(0, 3)
-    .map((part) => part.charAt(0))
-    .join('')
-    .toUpperCase()
-}
-
-/**
  * Public minimal hash verifier (`PLAN §4.1.7`).
  *
  * Looked up by the unguessable `leave_requests.public_token`. Intentionally
@@ -182,7 +167,9 @@ export default async function PublicVerifyLeavePage({
 
   const { data: requestRows } = await admin
     .from('leave_requests')
-    .select('id, ref, applicant_id, status, decided_at')
+    .select(
+      'id, ref, applicant_id, status, leave_type, starts_on, ends_on, total_days, half_day_start, half_day_end, decided_at',
+    )
     .eq('public_token', value)
     .limit(1)
     .overrideTypes<VerifyRequestRow[], { merge: false }>()
@@ -201,15 +188,33 @@ export default async function PublicVerifyLeavePage({
       .overrideTypes<ApprovalChainRow[], { merge: false }>(),
     admin
       .from('profiles')
-      .select('full_name')
+      .select('full_name, role_title, department, roll_number')
       .eq('id', record.applicant_id)
       .maybeSingle(),
   ])
+
+  const approverIds = [
+    ...new Set((approvalRows ?? []).map((row) => row.approver_id)),
+  ]
+  const { data: approverProfiles } = approverIds.length
+    ? await admin.from('profiles').select('id, full_name, role_title').in('id', approverIds)
+    : { data: [] as Array<{ id: string; full_name: string; role_title: string | null }> }
+  const approverName = new Map(
+    (approverProfiles ?? []).map((row) => [row.id, row.full_name]),
+  )
 
   const verification = recomputeApprovalChain(
     approvalRows ?? [],
     h?.trim() || undefined,
   )
+  const dateRange =
+    record.starts_on === record.ends_on
+      ? record.starts_on
+      : `${record.starts_on} to ${record.ends_on}`
+  const halfDayNotes = [
+    record.half_day_start ? 'half-day at start' : null,
+    record.half_day_end ? 'half-day at end' : null,
+  ].filter((note): note is string => note !== null)
 
   return (
     <div className="min-h-dvh bg-paper px-4 py-12 text-ink">
@@ -257,19 +262,60 @@ export default async function PublicVerifyLeavePage({
 
         <dl className="divide-y divide-line rounded-xs border border-line text-[13px]">
           <VerifyRow label="Reference" value={record.ref ?? '—'} mono />
+          <VerifyRow label="Applicant name" value={applicant?.full_name ?? '—'} />
+          {applicant?.role_title || applicant?.department ? (
+            <VerifyRow
+              label="Designation"
+              value={[applicant.role_title, applicant.department].filter(Boolean).join(', ')}
+            />
+          ) : null}
+          {applicant?.roll_number ? (
+            <VerifyRow label="Roll number" value={applicant.roll_number} mono />
+          ) : null}
+          <VerifyRow label="Leave type" value={leaveTypeLabel(record.leave_type as never)} />
+          <VerifyRow label="Dates" value={dateRange} mono />
+          <VerifyRow
+            label="Days"
+            value={`${Number(record.total_days)}${halfDayNotes.length ? ` (${halfDayNotes.join(', ')})` : ''}`}
+          />
           <VerifyRow label="Status" value={STATUS_LABELS[record.status]} />
           <VerifyRow
             label="Decision date"
             value={record.decided_at ? formatMoment(record.decided_at) : 'Not decided'}
             mono
           />
-          <VerifyRow label="Applicant initials" value={initialsOf(applicant?.full_name)} mono />
         </dl>
 
+        {(approvalRows ?? []).length > 0 ? (
+          <section className="space-y-2">
+            <h2 className="font-display text-base text-ink">Approval trail</h2>
+            <ul className="divide-y divide-line rounded-xs border border-line text-[12px]">
+              {(approvalRows ?? []).map((row) => (
+                <li key={row.id} className="space-y-1 px-4 py-3">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="font-medium text-ink">
+                      Stage {row.stage} · {approverName.get(row.approver_id) ?? 'Approver'}
+                    </span>
+                    <span className="font-mono text-[11px] text-ink-500">
+                      {row.decision.toUpperCase()}
+                    </span>
+                  </div>
+                  <p className="font-mono text-[11px] text-ink-400">
+                    {formatMoment(row.decided_at)}
+                  </p>
+                  <p className="inline-flex items-center gap-1.5 rounded-xs border border-success/40 bg-success-soft/40 px-1.5 py-0.5 font-mono text-[10px] text-success">
+                    ✓ Digitally signed · sig:{row.signature_hash.slice(0, 12)}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+
         <p className="text-[11px] leading-relaxed text-ink-400">
-          For privacy, this public verification endpoint displays only the reference,
-          status, decision date, applicant initials and cryptographic chain integrity —
-          no personal, medical or document details are exposed.
+          This verification page shows the applicant name, leave particulars and the
+          cryptographic approval chain with each approver&apos;s digital signature code.
+          Medical reason, destination and attachments are not shown.
         </p>
       </main>
     </div>

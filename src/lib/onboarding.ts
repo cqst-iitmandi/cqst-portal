@@ -122,6 +122,9 @@ export function hasResearcherProfile(role: string): boolean {
   return (RESEARCHER_ROLE_VALUES as readonly string[]).includes(role)
 }
 
+/** Canonical `profiles.department` value for the centre, kept in sync everywhere. */
+export const CQST_DEPARTMENT = 'CQST — Centre for Quantum Science and Technologies'
+
 export function roleLabel(role: string): string {
   return ALL_ROLE_OPTIONS.find((option) => option.roleKey === role)?.label ?? role
 }

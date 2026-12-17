@@ -2,12 +2,13 @@ import 'server-only'
 
 import { env } from '@/lib/env'
 import { escapeHtml } from '@/lib/escape-html'
-import { roleLabel } from '@/lib/onboarding'
+import { CQST_DEPARTMENT, roleLabel } from '@/lib/onboarding'
 import { createAdminClient } from '@/lib/supabase/server'
 import { getEmailProvider } from '@/server/email'
 import { normalizeActionLink } from '@/server/email/action-link'
 import { brandedEmail } from '@/server/email/brand'
 import { portalAccessText } from '@/server/email/access-hint'
+import { emergencyContactText } from '@/lib/contact'
 import { encryptField } from '@/lib/secure-fields'
 import { copyPhotoToAvatars } from '@/server/services/onboarding-photo'
 import { generateTemporaryPassword } from '@/server/services/temp-password'
@@ -67,16 +68,12 @@ export async function autoApproveProjectStaffApplication(
     }
     if (!orgId) throw new Error('CQST org is missing')
 
-    const emergency =
-      row.emergency_name || row.emergency_relation || row.emergency_phone
-        ? encryptField(
-            JSON.stringify({
-              name: row.emergency_name,
-              relation: row.emergency_relation,
-              phone: row.emergency_phone,
-            }),
-          )
-        : null
+    const emergencyText = emergencyContactText(
+      row.emergency_name,
+      row.emergency_relation,
+      row.emergency_phone,
+    )
+    const emergency = emergencyText ? encryptField(emergencyText) : null
 
     const { error: profileError } = await admin.from('profiles').insert({
       id: userId,
@@ -88,7 +85,7 @@ export async function autoApproveProjectStaffApplication(
       address_enc: row.current_residence ? encryptField(row.current_residence) : null,
       emergency_contact_enc: emergency,
       role_title: roleLabel(row.role_key),
-      department: 'CQST',
+      department: CQST_DEPARTMENT,
       affiliation: row.affiliation,
       affiliation_other: row.affiliation_other,
       org_id: orgId,
@@ -329,7 +326,7 @@ export async function autoApproveFacultyApplication(
         employee_id: row.employee_id,
         academic_rank: row.academic_rank,
         role_title: 'Professor / Faculty Advisor',
-        department: 'CQST',
+        department: CQST_DEPARTMENT,
         affiliation: row.affiliation,
         affiliation_other: row.affiliation_other,
         org_id: orgId,

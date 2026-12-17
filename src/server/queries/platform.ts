@@ -1,6 +1,7 @@
 import 'server-only'
 
 import { createClient } from '@/lib/supabase/server'
+import { PLATFORM_CHANGELOG_AUTHOR } from '@/lib/changelog'
 import type { OrgKind } from '@/types/database'
 
 /**
@@ -181,23 +182,6 @@ export async function listRecentChangelogs(limit = 12): Promise<PlatformChangelo
 
   if (error || !data) return []
 
-  const authorIds = [
-    ...new Set(
-      data
-        .map((row) => row.created_by)
-        .filter((id): id is string => typeof id === 'string' && id.length > 0),
-    ),
-  ]
-
-  let names = new Map<string, string>()
-  if (authorIds.length > 0) {
-    const { data: people } = await supabase
-      .from('profiles')
-      .select('id, full_name')
-      .in('id', authorIds)
-    names = namesById(people ?? [])
-  }
-
   return data.map((row) => ({
     id: row.id,
     slug: row.slug,
@@ -206,7 +190,7 @@ export async function listRecentChangelogs(limit = 12): Promise<PlatformChangelo
     status: row.status,
     publishedAt: row.published_at,
     createdAt: row.created_at,
-    authorName: names.get(row.created_by) ?? null,
+    authorName: PLATFORM_CHANGELOG_AUTHOR,
   }))
 }
 

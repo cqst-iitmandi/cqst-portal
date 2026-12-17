@@ -11,6 +11,7 @@ import { CircuitRule } from '@/components/ui/circuit-rule'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusStamp } from '@/components/ui/stamp'
 import { orgBranding } from '@/lib/branding'
+import { PLATFORM_CHANGELOG_AUTHOR } from '@/lib/changelog'
 import { createClient } from '@/lib/supabase/server'
 import { hasAnyRole, requirePageAccess } from '@/server/auth/guard'
 import { publishAnnouncement } from '@/server/actions/announcements'
@@ -181,7 +182,11 @@ export default async function AnnouncementsPage({
             <AnnouncementRow
               key={item.id}
               item={item}
-              author={authorName(item.created_by)}
+              author={
+                item.kind === 'changelog'
+                  ? PLATFORM_CHANGELOG_AUTHOR
+                  : authorName(item.created_by)
+              }
               last={index === items.length - 1}
             />
           ))}

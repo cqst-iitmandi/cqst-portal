@@ -28,7 +28,7 @@ export const metadata: Metadata = {
 
 /** Only the list columns; the detail page reads the rest. */
 const LIST_COLUMNS =
-  'id, ref, status, full_name, institute_email, role_key, email_verified_at, guide_id, created_at' as const
+  'id, ref, status, full_name, institute_email, role_key, email_verified_at, guide_id, guide_approved_at, created_at' as const
 
 function first(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value
@@ -298,6 +298,11 @@ export default async function AdminOnboardingPage({
                   </td>
                   <td className="px-4 py-3 text-[12px] text-ink-600">
                     {row.guide_id ? (guideName.get(row.guide_id) ?? '—') : '—'}
+                    {row.guide_approved_at ? (
+                      <p className="mt-0.5 text-[11px] text-success">
+                        Approved by guide · {formatDay(row.guide_approved_at)}
+                      </p>
+                    ) : null}
                   </td>
                   <td className="px-4 py-3 text-[12px] whitespace-nowrap text-ink-500">
                     {formatDay(row.created_at)}

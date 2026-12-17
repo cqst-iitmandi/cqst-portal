@@ -1097,22 +1097,22 @@ export interface RecipientPlan {
 }
 
 const RECIPIENT_PLANS: Readonly<Record<string, RecipientPlan>> = {
-  // The office is not copied on the scholar's initial submission: it is told
-  // only after the guide approves and the request advances to the chair/office
-  // stage (leave.approval). Faculty stage-1 requests still reach the office
-  // because the explicit recipient list addresses the office seat directly.
+  // Routine workflow copies are addressed to the person who must act; the
+  // office and chair are not copied on every stage. Explicit recipient lists in
+  // the actions address the seats that genuinely need the mail, which keeps the
+  // office's mailbox limited to the work waiting on it.
   'leave.submitted': { to: ['guide'], cc: [], bcc: [] },
-  'leave.approval': { to: ['office_seat'], cc: ['chair_seat'], bcc: [] },
-  'leave.decision': { to: ['applicant'], cc: ['guide', 'office_seat'], bcc: [] },
-  'claim.submitted': { to: ['guide'], cc: ['office_seat'], bcc: [] },
-  'claim.approval': { to: ['chair_seat'], cc: ['office_seat'], bcc: [] },
+  'leave.approval': { to: ['office_seat'], cc: [], bcc: [] },
+  'leave.decision': { to: ['applicant'], cc: [], bcc: [] },
+  'claim.submitted': { to: ['guide'], cc: [], bcc: [] },
+  'claim.approval': { to: ['chair_seat'], cc: [], bcc: [] },
   'claim.decision': { to: ['applicant'], cc: ['guide', 'chair_seat'], bcc: [] },
   'booking.requested': { to: ['office_seat'], cc: ['guide'], bcc: [] },
-  'booking.decision': { to: ['requester'], cc: ['office_seat'], bcc: [] },
+  'booking.decision': { to: ['requester'], cc: [], bcc: [] },
   'meeting.invite': { to: ['invitees'], cc: ['chair_seat'], bcc: [] },
-  'meeting.committee': { to: ['committee'], cc: ['office_seat'], bcc: [] },
+  'meeting.committee': { to: ['committee'], cc: [], bcc: [] },
   'announcement.published': { to: ['group'], cc: [], bcc: ['group'] },
-  'onboarding.decision': { to: ['applicant'], cc: ['office_seat'], bcc: [] },
+  'onboarding.decision': { to: ['applicant'], cc: [], bcc: [] },
   'security.seat-change': {
     to: ['affected'],
     cc: ['chair_seat', 'office_seat'],
@@ -1131,15 +1131,15 @@ const RECIPIENT_PLANS: Readonly<Record<string, RecipientPlan>> = {
   'freeze.warning': { to: ['affected'], cc: ['chair_seat'], bcc: [] },
   'minutes.decision': {
     to: ['applicant', 'guide', 'committee'],
-    cc: ['office_seat'],
+    cc: [],
     bcc: ['external'],
   },
   'task.ta-allocation': {
     to: ['applicant', 'guide', 'incharge'],
-    cc: ['office_seat'],
+    cc: [],
     bcc: [],
   },
-  'system.bug-report': { to: ['super_admin'], cc: ['office_seat'], bcc: [] },
+  'system.bug-report': { to: ['super_admin'], cc: [], bcc: [] },
 }
 
 const EMPTY_PLAN: RecipientPlan = { to: [], cc: [], bcc: [] }

@@ -8,6 +8,7 @@ import {
   type StudentAssignments,
 } from '@/lib/access'
 import { requiresMfa } from '@/lib/authority'
+import { resolveDisplayName } from '@/lib/display-name'
 import { getActiveOrg, listMyOrgs } from '@/lib/org'
 import { isRoleKey, ROLES, type RoleKey } from '@/lib/rbac'
 import { cacheKey, cachedJson } from '@/server/cache'
@@ -45,7 +46,10 @@ export interface SessionOrg {
 export interface SessionUser {
   id: string
   email: string
+  /** Legal full name; used on records and official documents. */
   fullName: string
+  /** Name shown in chrome and the generic UI; office accounts use the full name. */
+  displayName: string
   /** `profiles.avatar_path`; the layout turns it into a public URL. */
   avatarPath: string | null
   status: ProfileStatus
@@ -117,7 +121,7 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
   ] = await Promise.all([
     supabase
       .from('profiles')
-      .select('full_name, email, avatar_path, status, tenure_end')
+      .select('full_name, display_name, email, avatar_path, status, tenure_end')
       .eq('id', user.id)
       .maybeSingle(),
     supabase.from('user_roles').select('role_key, expires_at').eq('user_id', user.id),
@@ -150,7 +154,7 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
       const admin = createAdminClient()
       const { data: adminProfile } = await admin
         .from('profiles')
-        .select('full_name, email, avatar_path, status, tenure_end')
+        .select('full_name, display_name, email, avatar_path, status, tenure_end')
         .eq('id', user.id)
         .maybeSingle()
       resolvedProfile = adminProfile
@@ -298,6 +302,11 @@ export const getSession = cache(async (): Promise<SessionUser | null> => {
     id: user.id,
     email: resolvedProfile.email,
     fullName: resolvedProfile.full_name,
+    displayName: resolveDisplayName(
+      resolvedProfile.full_name,
+      resolvedProfile.display_name,
+      { roles, isOffice: activeRoles?.office ?? false },
+    ),
     avatarPath: resolvedProfile.avatar_path ?? null,
     status: resolvedProfile.status,
     roles,

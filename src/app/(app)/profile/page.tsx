@@ -65,6 +65,7 @@ export default async function ProfilePage() {
       <ProfileSummary
         profile={profile}
         roleLabel={session.roleLabel}
+        shownName={session.displayName}
         avatarUrl={avatarPublicUrl(env.supabaseUrl, profile.avatarPath) ?? null}
       />
 

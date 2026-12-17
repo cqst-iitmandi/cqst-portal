@@ -1,6 +1,7 @@
 import { Badge } from '@/components/ui/badge'
 import { Avatar } from '@/components/ui/avatar'
 import { avatarPublicUrl } from '@/lib/avatar'
+import { resolveDisplayName } from '@/lib/display-name'
 import { env } from '@/lib/env'
 import { roleLabel, type RoleKey } from '@/lib/rbac'
 
@@ -35,25 +36,67 @@ const SHORT_ROLE: Record<RoleKey, string> = {
 export interface PersonCardProps {
   person: DirectoryPerson
   roles: readonly RoleKey[]
+  /** Research group resolved from profiles.group_id / the guide's group. */
+  researchGroup?: string | null
+  /** Current accepted primary guide or project lead, when one is recorded. */
+  advisorName?: string | null
 }
 
-/** One directory entry: name, post, department, role keys and email. */
-export function PersonCard({ person, roles }: PersonCardProps) {
+/** One directory entry: name, post, department, group, role keys and email. */
+export function PersonCard({
+  person,
+  roles,
+  researchGroup,
+  advisorName,
+}: PersonCardProps) {
   const avatarUrl = avatarPublicUrl(env.supabaseUrl, person.avatar_path)
+  const name = resolveDisplayName(person.full_name, person.display_name, { roles })
+  const isProfessor = roles.includes('prof')
+  const isChair = roles.includes('chair')
+  const isStudent = roles.some((role) =>
+    [
+      'phd',
+      'iphd',
+      'joint_phd',
+      'mtech',
+      'mtech_coursework',
+      'msc',
+      'btech',
+      'intern',
+      'postdoc',
+      'project_staff',
+    ].includes(role),
+  )
+  const designation = isProfessor
+    ? 'Professor / FA'
+    : isChair
+      ? 'Chairperson'
+      : (person.role_title ?? 'Member')
 
   return (
     <article className="hairline flex h-full flex-col rounded-sm bg-surface p-4">
       <div className="flex items-start gap-3">
-        <Avatar name={person.full_name} src={avatarUrl} size="lg" />
+        <Avatar name={name} src={avatarUrl} size="lg" />
         <div className="min-w-0">
           <h2 className="truncate font-display text-[15px] leading-snug text-ink">
-            {person.full_name}
+            {name}
           </h2>
-          <p className="mt-0.5 truncate text-[12px] text-ink-500">
-            {person.role_title ?? 'Member'}
-          </p>
+          <p className="mt-0.5 truncate text-[12px] text-ink-500">{designation}</p>
+          {person.role_title && person.role_title !== designation ? (
+            <p className="truncate text-[11px] text-ink-400">{person.role_title}</p>
+          ) : null}
           {person.department ? (
             <p className="truncate text-[11px] text-ink-400">{person.department}</p>
+          ) : null}
+          {researchGroup ? (
+            <p className="mt-1 truncate text-[11px] text-ink-500">
+              <span className="text-ink-400">Research group:</span> {researchGroup}
+            </p>
+          ) : null}
+          {isStudent && advisorName ? (
+            <p className="truncate text-[11px] text-ink-500">
+              <span className="text-ink-400">Guide / FA:</span> {advisorName}
+            </p>
           ) : null}
         </div>
       </div>

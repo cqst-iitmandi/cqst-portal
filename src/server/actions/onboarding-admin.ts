@@ -4,7 +4,6 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 
 import { canCreateRole } from '@/components/admin/permissions'
-import { affiliationText } from '@/components/onboarding/admin-copy'
 import { env } from '@/lib/env'
 import { escapeHtml } from '@/lib/escape-html'
 import {
@@ -15,6 +14,8 @@ import {
   roleLabel,
 } from '@/lib/onboarding'
 import { isPrivileged, isRoleKey } from '@/lib/rbac'
+import { CQST_DEPARTMENT } from '@/lib/onboarding'
+import { emergencyContactText } from '@/lib/contact'
 import { encryptField } from '@/lib/secure-fields'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { canManageOrg } from '@/server/auth/authority'
@@ -255,14 +256,12 @@ async function hasLiveProfRole(
 }
 
 function emergencyCiphertext(row: OnboardingApplicationRow): string | null {
-  if (!row.emergency_name && !row.emergency_relation && !row.emergency_phone) return null
-  return encryptField(
-    JSON.stringify({
-      name: row.emergency_name,
-      relation: row.emergency_relation,
-      phone: row.emergency_phone,
-    }),
+  const text = emergencyContactText(
+    row.emergency_name,
+    row.emergency_relation,
+    row.emergency_phone,
   )
+  return text ? encryptField(text) : null
 }
 
 const SERVER_RESOURCE = /server|linux|compute|gpu|nas|storage|ssh/i
@@ -749,7 +748,7 @@ export async function approveOnboardingApplication(
       full_name: row.full_name,
       personal_email: row.personal_email,
       role_title: roleLabel(row.role_key),
-      department: affiliationText(row.affiliation, row.affiliation_other),
+      department: CQST_DEPARTMENT,
       roll_number: row.roll_number,
       employee_id: row.employee_id,
       academic_rank: row.academic_rank,

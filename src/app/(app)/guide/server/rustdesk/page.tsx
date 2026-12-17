@@ -68,7 +68,7 @@ export default async function RustdeskGuidePage() {
       <GuideSection
         id="request"
         title="How to request GUI access"
-        description="The resources manager holds the whitelist and the host credentials. This page deliberately does not publish them."
+        description="The resources manager holds the whitelist. Temporary host credentials are shown below until they are removed."
       >
         <GuideSteps>
           <li>
@@ -106,10 +106,53 @@ export default async function RustdeskGuidePage() {
         </GuideNote>
 
         <p className="text-[12px] leading-relaxed text-ink-600">
-          Passwords are never repeated on this page. The same rule applies to the SSH
-          credentials: the <strong>Server &amp; HPC</strong> overview is the only place
-          the portal shows a credential, and only to the roles allowed to use it.
+          SSH credentials live in the <strong>Server &amp; HPC</strong> overview and in the
+          Resources page, shown only to the roles allowed to use them. The RustDesk
+          credentials below are temporary and will be removed once the desktop access
+          transition is complete.
         </p>
+      </GuideSection>
+
+      <GuideSection
+        id="temporary-credentials"
+        title="Temporary RustDesk credentials"
+        description="Shown for the current transition only. Do not post them outside CQST."
+      >
+        <div className="rounded-sm border border-dashed border-danger/60 bg-danger-soft/20 p-4">
+          <p className="flex flex-wrap items-center gap-2 text-[12px] font-medium text-ink">
+            <span className="inline-flex items-center gap-1 rounded-xs border border-danger/50 bg-danger-soft/30 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wide text-danger uppercase">
+              <span aria-hidden="true">✕</span>
+              <span className="line-through">Temporary</span>
+              <span>· will be removed</span>
+            </span>
+          </p>
+          <div className="mt-3 overflow-hidden rounded-sm border border-line bg-surface">
+            <table className="w-full text-left text-[12px]">
+              <tbody className="divide-y divide-line">
+                {[
+                  ['ID server', '172.18.72.31'],
+                  ['Relay server', '172.18.72.31'],
+                  ['API server', '(blank)'],
+                  ['Key', 'AhVWpOGBMuHb3gN5+QYxiiY6JO+jWjKXFT9O6G1stxI='],
+                  ['Remote host ID', '117448021'],
+                  ['Host access password', 'CQST@server12345'],
+                  ['Service ports', '21115–21119 (campus network)'],
+                ].map(([label, value]) => (
+                  <tr key={label}>
+                    <th scope="row" className="w-48 px-3 py-2 font-medium text-ink-500">
+                      {label}
+                    </th>
+                    <td className="px-3 py-2 font-mono break-all text-ink">{value}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-3 text-[12px] leading-relaxed text-ink-600">
+            One person at a time on the physical desktop, announced in the CQST group,
+            disconnected the moment you finish.
+          </p>
+        </div>
       </GuideSection>
 
       <GuideSection

@@ -455,18 +455,18 @@ describe('unsubscribe rules', () => {
 })
 
 describe('recipient plan (To / CC / BCC)', () => {
-  it('sends a scholar decision to the applicant, CC guide and office', () => {
+  it('sends a scholar decision to the applicant only', () => {
     expect(recipientPlanFor('leave.decision')).toEqual({
       to: ['applicant'],
-      cc: ['guide', 'office_seat'],
+      cc: [],
       bcc: [],
     })
   })
 
-  it('routes the guide recommendation to the office, CC chair', () => {
+  it('routes the guide recommendation to the office without a chair copy', () => {
     expect(recipientPlanFor('leave.approval')).toEqual({
       to: ['office_seat'],
-      cc: ['chair_seat'],
+      cc: [],
       bcc: [],
     })
   })
@@ -501,8 +501,8 @@ describe('recipient plan (To / CC / BCC)', () => {
     // The office/chair seats are stable authorities; a guide, applicant or
     // invitee is known only to the call site and is never guessed (audit 06 G4).
     expect(resolvableCcRoles('leave.submitted')).toEqual([])
-    expect(resolvableCcRoles('leave.approval')).toEqual(['chair_seat'])
-    expect(resolvableCcRoles('leave.decision')).toEqual(['office_seat'])
+    expect(resolvableCcRoles('leave.approval')).toEqual([])
+    expect(resolvableCcRoles('leave.decision')).toEqual([])
     expect(resolvableCcRoles('claim.decision')).toEqual(['chair_seat'])
     expect(resolvableCcRoles('announcement.published')).toEqual([])
     expect(resolvableCcRoles('system.generic')).toEqual([])
