@@ -95,9 +95,7 @@ export function EmailShell({
   portalUrl = PORTAL_URL,
 }: EmailShellProps) {
   const org = emailOrgBrand(orgCode)
-  // "<short> Portal", or just the label when no org is known (the neutral
-  // fallback must not read "Portal Portal").
-  const portalLabel = org.code ? `${org.shortName} Portal` : org.shortName
+  const portalLabel = org.shortName
   return (
     <html lang="en">
       {/* eslint-disable-next-line @next/next/no-head-element -- an email document needs a real <head>, not next/head */}
@@ -374,7 +372,7 @@ export function EmailShell({
                             color: emailPalette.inkSoft,
                           }}
                         >
-                          This is an automated message from the {portalLabel}. Do
+                          This is an automated message from {portalLabel}. Do
                           not reply with medical details.
                         </p>
                         {reference ? (

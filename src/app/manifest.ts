@@ -7,7 +7,7 @@ import { appDisplayName, appShortName } from '@/lib/branding'
  *
  * A manifest is a document-level file: it cannot know which org the visitor
  * will sign in to, so it carries the **deployment** identity from
- * `NEXT_PUBLIC_APP_NAME` (falling back to "CQST Portal" for the CQST
+ * `NEXT_PUBLIC_APP_NAME` (falling back to "CQST" for the CQST
  * deployment). White-label deployments must set that variable; the
  * signed-in chrome takes the active org from the session instead.
  *

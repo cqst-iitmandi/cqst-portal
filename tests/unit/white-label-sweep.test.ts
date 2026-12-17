@@ -59,10 +59,10 @@ describe('transactional email subjects carry the org tag', () => {
   it('uses the org code when one is known', () => {
     expect(emailSubjects.invitation('CQST')).toContain('[CQST]')
     expect(emailSubjects.passwordReset('SCEE')).toBe(
-      '[SCEE] Reset your SCEE Portal password',
+      '[SCEE] Reset your SCEE password',
     )
     expect(emailSubjects.accountCreated('SCEE')).toBe(
-      '[SCEE] Your SCEE Portal account and first sign-in',
+      '[SCEE] Your SCEE account and first sign-in',
     )
     expect(emailSubjects.eventReminder('Seminar', 'SCEE')).toBe(
       '[SCEE] Reminder: Seminar',
@@ -77,7 +77,7 @@ describe('transactional email subjects carry the org tag', () => {
       emailSubjects.eventReminder('Seminar', null),
     ]) {
       expect(subject).not.toContain('CQST')
-      expect(subject).toContain('[Portal]')
+      expect(subject).toContain('[IIT Mandi]')
     }
   })
 })
@@ -180,11 +180,11 @@ describe('templates render another org without a CQST leak', () => {
     })
   }
 
-  it('falls back to the neutral Portal wordmark', () => {
+  it('falls back to the neutral IIT Mandi wordmark', () => {
     const { html } = renderEmailNow(
       createElement(InvitationEmail, { ...invitation, orgCode: null }),
     )
-    expect(html).toContain('invited you to the Portal')
+    expect(html).toContain('invited you to IIT Mandi')
     expect(html).not.toContain('CQST')
   })
 })

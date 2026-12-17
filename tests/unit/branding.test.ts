@@ -79,12 +79,12 @@ describe('orgBranding — the registered CQST mark', () => {
 })
 
 describe('orgBranding — no default tenant', () => {
-  it('falls back to the neutral Portal wordmark, not CQST', () => {
+  it('falls back to the neutral IIT Mandi wordmark, not CQST', () => {
     for (const input of [undefined, null, '', '   '] as const) {
       const brand = orgBranding(input)
       expect(brand.code).toBe('')
-      expect(brand.name).toBe('Portal')
-      expect(brand.shortName).toBe('Portal')
+      expect(brand.name).toBe('IIT Mandi')
+      expect(brand.shortName).toBe('IIT Mandi')
       expect(brand.logo).toBeNull()
       expect(JSON.stringify(brand)).not.toContain('CQST')
       expect(JSON.stringify(brand)).not.toContain(CQST_NAME)
@@ -156,18 +156,16 @@ describe('orgDisplayName', () => {
   })
 
   it('omits empty parentheses when no code is known', () => {
-    expect(orgDisplayName()).toBe('Portal')
+    expect(orgDisplayName()).toBe('IIT Mandi')
     expect(orgDisplayName({ name: 'School of Computing' })).toBe('School of Computing')
   })
 })
 
 describe('orgPortalLabel', () => {
-  it('reads "<short> Portal" for an org and the bare label for the fallback', () => {
-    expect(orgPortalLabel('CQST')).toBe('CQST Portal')
-    expect(orgPortalLabel({ code: 'SCEE', name: 'School of Computing' })).toBe(
-      'SCEE Portal',
-    )
-    expect(orgPortalLabel()).toBe('Portal')
+  it('uses the short org name without a Portal suffix', () => {
+    expect(orgPortalLabel('CQST')).toBe('CQST')
+    expect(orgPortalLabel({ code: 'SCEE', name: 'School of Computing' })).toBe('SCEE')
+    expect(orgPortalLabel()).toBe('IIT Mandi')
   })
 })
 
@@ -252,8 +250,9 @@ describe('brandMark — deployment fallback only when no org is known', () => {
 })
 
 describe('deployment name', () => {
-  it('defaults to the CQST Portal wordmark when none is configured', () => {
+  it('defaults to the CQST wordmark when none is configured', () => {
     vi.stubEnv('NEXT_PUBLIC_APP_NAME', '')
+    expect(appDisplayName()).toBe('CQST')
     expect(appDisplayName()).toBe(APP_NAME_FALLBACK)
     expect(appShortName()).toBe('CQST')
   })

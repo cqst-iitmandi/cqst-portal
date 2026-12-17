@@ -159,12 +159,9 @@ export function BrandHeader({
 }: BrandHeaderProps) {
   const org = orgBranding({ code: orgCode, name: orgName, logoPath: orgLogoPath })
   const mark = compact ? compactMark(org) : brandMark(org)
-  // The wordmark already says the short name, so the full-name line is only
-  // worth a row when it adds something (a real mark, or a longer legal name).
-  const showNameLine = mark !== null || org.name !== org.shortName
-  // "<short> Portal" only describes an actual org; a deployment wordmark or a
-  // bare code does not need the suffix.
-  const portalLabel = org.code ? `${org.shortName} Portal` : null
+  // Branding is logo-only when the org has a mark: no "<name> Portal" line and
+  // no title under the mark. A text-only org still needs its wordmark.
+  const showNameLine = mark === null && org.name !== org.shortName
 
   // Dashboard rail / mobile drawer: the active centre is the primary brand
   // (this is the CQST portal) and IIT Mandi is the secondary institutional line.
@@ -214,27 +211,6 @@ export function BrandHeader({
             ) : (
               <TextWordmark org={org} className="text-[15px]" />
             )}
-            <div className="min-w-0">
-              {org.website ? (
-                <a
-                  href={org.website}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="rounded-xs font-display text-[13px] leading-tight font-semibold text-ink hover:text-gold-700"
-                >
-                  {org.name}
-                </a>
-              ) : (
-                <p className="font-display text-[13px] leading-tight font-semibold text-ink">
-                  {org.name}
-                </p>
-              )}
-              {portalLabel ? (
-                <p className="mt-0.5 font-mono text-[8px] leading-none font-medium tracking-[0.12em] whitespace-nowrap text-gold-700 uppercase">
-                  {portalLabel}
-                </p>
-              ) : null}
-            </div>
           </div>
           <div className="flex min-w-0 items-center gap-1.5 border-t border-line pt-2">
             <Image
@@ -395,26 +371,15 @@ export function BrandHeader({
                 className={compact ? 'text-[11px]' : 'text-[14px] sm:text-[16px]'}
               />
             )}
-            {showNameLine || portalLabel ? (
+            {showNameLine ? (
               <div className={cn('min-w-0', !compact && 'sm:text-right')}>
-                {showNameLine ? (
-                  compact ? (
-                    <span className="sr-only">{org.name}</span>
-                  ) : (
-                    <p className="font-display text-[10.5px] leading-snug text-ink sm:text-[11.5px]">
-                      {org.name}
-                    </p>
-                  )
-                ) : null}
-                {portalLabel ? (
-                  compact ? (
-                    <p className="font-mono text-[7.5px] leading-none font-medium tracking-[0.12em] whitespace-nowrap text-gold-700 uppercase">
-                      {portalLabel}
-                    </p>
-                  ) : (
-                    <p className="text-stamp text-gold-700">{portalLabel}</p>
-                  )
-                ) : null}
+                {compact ? (
+                  <span className="sr-only">{org.name}</span>
+                ) : (
+                  <p className="font-display text-[10.5px] leading-snug text-ink sm:text-[11.5px]">
+                    {org.name}
+                  </p>
+                )}
               </div>
             ) : null}
           </div>

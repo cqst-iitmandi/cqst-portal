@@ -50,12 +50,8 @@ export async function resolveEmailOrg(input: EmailOrgInput = {}): Promise<OrgBra
   return orgBranding({ code: input.orgCode, name: input.orgName })
 }
 
-/**
- * "<short> Portal" for a resolved org, or just "Portal" when nothing is known
- * (so the neutral fallback never reads "Portal Portal").
- */
 export function emailPortalLabel(org: OrgBranding): string {
-  return org.code ? `${org.shortName} Portal` : org.shortName
+  return org.shortName
 }
 
 /** "the CQST office" for a known org, "your office" when none is resolved. */

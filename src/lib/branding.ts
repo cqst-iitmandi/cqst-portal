@@ -84,14 +84,14 @@ export const INSTITUTE_BRAND = {
 } as const
 
 /** The wordmark shown when no tenant is known at all. */
-export const NEUTRAL_ORG_NAME = 'Portal'
+export const NEUTRAL_ORG_NAME = 'IIT Mandi'
 
 /**
  * Deployment name, for the surfaces that cannot know the active org: the PWA
  * manifest, the root document title and the sign-in door. White-label
  * deployments set `NEXT_PUBLIC_APP_NAME`; the CQST deployment leaves it unset.
  */
-export const APP_NAME_FALLBACK = 'CQST Portal'
+export const APP_NAME_FALLBACK = 'CQST'
 
 export function appDisplayName(): string {
   const configured = process.env.NEXT_PUBLIC_APP_NAME?.trim()
@@ -138,7 +138,7 @@ const ORG_BRANDING: Readonly<Record<string, OrgBranding>> = {
  */
 export function appLogo(): BrandLogo | null {
   const configured = process.env.NEXT_PUBLIC_APP_NAME?.trim()
-  return !configured || configured === APP_NAME_FALLBACK ? CQST.logo : null
+  return !configured || appShortName() === CQST.shortName ? CQST.logo : null
 }
 
 /**
@@ -253,12 +253,11 @@ export function orgDisplayName(input?: string | OrgBrandingInput | null): string
 }
 
 /**
- * Chrome/email label: "<short> Portal", or the plain label when there is no org
- * (so the neutral fallback never reads "Portal Portal").
+ * Chrome/email label: the org's short name (the deployment name when there is
+ * no org). Branding does not append the word "Portal".
  */
 export function orgPortalLabel(input?: string | OrgBrandingInput | null): string {
-  const org = orgBranding(input)
-  return org.code ? `${org.shortName} Portal` : org.shortName
+  return orgBranding(input).shortName
 }
 
 /** True when the org has a real mark rather than only a text wordmark. */

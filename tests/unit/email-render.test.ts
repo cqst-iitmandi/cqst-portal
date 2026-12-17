@@ -132,7 +132,7 @@ describe('renderEmail', () => {
     )
 
     expect(html).toContain('Chairperson, SCEE')
-    expect(html).toContain('This is an automated message from the SCEE Portal.')
+    expect(html).toContain('This is an automated message from SCEE.')
     expect(html).not.toContain('CQST')
     expect(text).not.toContain('CQST')
   })
@@ -147,8 +147,8 @@ describe('renderEmail', () => {
     }
     const { html } = await renderEmail(createElement(LeaveDecisionEmail, props))
 
-    expect(html).toContain('Chairperson, Portal')
-    expect(html).toContain('This is an automated message from the Portal.')
+    expect(html).toContain('Chairperson, IIT Mandi')
+    expect(html).toContain('This is an automated message from IIT Mandi.')
     expect(html).not.toContain('CQST')
   })
 })

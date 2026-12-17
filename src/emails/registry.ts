@@ -38,7 +38,7 @@ export const emailSubjects = {
     `[${reference}] Leave request returned for changes`,
   receipt: (receiptId: string) => `[${receiptId}] Email recorded`,
   invitation: (orgCode?: string | null) =>
-    `[${subjectTag(orgCode)}] Invitation to the ${orgPortalLabel(orgCode)}`,
+    `[${subjectTag(orgCode)}] Invitation to ${orgPortalLabel(orgCode)}`,
   passwordReset: (orgCode?: string | null) =>
     `[${subjectTag(orgCode)}] Reset your ${orgPortalLabel(orgCode)} password`,
   eventReminder: (title: string, orgCode?: string | null) =>

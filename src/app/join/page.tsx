@@ -81,8 +81,7 @@ export default async function JoinPage() {
 
         <main className="mt-10 sm:mt-14">
           <header className="max-w-2xl">
-            <p className="text-stamp text-gold-700">{ONBOARDING_ORG.shortName} Portal</p>
-            <h1 className="mt-3 font-display text-[32px] leading-tight text-ink sm:text-[38px]">
+            <h1 className="font-display text-[32px] leading-tight text-ink sm:text-[38px]">
               {JOIN_COPY.title}
             </h1>
             <p className="mt-3 text-[13px] leading-relaxed text-ink-500 sm:text-sm">

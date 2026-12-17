@@ -7,7 +7,7 @@ import { INSTITUTE_BRAND, appDisplayName } from '@/lib/branding'
 /**
  * The sign-in door is public: there is no session, so there is no active org to
  * brand it with. It shows the deployment identity instead
- * (`NEXT_PUBLIC_APP_NAME`, falling back to "CQST Portal") and the IIT Mandi
+ * (`NEXT_PUBLIC_APP_NAME`, falling back to "CQST") and the IIT Mandi
  * letterhead, which is the common mark on every screen.
  */
 const APP_NAME = appDisplayName()

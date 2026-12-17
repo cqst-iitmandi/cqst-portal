@@ -60,8 +60,8 @@ describe('an unregistered org is branded from its own row', () => {
 
   it('is neutral, not CQST, when the caller knows nothing', () => {
     const brand = orgBranding()
-    expect(brand.name).toBe('Portal')
-    expect(brand.shortName).toBe('Portal')
+    expect(brand.name).toBe('IIT Mandi')
+    expect(brand.shortName).toBe('IIT Mandi')
     expect(brand.logo).toBeNull()
     expect(brand.office).toBeUndefined()
   })
@@ -82,9 +82,9 @@ describe('CQST is the one org that ships an asset', () => {
 })
 
 describe('email shell', () => {
-  it('says "Portal" when the sender resolved no org', () => {
+  it('is neutral when the sender resolved no org', () => {
     const html = brandedEmail('<p>Body</p>')
-    expect(html).toContain('This message came from the Portal.')
+    expect(html).toContain('This message came from IIT Mandi.')
     expect(html).not.toContain('CQST')
     expect(html).not.toContain(CQST_NAME)
   })
@@ -95,7 +95,7 @@ describe('email shell', () => {
       orgName: 'School of Computing and Electrical Engineering',
     })
     expect(html).toContain('School of Computing and Electrical Engineering')
-    expect(html).toContain('This message came from the SCEE Portal.')
+    expect(html).toContain('This message came from SCEE.')
     expect(html).not.toContain('CQST')
     expect(html).not.toContain(CQST_NAME)
   })
@@ -103,7 +103,7 @@ describe('email shell', () => {
   it('still brands a CQST message as CQST', () => {
     const html = brandedEmail('<p>Body</p>', { orgCode: 'CQST' })
     expect(html).toContain(CQST_NAME)
-    expect(html).toContain('This message came from the CQST Portal.')
+    expect(html).toContain('This message came from CQST.')
   })
 
   it('escapes an org name from the database', () => {
@@ -128,7 +128,7 @@ describe('install manifest', () => {
   it('falls back to the CQST deployment name when nothing is configured', () => {
     vi.stubEnv('NEXT_PUBLIC_APP_NAME', '')
     const entry = manifest()
-    expect(entry.name).toBe('CQST Portal — IIT Mandi')
+    expect(entry.name).toBe('CQST — IIT Mandi')
     expect(entry.short_name).toBe('CQST')
   })
 

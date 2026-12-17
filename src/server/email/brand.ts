@@ -53,7 +53,7 @@ export function brandedEmail(
   ${action}
 </td></tr>
 <tr><td style="padding:16px 26px;border-top:1px solid ${emailPalette.line};font:400 11px/1.5 Helvetica,Arial,sans-serif;color:${emailPalette.inkSoft}">
-  This message came from the ${escape(portalLabel)}. Do not reply to it; use the portal at
+  This message came from ${escape(portalLabel)}. Do not reply to it; use the portal at
   <a href="${PORTAL_URL}" style="color:${emailPalette.inkMuted}">${PORTAL_URL}</a>.
 </td></tr>
 </table>

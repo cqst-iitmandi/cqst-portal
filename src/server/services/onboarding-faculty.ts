@@ -197,7 +197,7 @@ export async function autoApproveProjectStaffApplication(
       actionLink = null
     }
 
-    const subject = `[${ref}] Your CQST Portal project-staff account`
+    const subject = `[${ref}] Your CQST project-staff account`
     const text =
       `Hello ${row.full_name},\n\n` +
       `Your professor approved your onboarding application under ${ref}.\n\n` +
@@ -466,7 +466,7 @@ export async function autoApproveFacultyApplication(
       actionLink = null
     }
 
-    const subject = `[${ref}] Your CQST Portal professor account`
+    const subject = `[${ref}] Your CQST professor account`
     const text =
       `Hello ${row.full_name},\n\n` +
       `We received your onboarding application under ${ref}.\n\n` +

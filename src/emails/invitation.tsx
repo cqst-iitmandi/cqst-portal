@@ -36,9 +36,9 @@ export function InvitationEmail({
   const officeLabel = org.code ? `the ${org.shortName} office` : 'your office'
   return (
     <EmailShell
-      previewText={`${inviterName} invited you to the ${portalLabel} as ${roleLabel}.`}
+      previewText={`${inviterName} invited you to ${portalLabel} as ${roleLabel}.`}
       eyebrow="Invitation"
-      heading={`You are invited to the ${portalLabel}`}
+      heading={`You are invited to ${portalLabel}`}
       orgCode={orgCode}
       portalUrl={portalUrl}
     >
