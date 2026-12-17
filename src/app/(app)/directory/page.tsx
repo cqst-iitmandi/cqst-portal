@@ -79,38 +79,37 @@ export default async function DirectoryPage({
   if (people.length > 0) {
     const ids = people.map((person) => person.id)
 
-    // RLS lets a person read their own role rows (plus the chair and the super
-    // admin reading everyone's). Chips therefore appear where the policy
-    // permits; the post and department stay the primary identification.
-    const { data: roleRows } = await supabase
-      .from('user_roles')
-      .select('user_id, role_key')
-      .in('user_id', ids)
-
-    for (const row of roleRows ?? []) {
-      if (!isRoleKey(row.role_key)) continue
-      const held = rolesByUser.get(row.user_id) ?? []
-      held.push(row.role_key)
-      rolesByUser.set(row.user_id, held)
-    }
-
-    // Office staff always display their legal full name. Role rows are not
-    // readable for everyone through RLS, so a narrow service read adds the
-    // office marker that drives the naming rule and the office chip.
+    // Role rows are needed to place every member in the right directory
+    // section (Professionals/FAs vs students vs office). RLS restricts most
+    // readers to their own grant rows, so read the listed ids with the service
+    // client; fall back to the caller's client if that read fails.
     try {
       const admin = createAdminClient()
-      const { data: officeRows } = await admin
+      const { data: roleRows } = await admin
         .from('user_roles')
-        .select('user_id')
-        .eq('role_key', 'office')
+        .select('user_id, role_key')
         .in('user_id', ids)
-      for (const row of officeRows ?? []) {
+      for (const row of roleRows ?? []) {
+        if (!isRoleKey(row.role_key)) continue
         const held = rolesByUser.get(row.user_id) ?? []
-        if (!held.includes('office')) held.push('office')
+        if (!held.includes(row.role_key)) held.push(row.role_key)
         rolesByUser.set(row.user_id, held)
       }
     } catch {
-      // A role lookup failure must not take the directory down.
+      // Fall through to the caller-scoped read below.
+    }
+
+    if (rolesByUser.size === 0) {
+      const { data: roleRows } = await supabase
+        .from('user_roles')
+        .select('user_id, role_key')
+        .in('user_id', ids)
+      for (const row of roleRows ?? []) {
+        if (!isRoleKey(row.role_key)) continue
+        const held = rolesByUser.get(row.user_id) ?? []
+        if (!held.includes(row.role_key)) held.push(row.role_key)
+        rolesByUser.set(row.user_id, held)
+      }
     }
 
     for (const held of rolesByUser.values()) {
@@ -197,7 +196,7 @@ export default async function DirectoryPage({
     }
   }
 
-  type DirectorySectionKey = 'faculty' | 'students' | 'staff' | 'office'
+  type DirectorySectionKey = 'chair' | 'prof' | 'students' | 'staff' | 'office'
   const STUDENT_ROLE_KEYS: readonly RoleKey[] = [
     'phd',
     'iphd',
@@ -210,7 +209,8 @@ export default async function DirectoryPage({
   ]
   const STAFF_ROLE_KEYS: readonly RoleKey[] = ['postdoc', 'project_staff']
   function sectionOf(roles: readonly RoleKey[]): DirectorySectionKey {
-    if (roles.includes('chair') || roles.includes('prof')) return 'faculty'
+    if (roles.includes('chair')) return 'chair'
+    if (roles.includes('prof')) return 'prof'
     if (roles.some((role) => STUDENT_ROLE_KEYS.includes(role))) return 'students'
     if (roles.some((role) => STAFF_ROLE_KEYS.includes(role))) return 'staff'
     return 'office'
@@ -221,9 +221,14 @@ export default async function DirectoryPage({
     description: string
   }[] = [
     {
-      key: 'faculty',
-      title: 'Faculty — Professors / FAs',
-      description: 'Chairperson and faculty advisors (FA), with their research group.',
+      key: 'chair',
+      title: 'Chairperson',
+      description: 'Head of the centre.',
+    },
+    {
+      key: 'prof',
+      title: 'Professors / Faculty Advisors (FA)',
+      description: 'Faculty members, with their research group.',
     },
     {
       key: 'students',
