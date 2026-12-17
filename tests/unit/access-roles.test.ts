@@ -115,8 +115,8 @@ const ROUTE_EXPECTATIONS: readonly RouteExpectation[] = [
   },
   {
     path: '/announcements/new',
-    allowed: ['chair', 'prof', 'office'],
-    note: 'publishing announcements is academic staff only',
+    allowed: ['chair', 'prof', 'office', 'resources_manager'],
+    note: 'publishing announcements: academic staff, office and resources manager',
   },
   {
     path: '/meetings/new',

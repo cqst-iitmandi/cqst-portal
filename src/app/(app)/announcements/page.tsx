@@ -19,7 +19,7 @@ import { pluralise } from '@/lib/utils'
 
 export const metadata: Metadata = { title: 'Announcements' }
 
-const PUBLISHERS = ['prof', 'chair', 'office', 'super_admin'] as const
+const PUBLISHERS = ['prof', 'chair', 'office', 'resources_manager', 'super_admin'] as const
 
 export default async function AnnouncementsPage({
   searchParams,

@@ -118,7 +118,7 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
 
   // Announcements: staff publish; everyone reads. The platform console
   // publishes changelogs through its own action, not this composer.
-  { prefix: '/announcements/new', roles: ACADEMIC_STAFF },
+  { prefix: '/announcements/new', roles: ['chair', 'prof', 'office', 'resources_manager'] },
   { prefix: '/announcements', roles: PORTAL },
 
   { prefix: '/calendar/new', roles: ACADEMIC_STAFF },

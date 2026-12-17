@@ -40,8 +40,19 @@ import { actionEmailOrg } from './email-org'
  * owns the in-org collision, it just no longer collides with another org.
  */
 
-const PUBLISHERS: readonly RoleKey[] = ['prof', 'chair', 'office', 'super_admin']
-const BROADCASTERS: readonly RoleKey[] = ['chair', 'office', 'super_admin']
+const PUBLISHERS: readonly RoleKey[] = [
+  'prof',
+  'chair',
+  'office',
+  'resources_manager',
+  'super_admin',
+]
+const BROADCASTERS: readonly RoleKey[] = [
+  'chair',
+  'office',
+  'resources_manager',
+  'super_admin',
+]
 const PINNERS: readonly RoleKey[] = ['chair', 'super_admin']
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -281,7 +292,7 @@ export async function createAnnouncement(
   if (!canPublish(session.roles)) {
     return {
       ok: false,
-      message: 'Only faculty and the office can publish announcements.',
+      message: 'Only faculty, the office and the resources manager can publish announcements.',
     }
   }
 

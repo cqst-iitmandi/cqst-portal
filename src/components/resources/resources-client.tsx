@@ -22,26 +22,65 @@ function roleListLabel(roles: readonly string[]): string {
   return roles.map((role) => roleLabel(role)).join(', ')
 }
 
+/**
+ * Copy that also works on plain HTTP (the portal runs on the campus LAN over
+ * http://, where navigator.clipboard is unavailable because the page is not a
+ * secure context). Falls back to a hidden textarea + execCommand('copy').
+ */
+async function copyText(value: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(value)
+      return true
+    }
+  } catch {
+    // Fall through to the legacy path.
+  }
+
+  try {
+    const area = document.createElement('textarea')
+    area.value = value
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.top = '-9999px'
+    area.style.left = '-9999px'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.focus()
+    area.select()
+    area.setSelectionRange(0, value.length)
+    const ok = document.execCommand('copy')
+    document.body.removeChild(area)
+    return ok
+  } catch {
+    return false
+  }
+}
+
 function CopyButton({ value, label }: { value: string; label: string }) {
-  const [copied, setCopied] = useState(false)
+  const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
   return (
     <button
       type="button"
       onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value)
-          setCopied(true)
-          window.setTimeout(() => setCopied(false), 1500)
-        } catch {
-          // Clipboard may be blocked on plain HTTP; the value stays selectable.
-        }
+        const ok = await copyText(value)
+        setStatus(ok ? 'copied' : 'failed')
+        window.setTimeout(() => setStatus('idle'), 1800)
       }}
-      className="inline-flex items-center gap-1 rounded-xs border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-ink-500 hover:text-ink"
+      className={`inline-flex items-center gap-1 rounded-xs border px-1.5 py-0.5 text-[10px] font-medium ${
+        status === 'failed'
+          ? 'border-danger/40 bg-danger-soft/30 text-danger'
+          : 'border-line bg-surface text-ink-500 hover:text-ink'
+      }`}
       aria-label={`Copy ${label}`}
       title={`Copy ${label}`}
     >
-      {copied ? <Check aria-hidden="true" className="size-3" /> : <Copy aria-hidden="true" className="size-3" />}
-      {copied ? 'Copied' : 'Copy'}
+      {status === 'copied' ? (
+        <Check aria-hidden="true" className="size-3" />
+      ) : (
+        <Copy aria-hidden="true" className="size-3" />
+      )}
+      {status === 'copied' ? 'Copied' : status === 'failed' ? 'Select value' : 'Copy'}
     </button>
   )
 }
