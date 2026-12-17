@@ -2323,16 +2323,16 @@ try {
   })
 
   // ── 8. announcements & announcement_targets ─────────────────────────────────
-  await test('announcements: prof denied all/pinned; role-targeted notice hidden from non-target roles', async () => {
-    await expectDeny(() =>
-      asUser(u.profAdvisor, () =>
-        client.query(
-          `insert into public.announcements (title, body_md, audience, pinned, status, created_by)
-           values ('Prof broadcast', 'Should fail', 'all', false, 'published', $1)`,
-          [u.profAdvisor],
-        ),
+  await test('announcements: prof may broadcast non-pinned, pinned denied; role-targeted notice hidden from non-target roles', async () => {
+    const { rowCount: profBroadcast } = await asUser(u.profAdvisor, () =>
+      client.query(
+        `insert into public.announcements (title, body_md, audience, pinned, status, created_by)
+         values ('Prof broadcast', 'Allowed now', 'all', false, 'published', $1)`,
+        [u.profAdvisor],
       ),
     )
+    assert.equal(profBroadcast, 1)
+    await client.query(`delete from public.announcements where title = 'Prof broadcast'`)
     await expectDeny(() =>
       asUser(u.profAdvisor, () =>
         client.query(

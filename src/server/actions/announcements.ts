@@ -48,6 +48,7 @@ const PUBLISHERS: readonly RoleKey[] = [
   'super_admin',
 ]
 const BROADCASTERS: readonly RoleKey[] = [
+  'prof',
   'chair',
   'office',
   'resources_manager',
