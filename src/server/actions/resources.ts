@@ -154,6 +154,12 @@ const decideResourceSchema = z.object({
   note: z.string().trim().max(1000).optional(),
 })
 
+const updateResourceAccessSchema = z.object({
+  resourceId: z.string().regex(UUID, 'Choose a resource.'),
+  accessScope: z.enum(['common', 'role_based', 'user_specific']),
+  allowedRoles: z.array(z.string()).default([]),
+})
+
 export async function createResourceAction(
   input: unknown,
 ): Promise<{ ok: true; id: string } | { ok: false; message: string }> {
@@ -232,6 +238,60 @@ export async function createResourceAction(
 
   revalidatePath('/resources')
   return { ok: true, id: data.id }
+}
+
+/**
+ * Resources Manager / chair / super-admin: push a resource to selected roles
+ * (or back to common access). Role-based visibility is enforced by
+ * `resources_select` in Postgres.
+ */
+export async function updateResourceAccessAction(
+  input: unknown,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const session = await getSession()
+  if (!session || session.status !== 'active') {
+    return { ok: false, message: 'Active session required.' }
+  }
+  if (!canManageResources(session)) {
+    return {
+      ok: false,
+      message: 'Only a Resources Manager, Chair, or Super Admin can change resource access.',
+    }
+  }
+
+  const parsed = updateResourceAccessSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Invalid resource.' }
+  }
+
+  const validRoles = parsed.data.allowedRoles.filter(isRoleKey)
+  if (parsed.data.accessScope === 'role_based' && validRoles.length === 0) {
+    return {
+      ok: false,
+      message: 'Choose at least one role for a role-based resource.',
+    }
+  }
+
+  const supabase = await createClient()
+  const { data: updated, error } = await supabase
+    .from('resources')
+    .update({
+      access_scope: parsed.data.accessScope,
+      allowed_roles: parsed.data.accessScope === 'role_based' ? validRoles : [],
+    })
+    .eq('id', parsed.data.resourceId)
+    .select('id')
+
+  if (error) {
+    console.error('resource access update failed:', error.code ?? 'unknown', error.message)
+    return { ok: false, message: 'Could not update resource access.' }
+  }
+  if (!updated || updated.length === 0) {
+    return { ok: false, message: 'Resource not found or not managed by your organisation.' }
+  }
+
+  revalidatePath('/resources')
+  return { ok: true }
 }
 
 export async function requestResourceAction(

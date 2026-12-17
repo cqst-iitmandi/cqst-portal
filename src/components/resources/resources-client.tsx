@@ -9,6 +9,7 @@ import {
   createResourceAction,
   decideResourceRequestAction,
   requestResourceAction,
+  updateResourceAccessAction,
 } from '@/server/actions/resources'
 
 export function CreateResourceForm() {
@@ -141,6 +142,88 @@ export function CreateResourceForm() {
         {pending ? 'Saving…' : 'Create resource'}
       </Button>
     </form>
+  )
+}
+
+export function ResourceAccessEditor({
+  resourceId,
+  resourceName,
+  initialScope,
+  initialRoles,
+}: {
+  resourceId: string
+  resourceName: string
+  initialScope: 'common' | 'role_based' | 'user_specific'
+  initialRoles: readonly string[]
+}) {
+  const router = useRouter()
+  const [pending, startTransition] = useTransition()
+  const [scope, setScope] = useState(initialScope)
+  const [roles, setRoles] = useState<string[]>([...initialRoles])
+  const [msg, setMsg] = useState<string | null>(null)
+
+  function toggle(role: string) {
+    setRoles((prev) =>
+      prev.includes(role) ? prev.filter((item) => item !== role) : [...prev, role],
+    )
+  }
+
+  function onSave() {
+    setMsg(null)
+    startTransition(async () => {
+      const result = await updateResourceAccessAction({
+        resourceId,
+        accessScope: scope,
+        allowedRoles: scope === 'role_based' ? roles : [],
+      })
+      setMsg(result.ok ? 'Access updated.' : result.message)
+      if (result.ok) router.refresh()
+    })
+  }
+
+  return (
+    <details className="mt-3 rounded-xs border border-line bg-paper/60 px-3 py-2">
+      <summary className="cursor-pointer text-[11px] font-medium text-ink-500">
+        Push / change role access
+      </summary>
+      <div className="mt-2 space-y-2">
+        <select
+          aria-label={`Access scope for ${resourceName}`}
+          value={scope}
+          onChange={(event) =>
+            setScope(event.target.value as 'common' | 'role_based' | 'user_specific')
+          }
+          className="rounded-xs border border-line bg-paper px-2 py-1.5 text-[12px] text-ink"
+        >
+          <option value="common">Common (all active members)</option>
+          <option value="role_based">Selected roles</option>
+          <option value="user_specific">User-specific (existing grants)</option>
+        </select>
+        {scope === 'role_based' ? (
+          <div className="flex flex-wrap gap-1.5">
+            {ROLE_KEYS.map((role) => (
+              <label
+                key={role}
+                className="flex items-center gap-1.5 rounded-xs border border-line bg-surface px-2 py-1 text-[11px]"
+              >
+                <input
+                  type="checkbox"
+                  checked={roles.includes(role)}
+                  onChange={() => toggle(role)}
+                />
+                {roleLabel(role)}
+              </label>
+            ))}
+          </div>
+        ) : null}
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="outline" disabled={pending} onClick={onSave}>
+            {pending ? 'Saving…' : 'Save access'}
+          </Button>
+          {msg ? <span className="text-[11px] text-ink-500">{msg}</span> : null}
+        </div>
+      </div>
+    </details>
   )
 }
 

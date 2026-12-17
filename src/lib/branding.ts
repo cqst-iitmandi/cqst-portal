@@ -67,6 +67,8 @@ export interface OrgBranding {
   wordmarkAccent?: number
   /** Office contact, when the org publishes one. */
   office?: OrgOffice
+  /** Official public website of the org, when it publishes one. */
+  website?: string
 }
 
 export const INSTITUTE_BRAND = {
@@ -113,6 +115,7 @@ const CQST: OrgBranding = {
   logo: { src: '/brand/cqst-logo.png', width: 681, height: 187 },
   wordmarkAccent: 1,
   office: { email: 'cqstoffice@iitmandi.ac.in', phone: '01905-267899' },
+  website: 'https://cqst.iitmandi.ac.in/',
 }
 
 /**

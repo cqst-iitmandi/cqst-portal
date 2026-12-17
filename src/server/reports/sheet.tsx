@@ -41,14 +41,36 @@ export function ReportSheet({ doc, qrDataUrl }: ReportSheetProps) {
           <tbody>
             <tr>
               <td style={{ verticalAlign: 'top', paddingRight: '18px' }}>
-                <div style={styles.instituteHindi} lang="hi">
-                  भारतीय प्रौद्योगिकी संस्थान मण्डी
-                </div>
-                <div style={styles.instituteName}>{INSTITUTE.name}</div>
-                <div style={styles.instituteCentre}>{reportOrgName(doc)}</div>
-                <div style={styles.instituteAddress}>{INSTITUTE.address}</div>
+                <table role="presentation" cellPadding={0} cellSpacing={0} style={styles.brandCell}>
+                  <tbody>
+                    <tr>
+                      <td style={{ verticalAlign: 'top', paddingRight: '10px' }}>
+                        {/* eslint-disable-next-line @next/next/no-img-element -- printed letterhead */}
+                        <img
+                          src="/brand/iitmandi-logo.png"
+                          alt={INSTITUTE.name}
+                          style={styles.instituteLogo}
+                        />
+                      </td>
+                      <td style={{ verticalAlign: 'top' }}>
+                        <div style={styles.instituteHindi} lang="hi">
+                          भारतीय प्रौद्योगिकी संस्थान मण्डी
+                        </div>
+                        <div style={styles.instituteName}>{INSTITUTE.name}</div>
+                        <div style={styles.instituteAddress}>{INSTITUTE.address}</div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
               </td>
-              <td width={188} style={{ verticalAlign: 'top', textAlign: 'right' }}>
+              <td width={210} style={{ verticalAlign: 'top', textAlign: 'right' }}>
+                {/* eslint-disable-next-line @next/next/no-img-element -- printed letterhead */}
+                <img
+                  src="/brand/cqst-logo.png"
+                  alt={reportOrgName(doc)}
+                  style={styles.orgLogo}
+                />
+                <div style={styles.instituteCentre}>{reportOrgName(doc)}</div>
                 <div style={styles.formBox}>
                   <div style={styles.formBoxLabel}>Form</div>
                   <div style={styles.reference}>{doc.reference}</div>
@@ -401,6 +423,9 @@ const styles: Record<string, CSSProperties> = {
   },
   header: { borderBottom: `2px solid ${reportPalette.navy}`, paddingBottom: '12px' },
   fullWidth: { width: '100%', borderCollapse: 'collapse' },
+  brandCell: { borderCollapse: 'collapse' },
+  instituteLogo: { display: 'block', height: '58px', width: 'auto', objectFit: 'contain' },
+  orgLogo: { display: 'inline-block', height: '30px', width: 'auto', objectFit: 'contain', marginBottom: '4px' },
   instituteHindi: {
     fontFamily: reportFonts.sans,
     fontSize: '10px',

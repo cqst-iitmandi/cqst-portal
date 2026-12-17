@@ -164,7 +164,8 @@ export interface AffiliationOption extends OnboardingOption {
 export const AFFILIATIONS: readonly AffiliationOption[] = ONBOARDING_ORG_UNITS.map(
   (unit) => ({
     value: unit.code.toLowerCase(),
-    label: `${unit.code} — ${unit.name}`,
+    // Keep the operational name consistent with the portal chrome: CQST.
+    label: unit.code,
     orgCode: unit.code,
   }),
 )

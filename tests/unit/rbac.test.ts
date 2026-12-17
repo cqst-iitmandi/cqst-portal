@@ -62,8 +62,15 @@ describe('canGrantRole', () => {
     expect(canGrantRole(['chair'], 'super_admin')).toBe(false)
   })
 
-  it('forbids prof, office, phd, mtech, project_staff, and empty roles from granting any role', () => {
-    for (const actor of ['prof', 'office', 'phd', 'mtech', 'project_staff'] as const) {
+  it('lets office grant below-chair roles but forbids chair and super_admin', () => {
+    for (const target of ROLE_KEYS) {
+      const allowed = target !== 'chair' && target !== 'super_admin'
+      expect(canGrantRole(['office'], target), `office -> ${target}`).toBe(allowed)
+    }
+  })
+
+  it('forbids prof, phd, mtech, project_staff, and empty roles from granting any role', () => {
+    for (const actor of ['prof', 'phd', 'mtech', 'project_staff'] as const) {
       for (const target of ROLE_KEYS) {
         expect(canGrantRole([actor], target)).toBe(false)
       }

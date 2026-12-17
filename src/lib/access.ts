@@ -139,7 +139,7 @@ export const ROUTE_ACCESS: readonly RouteRule[] = [
   // cannot reach them. Committees are an office record only.
   { prefix: '/projects', roles: [] },
   { prefix: '/admin/groups', roles: [] },
-  { prefix: '/admin/committees', roles: ['chair', 'office'] },
+  { prefix: '/admin/committees', roles: ['prof', 'chair', 'office'] },
 
   // Tickets, resources, computation jobs, tasks & chat.
   { prefix: '/tickets', roles: EVERYONE },

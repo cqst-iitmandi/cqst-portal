@@ -500,7 +500,7 @@ describe('recipient plan (To / CC / BCC)', () => {
   it('resolves only the CC slots the runtime can derive without record context', () => {
     // The office/chair seats are stable authorities; a guide, applicant or
     // invitee is known only to the call site and is never guessed (audit 06 G4).
-    expect(resolvableCcRoles('leave.submitted')).toEqual(['office_seat'])
+    expect(resolvableCcRoles('leave.submitted')).toEqual([])
     expect(resolvableCcRoles('leave.approval')).toEqual(['chair_seat'])
     expect(resolvableCcRoles('leave.decision')).toEqual(['office_seat'])
     expect(resolvableCcRoles('claim.decision')).toEqual(['chair_seat'])

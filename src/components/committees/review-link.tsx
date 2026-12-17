@@ -17,9 +17,26 @@ export function ReviewLink({ token }: { token: string }) {
 
   async function onCopy() {
     setError(false)
+    const url = `${window.location.origin}/committee/${token}`
     try {
-      await navigator.clipboard.writeText(`${window.location.origin}/committee/${token}`)
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url)
+      } else {
+        // The clipboard API needs a secure context; the CQST LAN address is
+        // plain HTTP, so keep the textarea fallback for office machines.
+        const field = document.createElement('textarea')
+        field.value = url
+        field.setAttribute('readonly', '')
+        field.style.position = 'fixed'
+        field.style.opacity = '0'
+        document.body.appendChild(field)
+        field.select()
+        const ok = document.execCommand('copy')
+        document.body.removeChild(field)
+        if (!ok) throw new Error('Clipboard copy failed.')
+      }
       setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
     } catch {
       setError(true)
     }
@@ -47,7 +64,7 @@ export function ReviewLink({ token }: { token: string }) {
       </Button>
       {error ? (
         <span role="alert" className="text-[11px] text-danger">
-          Copy failed
+          Copy failed — select the link above.
         </span>
       ) : null}
     </div>

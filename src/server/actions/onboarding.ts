@@ -17,7 +17,6 @@ import {
   RESEARCH_DOMAINS,
   TOOLS,
   affiliationLabel,
-  isDefaultOrgAffiliation,
   isFacultyRole,
   isPublicOnboardingRole,
   normaliseAffiliation,
@@ -555,14 +554,10 @@ async function isEligibleCqstGuide(admin: AdminClient, id: string): Promise<bool
     (grant) => grant.expires_at === null || Date.parse(grant.expires_at) > now,
   )
 
-  // The affiliation is display data. CQST is the only unit this portal
-  // serves, so "not this unit" is the most precise check the app can make
-  // without a second org; membership in SQL remains the authority.
-  return (
-    liveGrant &&
-    profile?.status === 'active' &&
-    isDefaultOrgAffiliation(profile.affiliation)
-  )
+  // A guide may belong to another department; only a live professor grant and
+  // an active account are required. Org membership in SQL remains the
+  // authority for portal access.
+  return liveGrant && profile?.status === 'active'
 }
 
 /**

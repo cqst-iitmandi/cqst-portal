@@ -107,6 +107,34 @@ export function BrandMarks({
   const mark = brandMark(org)
   return (
     <span className={cn('flex items-center gap-1.5', className)}>
+      {mark ? (
+        org.website ? (
+          <a href={org.website} target="_blank" rel="noreferrer" aria-label={`${org.shortName} website`}>
+            <Image
+              src={mark.src}
+              alt={org.logo ? org.shortName : appDisplayName()}
+              width={mark.width}
+              height={mark.height}
+              sizes="72px"
+              draggable={false}
+              className="h-5 w-auto object-contain select-none"
+            />
+          </a>
+        ) : (
+          <Image
+            src={mark.src}
+            alt={org.logo ? org.shortName : appDisplayName()}
+            width={mark.width}
+            height={mark.height}
+            sizes="72px"
+            draggable={false}
+            className="h-5 w-auto object-contain select-none"
+          />
+        )
+      ) : (
+        <TextWordmark org={org} className="text-[11px] text-ink-600" />
+      )}
+      <span aria-hidden="true" className="h-3 w-px shrink-0 bg-line-strong" />
       <Image
         src={INSTITUTE_BRAND.logo.src}
         alt={INSTITUTE_BRAND.name}
@@ -114,22 +142,8 @@ export function BrandMarks({
         height={INSTITUTE_BRAND.logo.height}
         sizes="20px"
         draggable={false}
-        className="h-4 w-auto object-contain select-none"
+        className="h-3.5 w-auto object-contain select-none"
       />
-      <span aria-hidden="true" className="h-3 w-px shrink-0 bg-line-strong" />
-      {mark ? (
-        <Image
-          src={mark.src}
-          alt={org.logo ? org.shortName : appDisplayName()}
-          width={mark.width}
-          height={mark.height}
-          sizes="56px"
-          draggable={false}
-          className="h-3 w-auto object-contain select-none"
-        />
-      ) : (
-        <TextWordmark org={org} className="text-[9px] text-ink-600" />
-      )}
     </span>
   )
 }
@@ -151,6 +165,103 @@ export function BrandHeader({
   // "<short> Portal" only describes an actual org; a deployment wordmark or a
   // bare code does not need the suffix.
   const portalLabel = org.code ? `${org.shortName} Portal` : null
+
+  // Dashboard rail / mobile drawer: the active centre is the primary brand
+  // (this is the CQST portal) and IIT Mandi is the secondary institutional line.
+  if (compact) {
+    const portalMark = brandMark(org)
+    return (
+      <header
+        className={cn(
+          '@container w-full min-w-0 text-ink print:break-inside-avoid',
+          className,
+        )}
+      >
+        <div className="flex min-w-0 flex-col gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            {portalMark ? (
+              org.website ? (
+                <a
+                  href={org.website}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={`${org.shortName} website`}
+                  className="shrink-0 rounded-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                >
+                  <Image
+                    src={portalMark.src}
+                    alt={org.logo ? `${org.shortName} official logo` : appDisplayName()}
+                    width={portalMark.width}
+                    height={portalMark.height}
+                    preload={preload}
+                    sizes="128px"
+                    draggable={false}
+                    className="h-9 w-auto object-contain select-none"
+                  />
+                </a>
+              ) : (
+                <Image
+                  src={portalMark.src}
+                  alt={org.logo ? `${org.shortName} official logo` : appDisplayName()}
+                  width={portalMark.width}
+                  height={portalMark.height}
+                  preload={preload}
+                  sizes="128px"
+                  draggable={false}
+                  className="h-9 w-auto shrink-0 object-contain select-none"
+                />
+              )
+            ) : (
+              <TextWordmark org={org} className="text-[15px]" />
+            )}
+            <div className="min-w-0">
+              {org.website ? (
+                <a
+                  href={org.website}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-xs font-display text-[13px] leading-tight font-semibold text-ink hover:text-gold-700"
+                >
+                  {org.name}
+                </a>
+              ) : (
+                <p className="font-display text-[13px] leading-tight font-semibold text-ink">
+                  {org.name}
+                </p>
+              )}
+              {portalLabel ? (
+                <p className="mt-0.5 font-mono text-[8px] leading-none font-medium tracking-[0.12em] whitespace-nowrap text-gold-700 uppercase">
+                  {portalLabel}
+                </p>
+              ) : null}
+            </div>
+          </div>
+          <div className="flex min-w-0 items-center gap-1.5 border-t border-line pt-2">
+            <Image
+              src={INSTITUTE_BRAND.logo.src}
+              alt={INSTITUTE_BRAND.name}
+              width={INSTITUTE_BRAND.logo.width}
+              height={INSTITUTE_BRAND.logo.height}
+              sizes="32px"
+              draggable={false}
+              className="h-4 w-auto shrink-0 object-contain select-none"
+            />
+            <span className="min-w-0">
+              <span className="block truncate font-display text-[8px] leading-tight font-semibold tracking-[0.05em] text-ink-500 uppercase">
+                {INSTITUTE_BRAND.name}
+              </span>
+              <span className="block truncate font-mono text-[7px] leading-tight tracking-[0.04em] text-ink-400 uppercase">
+                {INSTITUTE_BRAND.address}
+              </span>
+            </span>
+          </div>
+          {actions ? (
+            <div className="flex min-w-0 shrink-0 items-center gap-2">{actions}</div>
+          ) : null}
+        </div>
+      </header>
+    )
+  }
 
   return (
     <header
@@ -241,19 +352,43 @@ export function BrandHeader({
             )}
           >
             {mark ? (
-              <Image
-                src={mark.src}
-                alt={org.logo ? org.shortName : appDisplayName()}
-                width={mark.width}
-                height={mark.height}
-                preload={preload}
-                sizes={compact ? '72px' : '(max-width: 640px) 120px, 152px'}
-                draggable={false}
-                className={cn(
-                  'shrink-0 object-contain select-none',
-                  compact ? 'h-4 w-auto' : 'h-8 w-auto sm:h-10',
-                )}
-              />
+              org.website ? (
+                <a
+                  href={org.website}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={`${org.shortName} website`}
+                  className="shrink-0 rounded-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                >
+                  <Image
+                    src={mark.src}
+                    alt={org.logo ? org.shortName : appDisplayName()}
+                    width={mark.width}
+                    height={mark.height}
+                    preload={preload}
+                    sizes={compact ? '72px' : '(max-width: 640px) 120px, 152px'}
+                    draggable={false}
+                    className={cn(
+                      'shrink-0 object-contain select-none',
+                      compact ? 'h-4 w-auto' : 'h-8 w-auto sm:h-10',
+                    )}
+                  />
+                </a>
+              ) : (
+                <Image
+                  src={mark.src}
+                  alt={org.logo ? org.shortName : appDisplayName()}
+                  width={mark.width}
+                  height={mark.height}
+                  preload={preload}
+                  sizes={compact ? '72px' : '(max-width: 640px) 120px, 152px'}
+                  draggable={false}
+                  className={cn(
+                    'shrink-0 object-contain select-none',
+                    compact ? 'h-4 w-auto' : 'h-8 w-auto sm:h-10',
+                  )}
+                />
+              )
             ) : (
               <TextWordmark
                 org={org}

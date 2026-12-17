@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   ANNUAL_QUOTA_DAYS,
+  adjustSaturdayHoliday,
   academicHalfFor,
   academicYearFor,
   approvalChainFor,
@@ -782,6 +783,27 @@ describe('transitions', () => {
     expect(isFinal('rejected')).toBe(true)
     expect(isFinal('cancelled')).toBe(true)
     expect(isFinal('approved')).toBe(false)
+  })
+})
+
+describe('Saturday holiday adjustment', () => {
+  it('moves a Saturday start or end back one day to Friday with a message', () => {
+    // 2026-12-19 is Saturday, 2026-12-18 is Friday.
+    const end = adjustSaturdayHoliday('2026-12-14', '2026-12-19')
+    expect(end.endsOn).toBe('2026-12-18')
+    expect(end.adjustedEnd).toBe(true)
+    expect(end.message).toMatch(/Saturday holiday/i)
+
+    const start = adjustSaturdayHoliday('2026-12-19', '2026-12-21')
+    expect(start.startsOn).toBe('2026-12-18')
+    expect(start.adjustedStart).toBe(true)
+  })
+
+  it('leaves a non-Saturday range untouched', () => {
+    const res = adjustSaturdayHoliday('2026-12-14', '2026-12-18')
+    expect(res.startsOn).toBe('2026-12-14')
+    expect(res.endsOn).toBe('2026-12-18')
+    expect(res.message).toBeNull()
   })
 })
 

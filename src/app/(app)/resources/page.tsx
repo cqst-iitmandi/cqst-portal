@@ -3,6 +3,7 @@ import type { Metadata } from 'next'
 import {
   CreateResourceForm,
   RequestResourceForm,
+  ResourceAccessEditor,
   ResourceDecisionButtons,
 } from '@/components/resources/resources-client'
 import { StatusStamp } from '@/components/ui/stamp'
@@ -18,7 +19,10 @@ export default async function ResourcesPage() {
   const session = await requirePageAccess('/resources')
   const supabase = await createClient()
 
-  const isManager = hasAnyRole(session.roles, ['resources_manager', 'chair', 'super_admin'])
+  const isManager =
+    hasAnyRole(session.roles, ['resources_manager', 'chair', 'super_admin']) ||
+    session.isOrgChair ||
+    session.isSuperAdmin
   const org = orgBranding({ code: session.orgCode, name: session.orgName })
   // The fixed workstation block describes CQST's own machine and links to a guide
   // only that org can read. Another org sees its own `resources` rows instead.
@@ -128,6 +132,14 @@ export default async function ResourcesPage() {
                     Open resource link
                   </a>
                 </p>
+              ) : null}
+              {isManager ? (
+                <ResourceAccessEditor
+                  resourceId={r.id}
+                  resourceName={r.name}
+                  initialScope={r.access_scope}
+                  initialRoles={r.allowed_roles ?? []}
+                />
               ) : null}
             </div>
           ))}

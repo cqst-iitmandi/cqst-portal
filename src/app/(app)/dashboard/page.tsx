@@ -19,6 +19,7 @@ import { KpiTile } from '@/components/dashboard/kpi-tile'
 import { PushOptIn } from '@/components/pwa/push-opt-in'
 import { orgBranding } from '@/lib/branding'
 import { istDayMonth, istDayShort, istHour, istLongDate, istTime } from '@/lib/datetime'
+import { cn } from '@/lib/utils'
 import { createClient } from '@/lib/supabase/server'
 import { requirePageAccess } from '@/server/auth/guard'
 
@@ -171,10 +172,27 @@ export default async function DashboardPage({
   const canDecide = session.roles.some((role) =>
     ['prof', 'chair', 'office', 'super_admin'].includes(role),
   )
+  // The portal holds scholar leave. Office, chair and professors have no
+  // personal leave balance/own-requests tiles; they see the queue instead.
+  const hasOwnLeave = session.roles.some((role) =>
+    [
+      'phd',
+      'iphd',
+      'joint_phd',
+      'mtech',
+      'mtech_coursework',
+      'btech',
+      'msc',
+      'postdoc',
+      'project_staff',
+    ].includes(role),
+  )
   // Chair, professors and the platform admin approve leave but never raise a
   // self request, so the "New request" shortcut would only bounce them.
   const canRaiseLeave =
-    session.roles.some((role) => ['phd', 'msc', 'btech', 'postdoc', 'project_staff', 'office'].includes(role)) ||
+    session.roles.some((role) =>
+      ['phd', 'iphd', 'joint_phd', 'mtech', 'mtech_coursework', 'btech', 'msc', 'postdoc', 'project_staff'].includes(role),
+    ) ||
     session.isOrgOffice ||
     session.isSuperAdmin
   const canOpenApprovals =
@@ -224,7 +242,13 @@ export default async function DashboardPage({
         </div>
       </header>
 
-      <section aria-label="Key figures" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <section
+        aria-label="Key figures"
+        className={cn(
+          'grid grid-cols-2 gap-3',
+          hasOwnLeave ? 'lg:grid-cols-4' : 'lg:grid-cols-3',
+        )}
+      >
         <KpiTile
           label="Awaiting action"
           value={queue.length}
@@ -232,13 +256,15 @@ export default async function DashboardPage({
           detail={canDecide ? 'In your approval chain' : 'Across the centre'}
           icon={ClipboardCheck}
         />
-        <KpiTile
-          label="Your leave"
-          value={used}
-          unit={`/ ${entitled}`}
-          detail={`${pending} d pending · ${available} d available`}
-          icon={FileText}
-        />
+        {hasOwnLeave ? (
+          <KpiTile
+            label="Your leave"
+            value={used}
+            unit={`/ ${entitled}`}
+            detail={`${pending} d pending · ${available} d available`}
+            icon={FileText}
+          />
+        ) : null}
         <KpiTile
           label="Upcoming events"
           value={events.length}
@@ -319,6 +345,7 @@ export default async function DashboardPage({
             </div>
           </section>
 
+          {hasOwnLeave ? (
           <section aria-labelledby="mine">
             <h2 id="mine" className="font-display text-xl leading-tight text-ink">
               Your recent requests
@@ -359,6 +386,7 @@ export default async function DashboardPage({
               )}
             </div>
           </section>
+          ) : null}
         </div>
 
         <div className="space-y-6 lg:col-span-4">

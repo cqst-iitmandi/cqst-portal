@@ -86,16 +86,17 @@ describe('admin permissions — role grants & revokes', () => {
     expect(canGrant(ch, user, 'super_admin')).toBe(false)
   })
 
-  it('denies office and prof from granting or revoking any role', () => {
+  it('lets office manage below-chair roles and denies prof', () => {
     const off = actor('u-off', 'office')
     const pr = actor('u-prof', 'prof')
     const scholar = target('u-mtech', 'active', 'mtech')
 
     for (const role of ROLE_KEYS) {
-      expect(canGrant(off, scholar, role)).toBe(false)
-      expect(canRevoke(off, scholar, role)).toBe(false)
-      expect(canGrant(pr, scholar, role)).toBe(false)
-      expect(canRevoke(pr, scholar, role)).toBe(false)
+      const allowed = role !== 'chair' && role !== 'super_admin'
+      expect(canGrant(off, scholar, role), `office -> ${role}`).toBe(allowed)
+      expect(canRevoke(off, scholar, role), `office revoke ${role}`).toBe(allowed)
+      expect(canGrant(pr, scholar, role), `prof -> ${role}`).toBe(false)
+      expect(canRevoke(pr, scholar, role), `prof revoke ${role}`).toBe(false)
     }
   })
 })
@@ -176,8 +177,9 @@ describe('admin permissions — status moderation & chair transfer', () => {
 
   it('computes accountCapabilities accurately for office and prof', () => {
     const offCaps = accountCapabilities(actor('u-off', 'office'), target('u-p1', 'active', 'prof'))
-    expect(offCaps.grantableRoles).toEqual([])
-    expect(offCaps.revocableRoles).toEqual([])
+    expect(offCaps.grantableRoles).toContain('prof')
+    expect(offCaps.grantableRoles).not.toContain('chair')
+    expect(offCaps.revocableRoles).toContain('prof')
     expect(offCaps.canBlock).toBe(true)
     expect(offCaps.canSuspend).toBe(false)
     expect(offCaps.canAlumni).toBe(true)

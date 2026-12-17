@@ -64,7 +64,7 @@ export function OrgSwitcher({
       >
         {orgs.map((org) => (
           <option key={org.code} value={org.code}>
-            {org.code} — {org.name}
+            {org.code}
           </option>
         ))}
       </select>

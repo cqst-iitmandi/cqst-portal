@@ -109,11 +109,6 @@ const CQST_ALLOWLIST = [
     why: 'Record-reference prefix used to resolve a serial number; the reference itself is minted per org.',
   },
   {
-    file: 'src/app/api/join/options/route.ts',
-    literal: "'affiliation', 'cqst'",
-    why: 'Query value for the onboarding affiliation enum; no copy involved.',
-  },
-  {
     file: 'src/app/api/email-preview/[template]/route.ts',
     literal: "'x-cqst-preview'",
     why: 'Response header that names the previewed template; tooling reads it.',

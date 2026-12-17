@@ -87,7 +87,6 @@ export async function GET(request: NextRequest): Promise<Response> {
               .select('id, full_name')
               .in('id', profIds)
               .eq('status', 'active')
-              .eq('affiliation', 'cqst')
               .order('full_name')
           : { data: [] }
 

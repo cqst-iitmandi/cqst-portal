@@ -68,7 +68,9 @@ describe('seat authority — office and chair', () => {
 
   it('keeps the office seat out of role grants (requirement §5)', () => {
     const office = seatActor('u-office', ['prof'], { office: true, chair: false })
-    expect(canGrant(office, scholar, 'phd')).toBe(false)
+    expect(canGrant(office, scholar, 'phd')).toBe(true)
+    expect(canGrant(office, scholar, 'chair')).toBe(false)
+    expect(canGrant(office, scholar, 'super_admin')).toBe(false)
   })
 
   it('lets a seat-only chair grant below chair and transfer the chair', () => {

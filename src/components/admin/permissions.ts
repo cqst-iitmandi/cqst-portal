@@ -253,6 +253,14 @@ export function canGrant(
     return CHAIR_GRANTABLE.includes(role)
   }
 
+  // The office seat administers the centre's accounts and may assign or remove
+  // any operational role below chair. Chair transfer and platform super-admin
+  // stay outside its reach.
+  if (officeAuthority(actor, target)) {
+    if (isAdminAccount(target) || isChairAccount(target)) return false
+    return role !== 'super_admin'
+  }
+
   return false
 }
 

@@ -399,6 +399,58 @@ function calendarDiffDays(fromIso: string, toIso: string): number {
   return Math.floor((to - from) / 86_400_000)
 }
 
+export interface SaturdayHolidayAdjustment {
+  startsOn: string
+  endsOn: string
+  adjustedStart: boolean
+  adjustedEnd: boolean
+  /** Alert shown to the student when a Saturday endpoint was moved to Friday. */
+  message: string | null
+}
+
+/**
+ * Saturday is a holiday in the centre's working week. A request endpoint that
+ * falls on Saturday is moved one day back to Friday and the student is warned,
+ * so leave starts/ends on a working day instead of being recorded on a holiday.
+ */
+export function adjustSaturdayHoliday(
+  startsOn: string,
+  endsOn: string,
+): SaturdayHolidayAdjustment {
+  let nextStart = startsOn
+  let nextEnd = endsOn
+  let adjustedStart = false
+  let adjustedEnd = false
+
+  if (isIsoDate(startsOn) && new Date(`${startsOn}T00:00:00Z`).getUTCDay() === 6) {
+    nextStart = addDaysIso(startsOn, -1)
+    adjustedStart = true
+  }
+  if (isIsoDate(endsOn) && new Date(`${endsOn}T00:00:00Z`).getUTCDay() === 6) {
+    nextEnd = addDaysIso(endsOn, -1)
+    adjustedEnd = true
+  }
+
+  const parts: string[] = []
+  if (adjustedStart) {
+    parts.push(`the start date was a Saturday holiday and has been moved back to Friday (${nextStart})`)
+  }
+  if (adjustedEnd) {
+    parts.push(`the end date was a Saturday holiday and has been moved back to Friday (${nextEnd})`)
+  }
+
+  return {
+    startsOn: nextStart,
+    endsOn: nextEnd,
+    adjustedStart,
+    adjustedEnd,
+    message:
+      parts.length > 0
+        ? `Saturday is a centre holiday, so ${parts.join('; ')}.`
+        : null,
+  }
+}
+
 export interface DateRangeInput {
   startsOn: string
   endsOn: string

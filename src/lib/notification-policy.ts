@@ -1097,7 +1097,11 @@ export interface RecipientPlan {
 }
 
 const RECIPIENT_PLANS: Readonly<Record<string, RecipientPlan>> = {
-  'leave.submitted': { to: ['guide'], cc: ['office_seat'], bcc: [] },
+  // The office is not copied on the scholar's initial submission: it is told
+  // only after the guide approves and the request advances to the chair/office
+  // stage (leave.approval). Faculty stage-1 requests still reach the office
+  // because the explicit recipient list addresses the office seat directly.
+  'leave.submitted': { to: ['guide'], cc: [], bcc: [] },
   'leave.approval': { to: ['office_seat'], cc: ['chair_seat'], bcc: [] },
   'leave.decision': { to: ['applicant'], cc: ['guide', 'office_seat'], bcc: [] },
   'claim.submitted': { to: ['guide'], cc: ['office_seat'], bcc: [] },

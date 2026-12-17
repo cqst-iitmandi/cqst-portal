@@ -470,6 +470,59 @@ export async function listActivePeople(
   return (data ?? []).map(personFrom)
 }
 
+/** Leave-eligible roles: portal leave is limited to scholar/apprentice leave. */
+const PROXY_LEAVE_ROLE_KEYS: readonly RoleKey[] = [
+  'phd',
+  'iphd',
+  'joint_phd',
+  'mtech',
+  'mtech_coursework',
+  'btech',
+  'msc',
+  'postdoc',
+  'project_staff',
+]
+
+/**
+ * Directory list for the office's "on behalf of" picker, limited to people who
+ * can hold scholar/apprentice leave. Faculty, office and chair leave is not
+ * entered through this portal.
+ */
+export async function listScholarLeavePeople(
+  client: LeaveClient,
+  excludeId: string,
+  limit = 300,
+): Promise<PersonRef[]> {
+  const admin = createAdminClient()
+  const nowIso = new Date().toISOString()
+  const { data: grants } = await admin
+    .from('user_roles')
+    .select('user_id, expires_at')
+    .in('role_key', [...PROXY_LEAVE_ROLE_KEYS])
+
+  const ids = [
+    ...new Set(
+      (grants ?? [])
+        .filter(
+          (row) =>
+            row.user_id !== excludeId &&
+            (row.expires_at === null || row.expires_at > nowIso),
+        )
+        .map((row) => row.user_id),
+    ),
+  ]
+  if (ids.length === 0) return []
+
+  const { data } = await client
+    .from('directory')
+    .select(PERSON_COLUMNS)
+    .in('id', ids)
+    .order('full_name')
+    .limit(limit)
+
+  return (data ?? []).map(personFrom)
+}
+
 /**
  * Uses the `SECURITY DEFINER` RPC `leave_applicant_is_faculty` from migration 0015
  * so `office` callers (who cannot query `user_roles` under RLS) get an accurate

@@ -1,8 +1,12 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 import {
   PDFDocument,
   StandardFonts,
   rgb,
   type PDFFont,
+  type PDFImage,
   type PDFPage,
   type RGB,
 } from 'pdf-lib'
@@ -68,6 +72,19 @@ export async function renderReportPdf(
 
   const qrImage = qrPng ? await pdf.embedPng(qrPng) : null
 
+  const embedPublicPng = async (name: string): Promise<PDFImage | null> => {
+    try {
+      const bytes = readFileSync(join(process.cwd(), 'public', 'brand', name))
+      return await pdf.embedPng(bytes)
+    } catch {
+      return null
+    }
+  }
+  const [instituteLogo, orgLogo] = await Promise.all([
+    embedPublicPng('iitmandi-logo.png'),
+    embedPublicPng('cqst-logo.png'),
+  ])
+
   const cursor: Cursor = {
     page: pdf.addPage([PAGE_WIDTH, PAGE_HEIGHT]),
     y: PAGE_HEIGHT - MARGIN,
@@ -124,10 +141,33 @@ export async function renderReportPdf(
     })
   }
 
-  // ── Institute header ──────────────────────────────────────────────────────
+  // ── Office letterhead: IIT Mandi logo left, CQST logo right ───────────────
+  cursor.y -= 8
+  const headerTop = cursor.y
+  let logoBottom = headerTop
+  if (instituteLogo) {
+    const fitted = instituteLogo.scaleToFit(52, 52)
+    cursor.page.drawImage(instituteLogo, {
+      x: MARGIN,
+      y: headerTop - fitted.height,
+      width: fitted.width,
+      height: fitted.height,
+    })
+    logoBottom = Math.min(logoBottom, headerTop - fitted.height)
+  }
+  if (orgLogo) {
+    const fitted = orgLogo.scaleToFit(132, 36)
+    cursor.page.drawImage(orgLogo, {
+      x: PAGE_WIDTH - MARGIN - fitted.width,
+      y: headerTop - fitted.height,
+      width: fitted.width,
+      height: fitted.height,
+    })
+    logoBottom = Math.min(logoBottom, headerTop - fitted.height)
+  }
+  cursor.y = logoBottom - 12
+  drawCentred(INSTITUTE.name, cursor.y, fonts.serifBold, 13, colours.navy)
   cursor.y -= 14
-  drawCentred(INSTITUTE.name, cursor.y, fonts.serifBold, 14, colours.navy)
-  cursor.y -= 15
   drawCentred(reportOrgName(doc), cursor.y, fonts.sans, 9.5, colours.ink)
   cursor.y -= 12
   drawCentred(INSTITUTE.address, cursor.y, fonts.sans, 8, colours.inkMuted)

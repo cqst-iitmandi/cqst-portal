@@ -11,7 +11,7 @@ export const metadata: Metadata = { title: 'Book the hall' }
 
 const LOOKAHEAD_DAYS = 90
 const DAY_MS = 24 * 60 * 60 * 1000
-const AUTO_CONFIRM = ['chair', 'office', 'super_admin'] as const
+const AUTO_CONFIRM = ['prof', 'chair', 'office', 'super_admin'] as const
 
 function instantOrUndefined(value: string | undefined): string | undefined {
   if (!value) return undefined
@@ -99,9 +99,9 @@ export default async function NewBookingPage({
           Book the hall
         </h1>
         <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-ink-500">
-          Pick a room and a window. Staff bookings are confirmed immediately; a
-          scholar&apos;s request goes to the office and to their guide, and the first
-          approval wins.
+          Pick a room and a window. Professor and staff bookings are confirmed
+          immediately; a scholar&apos;s request goes to the office and to their guide,
+          and the first approval wins.
         </p>
       </div>
 

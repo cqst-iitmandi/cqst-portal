@@ -46,6 +46,7 @@ export interface LeaveExportRow {
   department: string
   guide: string
   leaveType: string
+  reason: string
   from: string
   to: string
   days: number
@@ -103,6 +104,7 @@ interface RequestRow {
   id: string
   applicant_id: string
   leave_type: string
+  reason: string | null
   starts_on: string
   ends_on: string
   total_days: number
@@ -184,7 +186,7 @@ export async function buildLeaveExport(
   } = await admin
     .from('leave_requests')
     .select(
-      'id, applicant_id, leave_type, starts_on, ends_on, total_days, status, submitted_at, decided_at',
+      'id, applicant_id, leave_type, reason, starts_on, ends_on, total_days, status, submitted_at, decided_at',
       { count: 'exact' },
     )
     // `leave_requests.org_id` (0045) is the tenant boundary and is part of the
@@ -332,6 +334,7 @@ async function mapLeaveRows(
       department: profile?.department ?? '—',
       guide: advisor ? (advisorNames.get(advisor.advisor_id) ?? '—') : '—',
       leaveType: leaveTypeLabels.get(request.leave_type) ?? request.leave_type,
+      reason: request.reason?.trim() || '—',
       from: request.starts_on,
       to: request.ends_on,
       days: Number(request.total_days),

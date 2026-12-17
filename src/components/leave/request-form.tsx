@@ -22,6 +22,7 @@ import { cn } from '@/lib/utils'
 import {
   academicHalfFor,
   academicYearFor,
+  adjustSaturdayHoliday,
   availableDays,
   checkAdvanceNotice,
   checkClubbing,
@@ -177,6 +178,7 @@ export function RequestForm({
   const [onBehalfNote, setOnBehalfNote] = useState('')
   const [document, setDocument] = useState<File | null>(null)
   const [issues, setIssues] = useState<ValidationIssue[]>([])
+  const [saturdayNotice, setSaturdayNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [submitted, setSubmitted] = useState<{ id: string; ref: string } | null>(null)
@@ -294,6 +296,26 @@ export function RequestForm({
     setValues((current) => ({ ...current, [key]: value }))
     setIssues([])
     setError(null)
+  }
+
+  function onDateChange(field: 'startsOn' | 'endsOn', value: string) {
+    const other = field === 'startsOn' ? values.endsOn : values.startsOn
+    const start = field === 'startsOn' ? value : other
+    const end = field === 'endsOn' ? value : other
+    if (!start || !end) {
+      set(field, value)
+      setSaturdayNotice(null)
+      return
+    }
+    const adjusted = adjustSaturdayHoliday(start, end)
+    setValues((current) => ({
+      ...current,
+      startsOn: field === 'startsOn' ? adjusted.startsOn : current.startsOn,
+      endsOn: field === 'endsOn' ? adjusted.endsOn : current.endsOn,
+    }))
+    setIssues([])
+    setError(null)
+    setSaturdayNotice(adjusted.message)
   }
 
   function issueFor(field: ValidationIssue['field']) {
@@ -653,7 +675,7 @@ export function RequestForm({
               id="startsOn"
               type="date"
               value={values.startsOn}
-              onChange={(event) => set('startsOn', event.target.value)}
+              onChange={(event) => onDateChange('startsOn', event.target.value)}
               invalid={Boolean(issueFor('dates'))}
             />
           </Field>
@@ -664,11 +686,13 @@ export function RequestForm({
               type="date"
               value={values.endsOn}
               min={values.startsOn || undefined}
-              onChange={(event) => set('endsOn', event.target.value)}
+              onChange={(event) => onDateChange('endsOn', event.target.value)}
               invalid={Boolean(issueFor('dates'))}
             />
           </Field>
         </div>
+
+        {saturdayNotice ? <Notice tone="warning">{saturdayNotice}</Notice> : null}
 
         {shortNotice || values.emergencyException ? (
           <div className="space-y-3 rounded-sm border border-warning/40 bg-warning-soft/40 px-4 py-3.5">

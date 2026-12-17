@@ -83,8 +83,9 @@ async function peopleWithRoles(roleKeys: readonly RoleKey[]): Promise<PersonOpti
   ]
   if (ids.length === 0) return []
 
-  const supabase = await createClient()
-  const { data: people } = await supabase
+  // Service-role read: a professor/guide may add a faculty member from another
+  // department, whose profile is not visible through profiles_select.
+  const { data: people } = await admin
     .from('profiles')
     .select('id, full_name, status')
     .in('id', ids)

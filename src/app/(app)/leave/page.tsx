@@ -88,24 +88,48 @@ export default async function LeavePage({
 
   const year = academicYearFor()
   const half = academicHalfFor()
-  const canSeeAll =
+  const isCentreOffice =
     hasAnyRole(session.roles, ['office', 'chair', 'super_admin']) ||
     session.isOrgOffice ||
     session.isOrgChair ||
     session.isSuperAdmin
+  const isFaculty = hasAnyRole(session.roles, ['prof'])
+  // The portal holds scholar leave. Faculty, office and chair do not have a
+  // personal "mine" view; they see the requests their role may read (a
+  // professor sees advisees/project members, the office and chair see all).
+  const hasScholarLeave = hasAnyRole(session.roles, [
+    'phd',
+    'iphd',
+    'joint_phd',
+    'mtech',
+    'mtech_coursework',
+    'btech',
+    'msc',
+    'postdoc',
+    'project_staff',
+  ])
+  const canViewRegister = isCentreOffice
+  const canChooseScope = canViewRegister && hasScholarLeave
   const canRaise =
     session.status === 'active' &&
+    (hasScholarLeave || isCentreOffice) &&
     canAccessPath(session.roles, '/leave/new', session)
-  const scope: 'mine' | 'all' = canSeeAll && params.scope === 'all' ? 'all' : 'mine'
+  const scope: 'mine' | 'all' = canChooseScope
+    ? params.scope === 'all'
+      ? 'all'
+      : 'mine'
+    : canViewRegister || isFaculty
+      ? 'all'
+      : 'mine'
   const filter = FILTERS.find((item) => item.key === params.status) ?? ALL_FILTER
 
   const [balance, records, meta] = await Promise.all([
-    readBalance(supabase, session.id, year),
+    hasScholarLeave ? readBalance(supabase, session.id, year) : Promise.resolve(null),
     listLeaveRequests(
       supabase,
       scope === 'all' ? { limit: 200 } : { applicantId: session.id, limit: 100 },
     ),
-    readApplicantMeta(session.id),
+    hasScholarLeave ? readApplicantMeta(session.id) : Promise.resolve(null),
   ])
 
   const names =
@@ -117,8 +141,11 @@ export default async function LeavePage({
       : new Map<string, PersonRef>()
 
   const visible = records.filter((record) => filter.match(record.status))
-  const available = availableDays(balance)
-  const prorated = proratedEntitlement(meta.joinedOn, year, balance.entitled)
+  const available = balance ? availableDays(balance) : 0
+  const prorated =
+    balance && meta
+      ? proratedEntitlement(meta.joinedOn, year, balance.entitled)
+      : 0
 
   return (
     <div className="space-y-8">
@@ -137,7 +164,7 @@ export default async function LeavePage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {canSeeAll ? (
+          {canViewRegister ? (
             <CustomExportForm endpoint="/api/export/leave" label="Leave register:" />
           ) : null}
           {canRaise ? (
@@ -152,51 +179,53 @@ export default async function LeavePage({
         </div>
       </header>
 
-      <Card>
-        <CardHeader className="flex-row items-start justify-between gap-4">
-          <div>
-            <CardTitle>{LEAVE_COPY.balance}</CardTitle>
-            <p className="mt-1 text-[12px] text-ink-400">{LEAVE_COPY.balanceHint}</p>
-            {prorated < balance.entitled && meta.joinedOn ? (
-              <p className="mt-1 text-[12px] text-warning">
-                Mid-year joining ({meta.joinedOn}): informational pro-rata entitlement is{' '}
-                {prorated} d.
+      {hasScholarLeave && balance && meta ? (
+        <Card>
+          <CardHeader className="flex-row items-start justify-between gap-4">
+            <div>
+              <CardTitle>{LEAVE_COPY.balance}</CardTitle>
+              <p className="mt-1 text-[12px] text-ink-400">{LEAVE_COPY.balanceHint}</p>
+              {prorated < balance.entitled && meta.joinedOn ? (
+                <p className="mt-1 text-[12px] text-warning">
+                  Mid-year joining ({meta.joinedOn}): informational pro-rata entitlement is{' '}
+                  {prorated} d.
+                </p>
+              ) : null}
+            </div>
+            <div className="text-right">
+              <p className="tnum font-mono text-[22px] leading-none text-ink">
+                {available}
               </p>
-            ) : null}
-          </div>
-          <div className="text-right">
-            <p className="tnum font-mono text-[22px] leading-none text-ink">
-              {available}
-            </p>
-            <p className="mt-1 text-[11px] text-ink-400">{LEAVE_COPY.daysAvailable}</p>
-          </div>
-        </CardHeader>
+              <p className="mt-1 text-[11px] text-ink-400">{LEAVE_COPY.daysAvailable}</p>
+            </div>
+          </CardHeader>
 
-        <CardContent>
-          <BalanceMeter
-            used={balance.used}
-            pending={balance.pending}
-            available={available}
-            total={Math.max(1, Math.round(balance.entitled + balance.carryForward))}
-          />
+          <CardContent>
+            <BalanceMeter
+              used={balance.used}
+              pending={balance.pending}
+              available={available}
+              total={Math.max(1, Math.round(balance.entitled + balance.carryForward))}
+            />
 
-          <dl className="mt-5 grid grid-cols-3 gap-3 border-t border-line pt-4">
-            {[
-              { label: 'Used', value: balance.used },
-              { label: 'Pending', value: balance.pending },
-              { label: 'Available', value: available },
-            ].map((item) => (
-              <div key={item.label}>
-                <dt className="text-stamp text-ink-400">{item.label}</dt>
-                <dd className="tnum mt-1 font-mono text-[15px] text-ink">
-                  {item.value}
-                  <span className="ml-1 text-[11px] text-ink-400">d</span>
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </CardContent>
-      </Card>
+            <dl className="mt-5 grid grid-cols-3 gap-3 border-t border-line pt-4">
+              {[
+                { label: 'Used', value: balance.used },
+                { label: 'Pending', value: balance.pending },
+                { label: 'Available', value: available },
+              ].map((item) => (
+                <div key={item.label}>
+                  <dt className="text-stamp text-ink-400">{item.label}</dt>
+                  <dd className="tnum mt-1 font-mono text-[15px] text-ink">
+                    {item.value}
+                    <span className="ml-1 text-[11px] text-ink-400">d</span>
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </CardContent>
+        </Card>
+      ) : null}
 
       <section aria-labelledby="requests-heading">
         <div className="flex flex-wrap items-end justify-between gap-3">
@@ -205,17 +234,23 @@ export default async function LeavePage({
               id="requests-heading"
               className="font-display text-xl leading-tight text-ink"
             >
-              {scope === 'all' ? LEAVE_COPY.scopeAll : LEAVE_COPY.scopeMine}
+              {scope === 'all'
+                ? isCentreOffice
+                  ? LEAVE_COPY.scopeAll
+                  : 'Advisee and project requests'
+                : LEAVE_COPY.scopeMine}
             </h2>
             {scope === 'all' ? (
               <p className="mt-1 text-[12px] text-ink-500">
-                Everything you can see across the centre, newest first.
+                {isCentreOffice
+                  ? 'Everything you can see across the centre, newest first.'
+                  : 'Leave requests of your advisees and project members, with their approval status.'}
               </p>
             ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {canSeeAll ? (
+            {canChooseScope ? (
               <nav
                 aria-label="Choose whose requests"
                 className="flex gap-1 rounded-xs border border-line bg-paper p-0.5"

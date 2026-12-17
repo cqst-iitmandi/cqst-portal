@@ -4,7 +4,7 @@ import { ArrowLeft } from 'lucide-react'
 
 import {
   academicYearFor,
-  listActivePeople,
+  listScholarLeavePeople,
   readAllTypeUsage,
   readApplicantMeta,
   readBalance,
@@ -31,7 +31,7 @@ export default async function NewLeavePage() {
   const today = todayIST()
 
   const others = canRaise
-    ? await listActivePeople(supabase, session.id)
+    ? await listScholarLeavePeople(supabase, session.id)
     : ([] as PersonRef[])
   // The form opens on the first selectable person, so its balance, leave types
   // and existing windows must be that person's — not the office user's own.

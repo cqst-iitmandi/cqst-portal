@@ -15,9 +15,7 @@ describe('onboarding affiliation — org code, not an enum', () => {
   it('offers only the seeded CQST unit', () => {
     expect(AFFILIATIONS.map((option) => option.value)).toEqual(['cqst'])
     expect(AFFILIATION_VALUES).toEqual(['cqst'])
-    expect(AFFILIATIONS[0]?.label).toBe(
-      'CQST — Centre for Quantum Science and Technologies',
-    )
+    expect(AFFILIATIONS[0]?.label).toBe('CQST')
     // No school or centre row is invented by the taxonomy.
     expect(AFFILIATIONS.some((option) => option.orgCode !== 'CQST')).toBe(false)
   })
@@ -42,9 +40,7 @@ describe('onboarding affiliation — org code, not an enum', () => {
   it('renders an unknown stored code honestly instead of inventing a unit', () => {
     expect(affiliationLabel('oldcode')).toBe('OLDCODE')
     expect(affiliationLabel('other')).toBe('Other')
-    expect(affiliationLabel(' CQST ')).toBe(
-      'CQST — Centre for Quantum Science and Technologies',
-    )
+    expect(affiliationLabel(' CQST ')).toBe('CQST')
   })
 
   it('treats only the default unit as this portal’s unit', () => {

@@ -20,6 +20,7 @@ import { notifyUsersPush } from '@/server/push/send'
 import { actionEmailOrg, actionSubjectTag } from './email-org'
 import {
   academicYearFor,
+  adjustSaturdayHoliday,
   leaveRequestSchema,
   sanctioningAuthorityFor,
   todayIST,
@@ -85,6 +86,12 @@ const SELF_LEAVE_ROLES: readonly RoleKey[] = [
   'mtech_coursework',
   'postdoc',
   'project_staff',
+]
+/** Scholar/apprentice leave only: the portal does not process staff/faculty leave. */
+const PORTAL_LEAVE_ROLES: readonly RoleKey[] = [
+  ...SELF_LEAVE_ROLES,
+  'btech',
+  'msc',
 ]
 
 const LEAVE_FROZEN_MESSAGE =
@@ -379,6 +386,13 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
       message: 'The applicant account is not active and cannot submit leave.',
     }
   }
+  if (!hasAnyRole(applicantMeta.roles, PORTAL_LEAVE_ROLES)) {
+    return {
+      ok: false,
+      message:
+        'Portal leave is limited to scholar and apprentice leave requests. Faculty and staff leave is handled by the CQST office outside the portal.',
+    }
+  }
 
   const supabase = await createClient()
 
@@ -432,6 +446,14 @@ export async function submitLeaveRequest(formData: FormData): Promise<SubmitLeav
       message: parsed.error.issues[0]?.message ?? 'Check the form.',
     }
   }
+
+  // Saturday is a centre holiday: move a Saturday endpoint back to Friday.
+  const saturdayAdjusted = adjustSaturdayHoliday(
+    parsed.data.startsOn,
+    parsed.data.endsOn,
+  )
+  parsed.data.startsOn = saturdayAdjusted.startsOn
+  parsed.data.endsOn = saturdayAdjusted.endsOn
 
   const document = formData.get('document')
   const file = document instanceof File && document.size > 0 ? document : null
@@ -705,6 +727,13 @@ export async function resubmitLeave(
       message: parsed.error.issues[0]?.message ?? 'Check the form.',
     }
   }
+
+  const resubmitAdjusted = adjustSaturdayHoliday(
+    parsed.data.startsOn,
+    parsed.data.endsOn,
+  )
+  parsed.data.startsOn = resubmitAdjusted.startsOn
+  parsed.data.endsOn = resubmitAdjusted.endsOn
 
   const supabase = await createClient()
 
@@ -1092,8 +1121,12 @@ export async function decideLeave(
       const chairs = applicantIsChair
         ? await officeRecipients()
         : await leaveStageRecipients(2, request.applicant_id)
-      // An emergency/time-based request may also be decided by the office.
-      const extra = request.emergency_exception ? await officeRecipients() : []
+      // The office is notified once the guide approves a scholar request (and
+      // on time-based/emergency requests), never on the student's initial raise.
+      const guideApprovedScholar =
+        authorityRoute === 'guide_chair' && request.current_stage === 1
+      const extra =
+        request.emergency_exception || guideApprovedScholar ? await officeRecipients() : []
       await sendPortalEmail({
         to: [...chairs, ...extra]
           .filter((recipient) => recipient.id !== session.id)

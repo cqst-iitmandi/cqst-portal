@@ -251,7 +251,7 @@ describe('course-based roles: B.Tech and M.Sc', () => {
       expect(canAccessPath([role], '/admin/requests'), role).toBe(false)
       expect(canAccessPath([role], '/admin/bugs'), role).toBe(false)
       expect(canAccessPath([role], '/admin/groups'), role).toBe(false)
-      expect(canAccessPath([role], '/admin/committees'), role).toBe(false)
+      expect(canAccessPath([role], '/admin/committees'), role).toBe(role === 'prof')
       expect(canAccessPath([role], '/projects'), role).toBe(false)
     }
   })

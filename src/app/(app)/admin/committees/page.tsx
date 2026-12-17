@@ -84,11 +84,11 @@ export default async function CommitteesPage({
     <div className="space-y-7">
       <header className="border-b border-line pb-6">
         <Link
-          href={isCentre ? '/admin' : '/projects'}
+          href={isCentre ? '/admin' : '/group'}
           className="inline-flex items-center gap-1.5 rounded-xs text-[12px] font-medium text-ink-500 transition-colors duration-150 hover:text-ink"
         >
           <ArrowLeft aria-hidden="true" strokeWidth={1.75} className="size-3.5" />
-          {isCentre ? 'Administration' : 'Projects'}
+          {isCentre ? 'Administration' : 'My group'}
         </Link>
 
         <h1 className="mt-3 font-display text-3xl leading-tight text-ink">

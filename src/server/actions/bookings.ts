@@ -40,11 +40,9 @@ import { actionEmailOrg, actionSubjectTag } from './email-org'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
- * Only the office/chair side of the hall may confirm on creation (0070 makes
- * that authority the live seat in the active org, `canManageOrg()`). A professor
- * books like any other member and the office (or the member's guide, for a
- * scholar) approves; otherwise a professor could self-confirm and skip the
- * approval the permission matrix requires.
+ * Office/chair seats (via `canManageOrg()`) and professors book on their own
+ * authority and are confirmed immediately; scholars and other members send a
+ * request to the office and (for a scholar) their guide for approval.
  */
 /** Roles that can be an advisee's guide and therefore confirm a request. */
 const ADVISORY: readonly RoleKey[] = ['prof', 'chair', 'super_admin']
@@ -275,7 +273,10 @@ export async function createBooking(formData: FormData): Promise<CreateBookingRe
     }
   }
 
-  const autoConfirmed = canManageOrg(session)
+  // Professors book on their own authority (single confirmation mail); office,
+  // chair and super-admin retain the staff bypass for any member's booking.
+  const isProfessor = hasAnyRole(session.roles, ['prof'])
+  const autoConfirmed = canManageOrg(session) || isProfessor
   let confirmed = autoConfirmed
   const decidedAt = new Date().toISOString()
   // Generated here so the parent id is known before the single multi-row insert

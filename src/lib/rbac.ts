@@ -611,9 +611,11 @@ export function canGrantRole(grantorRoles: RoleList, targetRole: RoleKey): boole
 
   if (grantor.includes('super_admin')) return true
   if (targetRole === 'super_admin' || targetRole === 'chair') return false
-  if (!grantor.includes('chair')) return false
+  if (grantor.includes('chair')) return ROLES[targetRole].rank < highestRank(grantor)
+  // The office seat administers the centre's operational roles in Accounts.
+  if (grantor.includes('office')) return true
 
-  return ROLES[targetRole].rank < highestRank(grantor)
+  return false
 }
 
 /** Roles that carry MFA, step-up re-authentication and audit obligations. */

@@ -54,6 +54,7 @@ const COLUMNS = [
   { header: 'Department', width: 170 },
   { header: 'Guide', width: 170 },
   { header: 'Leave type', width: 120 },
+  { header: 'Reason / purpose', width: 260 },
   { header: 'From', width: 88 },
   { header: 'To', width: 88 },
   { header: 'Days', width: 60 },
@@ -92,6 +93,7 @@ function rowCells(row: LeaveExportRow): string {
     textCell(row.department),
     textCell(row.guide),
     textCell(row.leaveType),
+    textCell(row.reason),
     textCell(row.from),
     textCell(row.to),
     numberCell(row.days),
@@ -105,7 +107,7 @@ function workbookXml(args: LeaveExportResult): string {
   const headerRow = COLUMNS.map((column) => textCell(column.header)).join('')
   const totalRow = [
     textCell(exportTotalLabel(args.meta)),
-    ...Array.from({ length: 7 }, emptyCell),
+    ...Array.from({ length: 8 }, emptyCell),
     numberCell(args.totalDays),
     ...Array.from({ length: 3 }, emptyCell),
   ].join('')
